@@ -1,8 +1,8 @@
 # AGENTS.md
 
-Thousands of developers at Vercel and beyond use fx. Design and test changes for the range of environments and workflows fx supports, not just one person's setup.
+This is the Laputa fleet fork of FX. Read the [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md), [fork charter](docs/charter.md) and [roadmap Status](docs/roadmap.md#status) first. The [development guide](docs/development.md) defines fork build and CI entrypoints. The owner of this fork sets its product scope; upstream [RULES.md](RULES.md) remains the behavioral and architecture reference for retained surfaces. Do not edit upstream rules on behalf of upstream. Upstream review, release and CI operations do not govern this fork; the fork follows fleet policy and its qualified gates instead. Keep upstreamable fixes narrowly scoped.
 
-Read [RULES.md](RULES.md) first. It takes precedence. Cite the relevant rule IDs in plans, reviews, and pull requests. Only @fazxes can request changes to that file. Never mark a PR that changes it ready or merge it (R0.1).
+New or substantially reworked first-party automation is XSH-first. Use the owned Zig pin and Buildlib, no distro installs, no formatters, and no macOS CI gating. Preserve behavioral tests for retained contracts. Do not assume the initial CI scaffold establishes qualification.
 
 Read the instructions that apply to your change:
 
@@ -82,7 +82,7 @@ Get approval before adding dependencies outside the Zig standard library.
 
 ## Build and test
 
-Run commands from the repository root unless noted. Use the Zig version pinned in `.github/workflows/ci.yml`. `build.zig.zon` declares the minimum. Use Bun for the TypeScript test suites.
+Run commands from the repository root unless noted. Use the owned Zig compiler pinned in `.github/tools.lock.json`; `.zig-version` and `build.zig.zon` agree. Use existing Bun fixtures only where applicable to retained behavior.
 
 | Task | Command |
 | --- | --- |
@@ -90,7 +90,7 @@ Run commands from the repository root unless noted. Use the Zig version pinned i
 | Run matching fx unit tests | `zig build test-fx -Dtest-filter='project instruction file cap' --summary all` |
 | Run session storage tests | `zig build test-session-manager` with ordinary file permissions. These tests expect writes to read-only files to fail. |
 | Run all Zig unit tests | `zig build test` |
-| Check formatting | `zig fmt --check src/` |
+| Compile/static gate | `make lint` |
 | Run one CLI E2E file after building | `cd tests/e2e && bun install && FX_SOUND=0 bun test cli.test.ts` |
 | Check public files for private identifiers | `./scripts/check-public-surface.sh` |
 
@@ -100,11 +100,11 @@ Use a distinctive test name in the filter and confirm the intended tests ran. Pr
 
 * Repeat the checks in the map under the same conditions. Report the before and after results for every affected path and identify any gaps. If the user still sees the bug, reproduce it again.
 * Build and exercise each affected client. For fx, use this checkout's `./zig-out/bin/fx` or its absolute path, never the installed copy. Check the result, stderr, and exit status. If you can't run it, ask for verification.
-* Separate local results from [CI on Pull Requests](#ci-on-pull-requests). Don't declare the work ready while required checks are missing (R7.6).
+* Separate local results from fork CI. Don't declare the work ready while required checks are missing (R7.6).
 
 ## Code style
 
-* Format changed Zig files with `zig fmt`. Use `camelCase` for functions, `snake_case` for variables, fields, and files, and `PascalCase` for types. Use `pub` only for declarations used outside the file.
+* Do not run formatters. Use `camelCase` for functions, `snake_case` for variables, fields, and files, and `PascalCase` for types. Use `pub` only for declarations used outside the file.
 * Write `fx` except in exact identifiers. Use kebab-case for CLI flags. No emoji in code, output, or docs. Don't use double hyphens as punctuation in prose.
 * Treat any fixture, screenshot, trace, or example you plan to share as public. Use synthetic data and paths such as `/Users/example/`. Never include personal paths, credentials, team IDs, internal slugs, or private conversations (R4.8, R4.9). Don't commit generated state from `.fx/`, `.zig-cache/`, or `zig-out/`.
 
@@ -218,39 +218,6 @@ Rendering stays inline except for interactive file-approval review and the full 
 * For deterministic replay, set `FX_DEBUG_RECORD=1` to write a private tape under `~/.fx/recordings/`, or set `FX_RECORD` to an exact file path. Replay it with `./zig-out/bin/fx replay recording.fxtape`. Use `--frames`, `--cells`, `--json`, or `--golden out.txt` as needed. Tapes contain terminal output. Recreate the failure with synthetic inputs before sharing any fixture.
 * Reduce the failure to an in-process test using `src/core/terminal/engine.zig` and `src/ui/resize_tests.zig` before fixing it.
 
-## CI on Pull Requests
+## Fork CI and releases
 
-Only commit, push, or open a PR when requested. Read the full diff (R8.1). [Sign every commit](CONTRIBUTING.md#open-a-pull-request) before pushing a non-main branch. Open a draft after focused checks pass. Use an imperative title without a type prefix. Choose [one type label](CONTRIBUTING.md#choose-a-label) by primary intent. If you lack access, leave labeling to a maintainer.
-
-Before requesting review or marking ready, verify the [required checks](CONTRIBUTING.md#ci-checks), including `macOS arm64`, and the final ship gate on the exact PR head. A queued, cancelled, skipped, failed, or stale run isn't proof. Investigate a pass on retry as a possible race. Fix failures on the same PR and repeat verification on the new head.
-
-| Question | Source of truth |
-| --- | --- |
-| Which checks run? | `.github/workflows/ci.yml` and `scripts/ci_check_inventory.json`. For intentional changes, run `python3 -m scripts.ci_check_inventory write` and review the diff. Keep required checks on `merge_group` and use `scripts/ci-diff-base.sh` for the queue base. |
-| Why was a job skipped? | `scripts/detect-ci-need.sh`, `scripts/detect-macos-need.sh`, and `scripts/detect-session-compat-need.sh`. The macOS check can pass without a native run. Request `ci:macos` when needed. Cross-compilation alone doesn't exercise platform behavior. |
-| Which performance test applies? | `.github/workflows/bench.yml`, `benchmarks/check_budgets.py`, and `tests/e2e/tui-performance.test.ts`. For startup, use `./benchmarks/startup.sh --quick` with hyperfine. Report raw timings without subtracting a baseline. Use `benchmarks/first_frame.py` for interleaved terminal comparisons. |
-
-### Binary size and release checks
-
-Explain any size growth (R6.2). `.github/workflows/binary-size.yml` compares ReleaseSafe builds. Check `scripts/binary_size.py` and `scripts/binary-size-ceilings.json` for thresholds and enforcement. A ceiling change needs its own PR. An estimate or a missing base binary isn't a release qualification.
-
-The PGSO release ceilings are 8.750 MiB for macOS arm64, 9.000 MiB for Linux arm64, and 11.500 MiB for Linux x86_64. See [scripts/pgso/README.md](scripts/pgso/README.md) for headroom, performance checks, and failure diagnosis. For pipeline changes, qualify the affected targets with their `pgso-*.yml` workflows. Stale profiles are diagnostic only. `release-dry-run.yml` checks packaging without publishing or signing. It doesn't replace release validation.
-
-## Documentation
-
-Update `--help` in `src/builtins/commands.zig` with public behavior, `sdk/README.md` for libfx, and `CONTRIBUTING.md` for development or collaboration changes. Describe only behavior you verified. Keep `README.md` a short introduction: fix incorrect statements or feature-level omissions, not individual options.
-
-If the change affects [the manual](https://fx.sh/docs), link a companion documentation PR when you have access. Otherwise include a `## Docs` section in the PR description with the exact edits for each affected page.
-
-## Releasing
-
-Only prepare a release on request. The maintainer chooses the version and changelog wording.
-
-1. Validate current `main` with `gh workflow run release.yml --ref main -f validate_only=true`. Resolve failures and validate again before preparing the release PR.
-2. Change `pub const version` in `src/version.zig`, not the placeholder in `build.zig.zon`. Move the single pair of `<!-- release:start -->` and `<!-- release:end -->` markers in `CHANGELOG.md` to surround only the new release body, below its version heading.
-3. Start with a short bold summary. Use only applicable sections: Breaking Changes, New Features, Improvements, Bug Fixes, and Security. Write one or two sentences per bullet on one line. Lead with observable behavior. Omit label prefixes, implementation details, contributor lists, issue or PR numbers, and commit hashes.
-4. A version change on `main` triggers `.github/workflows/release.yml`, which creates the tag and publishes the marked notes and binaries. Never create release tags manually. A manual run without validation mode can publish.
-
-## Maintaining this guide
-
-Use `vercel-labs/fx` for repository references. Keep task-specific procedures beside their code. Link to workflow definitions instead of copying job inventories. Check `wc -c AGENTS.md` against `project_instruction_file_bytes` in `src/core/config/context_limits.zig`: fx cuts off oversized files, so later instructions may never reach the agent.
+See [development](docs/development.md) and [roadmap](docs/roadmap.md). Upstream CI, release, profiling and publishing instructions are available at [the upstream base](https://github.com/vercel-labs/fx/blob/ac9f0e85b6c0cfce9530242dcc0ffeb6e9332190/AGENTS.md); they are historical reference rather than fork workflow entrypoints. Preserve relevant test and performance contracts, not upstream-only release machinery.
