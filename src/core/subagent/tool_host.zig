@@ -614,6 +614,7 @@ pub const Runtime = struct {
     ) !*Runtime {
         const root_id = children.parent.id();
         try domain.validateId(root_id);
+        const max_concurrent_children = try parseMaxConcurrentChildren(io_mod.getenv("FX_MAX_CONCURRENT_SUBAGENTS"));
         const runtime = try alloc.create(Runtime);
         errdefer alloc.destroy(runtime);
         const owned_root = try alloc.dupe(u8, root_id);
@@ -624,7 +625,7 @@ pub const Runtime = struct {
             .root_id = owned_root,
             .host_authority = host_authority,
             .child_runner = child_runner,
-            .max_concurrent_children = parseMaxConcurrentChildren(io_mod.getenv("FX_MAX_CONCURRENT_SUBAGENTS")),
+            .max_concurrent_children = max_concurrent_children,
             .approvals = undefined,
             .authority_resolver = undefined,
             .managed = undefined,
@@ -13234,10 +13235,10 @@ fn bindChild(
     return bind_fn(self.child_runner.context, turn, cancel);
 }
 
-fn parseMaxConcurrentChildren(raw: ?[]const u8) ?usize {
+fn parseMaxConcurrentChildren(raw: ?[]const u8) error{InvalidConcurrencyLimit}!?usize {
     const text = raw orelse return null;
-    const value = std.fmt.parseInt(usize, text, 10) catch return null;
-    if (value == 0 or value > child_state.max_children) return null;
+    const value = std.fmt.parseInt(usize, text, 10) catch return error.InvalidConcurrencyLimit;
+    if (value == 0 or value > child_state.max_children) return error.InvalidConcurrencyLimit;
     return value;
 }
 
@@ -13283,53 +13284,77 @@ fn createChildWorktree(alloc: Allocator, workspace_root: []const u8, child_id: [
     defer alloc.free(dir_name);
     const path = try std.Io.Dir.path.join(alloc, &.{ real_worktrees, dir_name });
     errdefer alloc.free(path);
-    const result = runGit(alloc, workspace_root, &.{ "git", "worktree", "add", "--detach", path, "HEAD" }) catch return error.WorktreeUnavailable;
-    defer alloc.free(result.stdout);
-    defer alloc.free(result.stderr);
-    switch (result.term) {
-        .exited => |code| if (code != 0) return error.WorktreeUnavailable,
-        else => return error.WorktreeUnavailable,
-    }
     const patch_name = try std.fmt.allocPrint(alloc, "{s}.patch", .{label});
     defer alloc.free(patch_name);
     const patch_path = try std.Io.Dir.path.join(alloc, &.{ real_diffs, patch_name });
+    errdefer alloc.free(patch_path);
+    const result = runGit(alloc, workspace_root, &.{ "git", "worktree", "add", "--detach", path, "HEAD" }) catch return error.WorktreeUnavailable;
+    defer alloc.free(result.stdout);
+    defer alloc.free(result.stderr);
+    const ok = switch (result.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) {
+        if (runGit(alloc, workspace_root, &.{ "git", "worktree", "remove", "--force", path })) |cleanup| {
+            alloc.free(cleanup.stdout);
+            alloc.free(cleanup.stderr);
+        } else |_| {}
+        return error.WorktreeUnavailable;
+    }
     return .{ .parent_root = workspace_root, .path = path, .patch_path = patch_path };
 }
 
-fn finishChildWorktree(alloc: Allocator, worktree: ActiveWorktree) void {
-    const add_result = runGit(alloc, worktree.path, &.{ "git", "-C", worktree.path, "add", "-N", "." }) catch null;
-    if (add_result) |result| {
-        alloc.free(result.stdout);
-        alloc.free(result.stderr);
+fn saveChildWorktreePatch(alloc: Allocator, worktree: ActiveWorktree) !void {
+    const io = io_mod.getIo();
+    const add_result = try runGit(alloc, worktree.path, &.{ "git", "-C", worktree.path, "add", "-N", "." });
+    defer alloc.free(add_result.stdout);
+    defer alloc.free(add_result.stderr);
+    switch (add_result.term) {
+        .exited => |code| if (code != 0) return error.WorktreeDiffFailed,
+        else => return error.WorktreeDiffFailed,
     }
-    const diff_result = runGit(alloc, worktree.path, &.{ "git", "-C", worktree.path, "diff", "--binary", "HEAD" }) catch null;
-    if (diff_result) |result| {
-        defer alloc.free(result.stdout);
-        defer alloc.free(result.stderr);
-        switch (result.term) {
-            .exited => |code| if (code == 0) {
-                if (std.Io.Dir.cwd().createFile(io_mod.getIo(), worktree.patch_path, .{ .truncate = true })) |file_const| {
-                    var file = file_const;
-                    defer file.close(io_mod.getIo());
-                    file.writeStreamingAll(io_mod.getIo(), result.stdout) catch {};
-                } else |_| {}
-            },
-            else => {},
-        }
+    const diff_result = try runGit(alloc, worktree.path, &.{ "git", "-C", worktree.path, "diff", "--binary", "HEAD" });
+    defer alloc.free(diff_result.stdout);
+    defer alloc.free(diff_result.stderr);
+    switch (diff_result.term) {
+        .exited => |code| if (code != 0) return error.WorktreeDiffFailed,
+        else => return error.WorktreeDiffFailed,
     }
-    const remove_result = runGit(alloc, worktree.parent_root, &.{ "git", "worktree", "remove", "--force", worktree.path }) catch null;
-    if (remove_result) |result| {
-        const ok = switch (result.term) {
-            .exited => |code| code == 0,
-            else => false,
-        };
-        alloc.free(result.stdout);
-        alloc.free(result.stderr);
-        if (!ok) std.Io.Dir.cwd().deleteTree(io_mod.getIo(), worktree.path) catch {};
-    } else {
-        std.Io.Dir.cwd().deleteTree(io_mod.getIo(), worktree.path) catch {};
+    const temp_path = try std.fmt.allocPrint(alloc, "{s}.tmp.{d}", .{ worktree.patch_path, io_mod.milliTimestamp() });
+    defer alloc.free(temp_path);
+    var file = try std.Io.Dir.createFileAbsolute(io, temp_path, .{ .truncate = true });
+    errdefer std.Io.Dir.deleteFileAbsolute(io, temp_path) catch {};
+    defer file.close(io);
+    try file.writeStreamingAll(io, diff_result.stdout);
+    try std.Io.Dir.renameAbsolute(temp_path, worktree.patch_path, io);
+}
+
+fn removeChildWorktree(alloc: Allocator, worktree: ActiveWorktree) !void {
+    const io = io_mod.getIo();
+    const result = try runGit(alloc, worktree.parent_root, &.{ "git", "worktree", "remove", "--force", worktree.path });
+    defer alloc.free(result.stdout);
+    defer alloc.free(result.stderr);
+    const ok = switch (result.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) try std.Io.Dir.cwd().deleteTree(io, worktree.path);
+}
+
+fn finishChildWorktree(alloc: Allocator, worktree: ActiveWorktree) !void {
+    const saved = saveChildWorktreePatch(alloc, worktree);
+    const removed = removeChildWorktree(alloc, worktree);
+    if (saved) |_| {
+        debug_trace.logf("subagent", "worktree patch saved path={s}", .{worktree.patch_path});
+    } else |err| {
+        debug_trace.logf("subagent", "worktree patch failed path={s} err={s}", .{ worktree.patch_path, @errorName(err) });
     }
-    debug_trace.logf("subagent", "worktree patch saved path={s}", .{worktree.patch_path});
+    if (removed) |_| {} else |err| {
+        debug_trace.logf("subagent", "worktree removal failed path={s} err={s}", .{ worktree.path, @errorName(err) });
+    }
+    try saved;
+    try removed;
 }
 
 fn runChild(
@@ -13344,7 +13369,9 @@ fn runChild(
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var worktree: ?ActiveWorktree = null;
-    defer if (worktree) |value| finishChildWorktree(arena, value);
+    defer if (worktree) |value| finishChildWorktree(arena, value) catch |err| {
+        debug_trace.logf("subagent", "worktree cleanup failed path={s} err={s}", .{ value.path, @errorName(err) });
+    };
     if (self.childUsesWorktree(turn.child_id orelse "")) {
         worktree = createChildWorktree(arena, self.children.workspace, turn.child_name orelse turn.child_id orelse "child") catch {
             turn.setFailureDiagnostic("worktree_setup_failed", "could not create the Git worktree");
@@ -13353,13 +13380,21 @@ fn runChild(
         turn.child_workspace_root = worktree.?.path;
     }
     defer turn.child_workspace_root = null;
-    return self.child_runner.run_fn(
+    const outcome = try self.child_runner.run_fn(
         self.child_runner.context,
         turn,
         message,
         admission,
         cancel,
     );
+    if (worktree) |value| {
+        worktree = null;
+        finishChildWorktree(arena, value) catch {
+            turn.setFailureDiagnostic("worktree_patch_failed", "could not save or remove the Git worktree");
+            return error.ProviderFailed;
+        };
+    }
+    return outcome;
 }
 
 const YieldedCandidate = enum {
@@ -17661,11 +17696,11 @@ test "FXC-2422: leftovers dropped trace counts only the leftovers dropped, and i
 }
 
 test "max concurrent children accepts only positive bounded limits" {
-    try std.testing.expectEqual(@as(?usize, null), parseMaxConcurrentChildren(null));
-    try std.testing.expectEqual(@as(?usize, null), parseMaxConcurrentChildren("0"));
-    try std.testing.expectEqual(@as(?usize, null), parseMaxConcurrentChildren("many"));
-    try std.testing.expectEqual(@as(?usize, null), parseMaxConcurrentChildren("10000"));
-    try std.testing.expectEqual(@as(?usize, 2), parseMaxConcurrentChildren("2"));
+    try std.testing.expectEqual(@as(?usize, null), try parseMaxConcurrentChildren(null));
+    try std.testing.expectError(error.InvalidConcurrencyLimit, parseMaxConcurrentChildren("0"));
+    try std.testing.expectError(error.InvalidConcurrencyLimit, parseMaxConcurrentChildren("many"));
+    try std.testing.expectError(error.InvalidConcurrencyLimit, parseMaxConcurrentChildren("10000"));
+    try std.testing.expectEqual(@as(?usize, 2), try parseMaxConcurrentChildren("2"));
 }
 
 test "worktree labels keep only path-safe characters" {

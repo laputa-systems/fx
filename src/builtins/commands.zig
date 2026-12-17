@@ -409,7 +409,7 @@ const top_level_specs_src = [_]TopLevelSpec{
     .{
         .kind = .ask,
         .token = "ask",
-        .usage = "ask " ++ agent_run_usage ++ " [--image PATH] [--system TEXT] [--json] [--stream-events] [--quiet] [--prompt-permissions] [--timeout <seconds>] [--config <key=value>] [--no-save] [--no-color] [--resume <last|<id>|<folder>>] [--] <prompt>",
+        .usage = "ask [--profile <name>] " ++ agent_run_usage ++ " [--image PATH] [--system TEXT] [--json] [--stream-events] [--quiet] [--prompt-permissions] [--timeout <seconds>] [--config <key=value>] [--no-save] [--no-color] [--resume <last|<id>|<folder>>] [--] <prompt>",
         .summary = "Run one noninteractive request",
         .options = &ask_option_docs,
         .details = &.{
@@ -836,7 +836,7 @@ const top_level_flags_src = [_]TopLevelFlag{
     },
     .{
         .usage = "--profile <name>",
-        .description = "Run an interactive session in an agent profile from ~/.fx/agents or the repository's .fx/agents",
+        .description = "Run an interactive session or fx ask in an agent profile from ~/.fx/agents or the repository's .fx/agents",
     },
     .{
         .usage = "--instances <n>",
