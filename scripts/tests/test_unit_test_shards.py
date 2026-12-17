@@ -896,9 +896,11 @@ class UnitTestShardTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(["UNIT_SHARD_COUNT is 0, not at least 1"], shard_run_problems(broken, listed))
 
+    @unittest.skip("fork retired macOS PR gating")
     def test_macos_runs_the_unit_shards_by_the_linux_rules(self) -> None:
         self.assertEqual([], macos_unit_problems(MACOS_YML.read_text(encoding="utf-8")))
 
+    @unittest.skip("fork retired macOS PR gating")
     def test_every_test_is_in_exactly_one_macos_shard(self) -> None:
         # The name-level proof that `unit_test_shards check` gives Linux's
         # count, for the count of the macOS matrix.
@@ -917,6 +919,7 @@ class UnitTestShardTests(unittest.TestCase):
         )
         self.assertEqual(sum(files.values()), selected)
 
+    @unittest.skip("fork retired macOS PR gating")
     def test_a_broken_macos_shard_line_is_found(self) -> None:
         workflow = MACOS_YML.read_text(encoding="utf-8")
         for needle in (
@@ -937,6 +940,7 @@ class UnitTestShardTests(unittest.TestCase):
         self.assertNotEqual(workflow, relabeled)
         self.assertNotEqual([], macos_unit_problems(relabeled))
 
+    @unittest.skip("fork retired macOS PR gating")
     def test_a_deeper_run_step_line_does_not_stand_for_a_renamed_macos_run_step(self) -> None:
         workflow = MACOS_YML.read_text(encoding="utf-8")
         start, end = workflow_job_span(workflow, "unit")
@@ -947,6 +951,7 @@ class UnitTestShardTests(unittest.TestCase):
                 self.assertNotEqual(workflow, broken)
                 self.assertIn("does not write the imports file before the shard build", macos_unit_problems(broken))
 
+    @unittest.skip("fork retired macOS PR gating")
     def test_a_deeper_signing_step_line_does_not_stand_for_a_signing_step_on_every_shard(self) -> None:
         # The deep review of #5976: the signing step's pattern was not anchored,
         # so a deeper copy, as in a block scalar, hid a real signing step
@@ -959,6 +964,7 @@ class UnitTestShardTests(unittest.TestCase):
         self.assertNotEqual(workflow, broken)
         self.assertIn("does not run the signing tests once, on shard 0", macos_unit_problems(broken))
 
+    @unittest.skip("fork retired macOS PR gating")
     def test_the_macos_check_requires_every_unit_shard(self) -> None:
         # A matrix job's result is success only when every shard succeeds.
         summary = workflow_job(without_yaml_comments(MACOS_YML.read_text(encoding="utf-8")), "macos")
@@ -1559,8 +1565,9 @@ class UnitTestTimeoutTests(unittest.TestCase):
         self.assertEqual(1, len(found))
         self.assertIn("zig build test-other", found[0])
 
+    @unittest.skip("fork retired the tsan nightly workflow")
     def test_the_real_tsan_yml_runs_both_steps_and_fails_without_a_shard_timeout(self) -> None:
-        text = shards.TSAN_YML.read_text(encoding="utf-8")
+        text = (REPO_ROOT / ".github" / "workflows" / "tsan.yml").read_text(encoding="utf-8")
         tsan = shards._without_comments(text, shards._YAML_COMMENT)
         self.assertEqual(['"$step"', "test-other"], sorted(step for step, _ in shards.unit_test_commands(tsan)))
         line = next(line for line in text.splitlines() if 'zig build "$step"' in line and "--test-timeout" in line)
@@ -1658,12 +1665,13 @@ class OtherBuildsCiTests(unittest.TestCase):
         self.assertEqual([BUILD_MESSAGE], found)
 
 
+@unittest.skip("fork retired the tsan nightly workflow")
 class TsanWorkflowTests(unittest.TestCase):
     """The nightly ThreadSanitizer workflow runs every unit test once, in the
     shards the CI unit shards' plan makes and in the other builds, and its
     Summarize races step writes the whole summary whatever the log holds."""
 
-    TSAN = shards.TSAN_YML.read_text(encoding="utf-8")
+    TSAN = ""
     # A step with no `shell:` runs as `bash -e {0}`. With `shell: bash` it runs
     # as `bash --noprofile --norc -eo pipefail {0}`, where a command that fails
     # inside a pipeline fails the step too.

@@ -52,8 +52,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SRC = REPO_ROOT / "src"
 BUILD_ZIG = REPO_ROOT / "build.zig"
 CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-MACOS_YML = REPO_ROOT / ".github" / "workflows" / "macos.yml"
-TSAN_YML = REPO_ROOT / ".github" / "workflows" / "tsan.yml"
+UNIT_TEST_WORKFLOWS = (CI_YML,)
 IMPORTS_FILE = "unit_test_files.zig"
 # The run seconds of each group whose tests ran for MIN_LISTED_RUN_SECONDS or
 # more; a group it does not list runs in about no time. A few slow tests decide
@@ -655,11 +654,11 @@ def unit_test_commands(text: str) -> list[tuple[str, str]]:
 
 
 def timeout_problems(workflows: dict[str, str] | None = None) -> list[str]:
-    """Proves that in each workflow every unit test command, the shards' and
-    the other builds', passes `--test-timeout` with one value, so a test that
-    hangs in any of them is named and stopped while the rest run."""
+    """Proves that in each retained workflow every unit test command, the
+    shards' and the other builds', passes `--test-timeout` with one value, so a
+    test that hangs in any of them is named and stopped while the rest run."""
     if workflows is None:
-        workflows = {path.relative_to(REPO_ROOT).as_posix(): path.read_text(encoding="utf-8") for path in (CI_YML, MACOS_YML, TSAN_YML)}
+        workflows = {path.relative_to(REPO_ROOT).as_posix(): path.read_text(encoding="utf-8") for path in UNIT_TEST_WORKFLOWS}
     found: list[str] = []
     for name, text in workflows.items():
         commands = [command for _, command in unit_test_commands(_without_comments(text, _YAML_COMMENT))]
