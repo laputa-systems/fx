@@ -23,6 +23,7 @@
 //! `scripts/check-recovery-boundary.sh` enforces both in CI.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 
 /// The one entry point. `now_ms` is `std.Io.Clock.boot` in milliseconds,
 /// which keeps counting while the machine sleeps. fx carries out the plan's
@@ -979,8 +980,8 @@ fn causeName(state: *const State) ?[]const u8 {
         .offline => "Offline",
         .dropped => "Connection lost",
         .unreadable => "Unreadable reply",
-        .server => "Gateway error",
-        .refused => "Gateway refused the login",
+        .server => comptime fleet_profile.neutralizeText("Gateway error"),
+        .refused => comptime fleet_profile.neutralizeText("Gateway refused the login"),
         .rate_limited => "Rate limited",
         .too_long => "Conversation too long",
         .content_filter => content_filter_name,
@@ -1027,7 +1028,7 @@ fn retryingStatus(state: *const State) Status {
             content_filter_resends,
         }),
         .after_failure => if (state.cause == .server and state.flags.no_fast)
-            textOf("Gateway error · retrying without Fast (try {d})", .{state.attempt})
+            textOf(comptime fleet_profile.neutralizeText("Gateway error · retrying without Fast (try {d})"), .{state.attempt})
         else
             textOf("{s} · retrying (try {d})", .{ reasonText(state), state.attempt }),
     };
@@ -2522,7 +2523,7 @@ test "a question after a send fx could not make is asked again on relaunch, neve
             var resumed: State = .{};
             const relaunch = step(&resumed, .{ .start = .{ .resume_from = saved } }, 20_000);
             testing.expect(relaunch.send == null) catch |err| {
-                std.debug.print("a relaunch sent the request that waited on {s}\n", .{@tagName(later.kind)});
+                std.debug.print("a relaunch sent the request that waited on {s}\n", .{fleet_profile.tagName(later.kind)});
                 return err;
             };
             try testing.expect(waitsForUser(&resumed));

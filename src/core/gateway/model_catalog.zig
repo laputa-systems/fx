@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const credentials = @import("../auth/credentials.zig");
 const model_provider = @import("../config/model_provider.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
@@ -61,7 +62,7 @@ pub const Failure = struct {
     pub fn asError(self: Failure) error{
         AuthenticationRejected,
         Cancelled,
-        GatewayUnavailable,
+        ProviderUnavailable,
         MalformedResponse,
         OutOfMemory,
         RateLimited,
@@ -71,7 +72,7 @@ pub const Failure = struct {
         return switch (self.category) {
             .authentication => error.AuthenticationRejected,
             .rate_limited => error.RateLimited,
-            .gateway_unavailable => error.GatewayUnavailable,
+            .gateway_unavailable => error.ProviderUnavailable,
             .cancellation => error.Cancelled,
             .transport => error.TransportFailure,
             .malformed_response => error.MalformedResponse,
@@ -90,6 +91,7 @@ pub const Failure = struct {
 /// Who serves `provider`'s model catalog, as a message about a connection fx
 /// could not make names it.
 pub fn serviceName(provider: model_provider.ProviderId) []const u8 {
+    if (comptime @import("../config/fleet_profile.zig").enabled) return "the model provider";
     return if (provider == .gateway) "AI Gateway" else "the model provider";
 }
 
@@ -376,18 +378,18 @@ fn traceCatalogLoadOutcome(
     outcome: []const u8,
     failure: ?Failure,
 ) void {
-    const credential_source = if (requested.source) |source| @tagName(source) else "none";
-    const public_only_reason = if (effective.public_only_reason) |reason| @tagName(reason) else "none";
-    const failure_category = if (failure) |detail| @tagName(detail.category) else "none";
+    const credential_source = if (requested.source) |source| types.credentialSourceTag(source) else "none";
+    const public_only_reason = if (effective.public_only_reason) |reason| credentials.publicOnlyReasonTag(reason) else "none";
+    const failure_category = if (failure) |detail| fleet_profile.tagName(detail.category) else "none";
     const retryable = if (failure) |detail|
         if (detail.retryable) "true" else "false"
     else
         "none";
     const common_format = "requested_access={s} credential_source={s} effective_access={s} public_only_reason={s} anonymous_fallback={s} outcome={s} failure_category={s}";
     const common_args = .{
-        @tagName(requested.level),
+        fleet_profile.tagName(requested.level),
         credential_source,
-        @tagName(effective.level),
+        fleet_profile.tagName(effective.level),
         public_only_reason,
         if (anonymous_fallback_used) "true" else "false",
         outcome,

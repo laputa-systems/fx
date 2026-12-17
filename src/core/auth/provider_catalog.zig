@@ -1,5 +1,6 @@
 const std = @import("std");
 const model_provider = @import("../config/model_provider.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const types = @import("../shared/types.zig");
 
 pub const Entry = struct {
@@ -14,7 +15,7 @@ pub const Entry = struct {
 };
 
 /// The order here is the order of every list of providers to choose from.
-pub const entries = [_]Entry{
+pub const entries: []const Entry = if (fleet_profile.enabled) &.{} else &[_]Entry{
     .{
         .id = .gateway,
         .slug = "vercel",
@@ -76,7 +77,7 @@ pub const provider_name_list: []const u8 = blk: {
 };
 
 pub fn parse(value: []const u8) ?model_provider.ProviderId {
-    for (&entries) |*entry| {
+    for (entries) |*entry| {
         if (std.ascii.eqlIgnoreCase(value, entry.slug)) return entry.id;
         for (entry.aliases) |alias| if (std.ascii.eqlIgnoreCase(value, alias)) return entry.id;
     }
@@ -93,9 +94,20 @@ const configured_entry = Entry{
     .login_source = .configured,
 };
 
+const unavailable_entry = Entry{
+    .id = .gateway,
+    .slug = "unavailable",
+    .name = "Unavailable provider",
+    .route_name = "Unavailable provider",
+    .description = "Not included in this build profile",
+    .subscription = false,
+    .login_source = .stored_key,
+};
+
 pub fn find(id: model_provider.ProviderId) *const Entry {
     if (id == .configured) return &configured_entry;
-    for (&entries) |*entry| if (entry.id.eql(id)) return entry;
+    if (comptime fleet_profile.enabled) return &unavailable_entry;
+    for (entries) |*entry| if (entry.id.eql(id)) return entry;
     unreachable;
 }
 

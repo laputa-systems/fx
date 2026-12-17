@@ -1,5 +1,6 @@
 const std = @import("std");
 const test_env = @import("build_test_env.zig");
+const build_profile = @import("src/core/config/build_profile.zig");
 
 const UpdateChannel = enum { stable, dev };
 
@@ -25,6 +26,11 @@ const NapiSurface = enum {
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const profile = b.option(
+        build_profile.Profile,
+        "profile",
+        "Build profile: upstream (all upstream providers and surfaces) or fleet (OpenCode Go, OpenRouter, and local oMLX only)",
+    ) orelse .upstream;
     const pgso_artifact = b.option(
         PgsoArtifact,
         "pgso-artifact",
@@ -45,6 +51,9 @@ pub fn build(b: *std.Build) void {
         "libfx-symbols",
         "Keep function names in the WebAssembly surfaces and the Node-API addon, for size reports",
     ) orelse false;
+    if (profile == .fleet and (wasm_surface != .none or napi_surface != .none or libfx_symbols)) {
+        std.process.fatal("-Dprofile=fleet excludes the WASM and Node-API distribution surfaces", .{});
+    }
 
     const sanitize_thread = b.option(
         bool,
@@ -81,7 +90,12 @@ pub fn build(b: *std.Build) void {
     // full kernel; unit tests set the switches per config
     // (src/core/cli/acp_runner.zig).
     build_options.addOption(bool, "libfx_kernel", false);
-    build_options.addOption([]const u8, "google_oauth_client_secret", readGoogleOAuthClientSecret(b));
+    build_options.addOption(build_profile.Profile, "profile", profile);
+    build_options.addOption(
+        []const u8,
+        "google_oauth_client_secret",
+        if (profile == .fleet) "" else readGoogleOAuthClientSecret(b),
+    );
 
     const fuzz_target = b.option(
         []const u8,
@@ -600,6 +614,7 @@ fn addWasmArtifact(
     wasm_options.addOption(bool, "trace_log", surface == .term);
     wasm_options.addOption(bool, "builtin_tools", surface == .term);
     wasm_options.addOption(bool, "libfx_kernel", surface == .core);
+    wasm_options.addOption(build_profile.Profile, "profile", .upstream);
     // libfx has no Google plan sign-in, so it never carries the secret.
     wasm_options.addOption([]const u8, "google_oauth_client_secret", "");
 
@@ -663,6 +678,7 @@ fn addNapiArtifact(
     // libfx agents run only the host's tools, so the addon leaves fx's out.
     napi_options.addOption(bool, "builtin_tools", false);
     napi_options.addOption(bool, "libfx_kernel", true);
+    napi_options.addOption(build_profile.Profile, "profile", .upstream);
     napi_options.addOption([]const u8, "google_oauth_client_secret", "");
 
     const root = switch (surface) {

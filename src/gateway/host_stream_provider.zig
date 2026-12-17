@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
 const stream_provider = @import("../core/agent/stream_provider.zig");
 const io_mod = @import("../core/shared/io.zig");
@@ -726,7 +727,7 @@ test "host provider signals logical consumption only after valid uncancelled com
         .{ .body = text ++ stop, .status = 1024, .expected_error = error.HostStreamFailed },
         .{ .body = text ++ stop, .status = 65535, .expected_error = error.HostStreamFailed },
         .{ .body = text, .read_error = -1, .expected_error = error.HostStreamFailed },
-        .{ .body = "data: {not-json}\n\n", .expected_error = error.MalformedGatewaySseEvent },
+        .{ .body = "data: {not-json}\n\n", .expected_error = error.MalformedSseEvent },
     };
     for (cases, 0..) |case, index| {
         var fake: FakeTransport = .{
@@ -807,7 +808,7 @@ test "AI Gateway reasoning start: an encrypted or redacted reasoning-start with 
         fn close(_: ?*anyopaque, _: i32) void {}
         fn emit(raw: *anyopaque, event: stream_provider.Event) void {
             const self: *@This() = @ptrCast(@alignCast(raw));
-            self.kinds.print(std.testing.allocator, "{s};", .{@tagName(event)}) catch {
+            self.kinds.print(std.testing.allocator, "{s};", .{fleet_profile.tagName(event)}) catch {
                 self.failed = true;
             };
         }

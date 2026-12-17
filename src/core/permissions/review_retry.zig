@@ -15,6 +15,7 @@
 //! sends.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const recovery = @import("../recovery/recovery.zig");
 const stream_provider = @import("../agent/stream_provider.zig");
 const types = @import("../shared/types.zig");
@@ -145,7 +146,7 @@ pub const Failure = struct {
             failure.retry_after_ms = null;
         }
         if (failure.temporary()) failure.resend_waits_ms = failed.resend_waits_ms;
-        failure.error_name = @tagName(failed.kind);
+        failure.error_name = fleet_profile.tagName(failed.kind);
         return failure;
     }
 

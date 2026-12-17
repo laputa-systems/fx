@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../../config/fleet_profile.zig");
 const sort_utils = @import("../../shared/sort_utils.zig");
 const toolbox = @import("../../tooling/toolbox.zig");
 const mcp_tool_words = @import("../../mcp/tool_words.zig");
@@ -141,7 +142,7 @@ fn awaitHandoffMail(deps: *const AgentRuntimeDeps, turn_id: u64, step_ctx: Trace
     const wait = deps.wait_for_handoff_mail orelse return;
     const outcome = wait(deps.ctx, turn_id, handoff_mail_wait_ms);
     if (outcome == .none) return;
-    debug_trace.eventf("agent", "empty_reply_mail_wait", step_ctx, "outcome={s}", .{@tagName(outcome)});
+    debug_trace.eventf("agent", "empty_reply_mail_wait", step_ctx, "outcome={s}", .{fleet_profile.tagName(outcome)});
     if (outcome == .timed_out) {
         debug_trace.logf("agent", "empty reply: mail for this agent did not land in the worker within {d} ms, so the nudge goes out", .{handoff_mail_wait_ms});
     }
@@ -1586,7 +1587,7 @@ test "a resumed turn asks its open question as the question tool itself, and a c
         }
     };
     for ([_]enum { set, in_pulse, none }{ .set, .in_pulse, .none }) |cancel| {
-        errdefer std.debug.print("failed case: {s}\n", .{@tagName(cancel)});
+        errdefer std.debug.print("failed case: {s}\n", .{fleet_profile.tagName(cancel)});
         const cancelled = cancel != .none;
         var sink: Sink = .{};
         defer {
@@ -1672,7 +1673,7 @@ test "FXC-4467: a cancel only the pulse reads after a stopped question ends asks
     var steps = [_]types.ToolExecutionStep{.{ .tool_calls = &calls, .tool_results = &results }};
     const answered: support.FakeExecPlan = .{ .result = .{ .model_output = "[{\"question\":\"Which?\",\"answer\":\"A\"}]" } };
     for ([_]support.FakeExecPlan{ answered, .{ .err = error.Cancelled } }) |plan| {
-        errdefer std.debug.print("failed case: {s}\n", .{@tagName(plan)});
+        errdefer std.debug.print("failed case: {s}\n", .{fleet_profile.tagName(plan)});
         var fake = support.FakeAgentRuntimeDeps.init(std.testing.allocator);
         defer fake.deinit();
         const plans = [_]support.FakeExecPlan{ plan, plan };
@@ -2378,7 +2379,7 @@ fn project_subagent_result_content(
         if (pending == .bool and pending.bool) try compact.object.put(arena, "pending", pending);
     }
     if (object.get("delivery")) |delivery| {
-        if (delivery == .string and std.meta.stringToEnum(types.SteeringDelivery, delivery.string) != null)
+        if (delivery == .string and fleet_profile.stringToEnum(types.SteeringDelivery, delivery.string) != null)
             try compact.object.put(arena, "delivery", delivery);
     }
     var out: std.Io.Writer.Allocating = .init(alloc);
@@ -6771,10 +6772,10 @@ fn syncBefore(deps: *const AgentRuntimeDeps, step_ctx: TraceContext, comptime wh
     const sync = deps.sync_session_log orelse return;
     const sync_started_ns = io_mod.nanoTimestamp();
     sync(deps.ctx) catch |err| {
-        debug_trace.eventf("session", "sync_before_" ++ @tagName(what) ++ "_failed", step_ctx, "err={s}", .{@errorName(err)});
+        debug_trace.eventf("session", "sync_before_" ++ fleet_profile.tagName(what) ++ "_failed", step_ctx, "err={s}", .{@errorName(err)});
         return err;
     };
-    debug_trace.eventf("session", "synced_before_" ++ @tagName(what), step_ctx, "sync_us={d}", .{@divTrunc(io_mod.nanoTimestamp() - sync_started_ns, std.time.ns_per_us)});
+    debug_trace.eventf("session", "synced_before_" ++ fleet_profile.tagName(what), step_ctx, "sync_us={d}", .{@divTrunc(io_mod.nanoTimestamp() - sync_started_ns, std.time.ns_per_us)});
 }
 
 /// Saves the turn's user message through `append_turn_piece` as the turn
@@ -6896,7 +6897,7 @@ const CacheWarmingRequest = struct {
 fn armCacheWarming(deps: *const AgentRuntimeDeps, request: CacheWarmingRequest) void {
     const warmer = deps.cache_warmer orelse return;
     if (cache_warming.skipReason(request.candidate)) |reason| {
-        if (reason != .not_claude) debug_trace.logf("cache_warming", "event=skipped reason={s} model={s}", .{ @tagName(reason), request.candidate.model });
+        if (reason != .not_claude) debug_trace.logf("cache_warming", "event=skipped reason={s} model={s}", .{ fleet_profile.tagName(reason), request.candidate.model });
         return;
     }
     const body = request.body orelse {
@@ -7069,8 +7070,8 @@ fn persistRecoveryCheckpointWithAction(
         .{
             consumed_attempts,
             if (outstanding_reservation) "true" else "false",
-            @tagName(cause),
-            @tagName(action),
+            fleet_profile.tagName(cause),
+            fleet_profile.tagName(action),
         },
     );
 }
@@ -7728,7 +7729,7 @@ fn settledCallRecord(
 fn unansweredReply(completion: types.ModelCompletion) ?[]const u8 {
     return switch (types.classifyProviderCompletion(completion)) {
         .completed, .length_limited => null,
-        .provider_failure => @tagName(completion.finish_reason.?),
+        .provider_failure => fleet_profile.tagName(completion.finish_reason.?),
         .interrupted => "interrupted",
         .invalid_completion => "invalid_completion",
         // Only a turn's finish passes these; a completion never has them.
@@ -8330,7 +8331,7 @@ fn waitForUser(
     if (send != null) return .resend;
     if (kind == .quota) if (deps.ask_out_of_credits) |ask| {
         const choice = try ask(deps.ctx);
-        debug_trace.logf("recovery", "out of credits choice={s}", .{@tagName(choice)});
+        debug_trace.logf("recovery", "out of credits choice={s}", .{fleet_profile.tagName(choice)});
         return switch (choice) {
             // A switch that finished as the person chose retry wins: the
             // resend would go to the provider they left.
@@ -8349,7 +8350,7 @@ fn waitForUser(
     };
     if (kind == .daily_limit) if (deps.ask_daily_limit) |ask| {
         const choice = try ask(deps.ctx, job.model, job.credential_source == .google_subscription);
-        debug_trace.logf("recovery", "daily limit choice={s}", .{@tagName(choice)});
+        debug_trace.logf("recovery", "daily limit choice={s}", .{fleet_profile.tagName(choice)});
         return switch (choice) {
             .switch_model => .switch_model,
             .use_api_key => .use_gemini_api_key,
@@ -9262,7 +9263,7 @@ const StoredSignInWatch = struct {
         };
         const credential = stored orelse return false;
         credential_renewal.free(std.heap.c_allocator, credential);
-        debug_trace.eventf("gateway", "stored_sign_in_found", self.trace_ctx, "source={s}", .{if (self.sign_in.source) |source| @tagName(source) else "none"});
+        debug_trace.eventf("gateway", "stored_sign_in_found", self.trace_ctx, "source={s}", .{if (self.sign_in.source) |source| fleet_profile.tagName(source) else "none"});
         return true;
     }
 };
@@ -9299,7 +9300,7 @@ fn adoptJobCredential(
             "request_team_changed",
             trace_ctx,
             "source={s} mode={s}",
-            .{ if (job.credential_source) |source| @tagName(source) else "none", @tagName(mode) },
+            .{ if (job.credential_source) |source| fleet_profile.tagName(source) else "none", fleet_profile.tagName(mode) },
         );
     };
     if (owned_api_key.*) |old| secret.zeroAndFree(alloc, old);
@@ -9311,7 +9312,7 @@ fn adoptJobCredential(
         "credential_refreshed",
         trace_ctx,
         "source={s} mode={s}",
-        .{ if (job.credential_source) |source| @tagName(source) else "none", @tagName(mode) },
+        .{ if (job.credential_source) |source| fleet_profile.tagName(source) else "none", fleet_profile.tagName(mode) },
     );
 }
 
@@ -9847,7 +9848,7 @@ pub fn processAgentPrompt(
             }
         }
         if (deps.observer) |observer| observer.endTurn(outcome, if (observed_error) |err| @errorName(err) else null);
-        if (traced_subagent_id != 0) diagnostics.recordSubagentTurnEnd(traced_subagent_id, @tagName(outcome));
+        if (traced_subagent_id != 0) diagnostics.recordSubagentTurnEnd(traced_subagent_id, fleet_profile.tagName(outcome));
     }
 
     processQueuedPromptInner(deps, semantic_presentation, effective_lifecycle, effective_config, effective_job, &finalization, agent) catch |err| {
@@ -11812,11 +11813,11 @@ pub fn compactContext(
     };
     if (progress.operation_id) |id| deps.compaction_activity.?.running(deps.ctx, id, .preparation);
     return compactWithProgress(alloc, work, deps, request, &progress) catch |err| {
-        if (progress.stage == .publication) compactor.traceLog(true, "dropping a finished compaction: its save failed origin={s} err={s}", .{ @tagName(request.activity_origin), @errorName(err) });
+        if (progress.stage == .publication) compactor.traceLog(true, "dropping a finished compaction: its save failed origin={s} err={s}", .{ fleet_profile.tagName(request.activity_origin), @errorName(err) });
         if (err == error.Cancelled) {
-            compactor.traceEvent(trace_ctx, .transaction_failed, "stage={s} origin={s} err={s}", .{ @tagName(progress.stage), @tagName(request.activity_origin), @errorName(err) });
+            compactor.traceEvent(trace_ctx, .transaction_failed, "stage={s} origin={s} err={s}", .{ fleet_profile.tagName(progress.stage), fleet_profile.tagName(request.activity_origin), @errorName(err) });
         } else {
-            compactor.traceFailure(trace_ctx, .transaction_failed, "stage={s} origin={s} err={s}", .{ @tagName(progress.stage), @tagName(request.activity_origin), @errorName(err) });
+            compactor.traceFailure(trace_ctx, .transaction_failed, "stage={s} origin={s} err={s}", .{ fleet_profile.tagName(progress.stage), fleet_profile.tagName(request.activity_origin), @errorName(err) });
         }
         if (progress.operation_id) |id| {
             deps.compaction_activity.?.settle(deps.ctx, id, compaction_activity.failure(err, progress.stage, cancel_flag.load(.seq_cst)));
@@ -11839,7 +11840,7 @@ fn compactWithProgress(
     compactor_request.progress = progress.interface();
     compactor_request.instructions = request.instructions;
     var result = try compactor.compact(alloc, work, compactor_request) orelse {
-        compactor.traceEvent(trace_ctx, .decision, "decision=no_op origin={s} reason=nothing_to_compact", .{@tagName(request.activity_origin)});
+        compactor.traceEvent(trace_ctx, .decision, "decision=no_op origin={s} reason=nothing_to_compact", .{fleet_profile.tagName(request.activity_origin)});
         if (progress.operation_id) |id| deps.compaction_activity.?.settle(deps.ctx, id, .{ .outcome = .no_op });
         return null;
     };
@@ -11847,7 +11848,7 @@ fn compactWithProgress(
     // A finished summary is saved even when a cancel came while it was
     // written: the save is quick, and dropping it would make the next turn
     // ask the model for the same summary again.
-    if (cancel_flag.load(.seq_cst)) compactor.traceLog(false, "saving a finished compaction after a cancel origin={s}", .{@tagName(request.activity_origin)});
+    if (cancel_flag.load(.seq_cst)) compactor.traceLog(false, "saving a finished compaction after a cancel origin={s}", .{fleet_profile.tagName(request.activity_origin)});
     progress.stage = .publication;
     if (progress.operation_id) |id| deps.compaction_activity.?.running(deps.ctx, id, .publication);
     try commitContextCompaction(deps, result.checkpoint, request.compactor.active, result.cut);
@@ -11855,7 +11856,7 @@ fn compactWithProgress(
         trace_ctx,
         .committed,
         "origin={s} removed_turns={d} compaction_count={d} summary_bytes={d} tools={d}",
-        .{ @tagName(request.activity_origin), result.cut.turns, result.checkpoint.compaction_count, result.model_text.len, result.tool_count },
+        .{ fleet_profile.tagName(request.activity_origin), result.cut.turns, result.checkpoint.compaction_count, result.model_text.len, result.tool_count },
     );
     // A successful acknowledgement wins even if cancellation arrived during publication.
     if (progress.operation_id) |id| deps.compaction_activity.?.settle(deps.ctx, id, .{
@@ -13434,12 +13435,12 @@ fn processQueuedPromptLoop(
                 "model={s} image_support={s} route={s} mode={s} pending_images={d} tool_images={s} earlier_images={s}",
                 .{
                     gateway_model,
-                    @tagName(image_route_state.support),
-                    @tagName(image_choice.route),
-                    @tagName(image_choice.mode),
+                    fleet_profile.tagName(image_route_state.support),
+                    fleet_profile.tagName(image_choice.route),
+                    fleet_profile.tagName(image_choice.mode),
                     pending_image_ids.len,
-                    @tagName(image_choice.tool_images),
-                    @tagName(image_choice.earlier_images),
+                    fleet_profile.tagName(image_choice.tool_images),
+                    fleet_profile.tagName(image_choice.earlier_images),
                 },
             );
             const projected_request_messages = blk: {
@@ -14298,7 +14299,7 @@ fn processQueuedPromptLoop(
                         if (stream_ctx.saw_visible_text) "true" else "false",
                         if (stream_ctx.saw_tool_start) "true" else "false",
                         if (stream_ctx.saw_provider_tool_start) "true" else "false",
-                        if (next_strategy) |strategy| @tagName(strategy) else "stop",
+                        if (next_strategy) |strategy| fleet_profile.tagName(strategy) else "stop",
                         if (replay_safe) "true" else "false",
                         if (will_auto_retry) "true" else "false",
                     },
@@ -14497,7 +14498,7 @@ fn processQueuedPromptLoop(
             }
             if (streamCompletionPtr(&stream_result)) |completion| {
                 if (job.agent_settings.ultrafast_mode) {
-                    debug_trace.eventf("gateway", "ultrafast_served_tier", step_ctx, "requested=ultrafast served={s}", .{if (completion.service_tier) |tier| @tagName(tier) else "unconfirmed"});
+                    debug_trace.eventf("gateway", "ultrafast_served_tier", step_ctx, "requested=ultrafast served={s}", .{if (completion.service_tier) |tier| fleet_profile.tagName(tier) else "unconfirmed"});
                     if (completion.service_tier != .ultrafast and !ultrafast_unconfirmed_notified) {
                         ultrafast_unconfirmed_notified = true;
                         ultrafast_notice_pending = true;
@@ -15078,8 +15079,8 @@ fn processQueuedPromptLoop(
                             step_ctx,
                             "expected={s} observed={s} model={s} attempt={d} retry=false tool_calls=true prose_discarded=true",
                             .{
-                                @tagName(response_language_expectation.?),
-                                @tagName(candidate_language.script.?),
+                                fleet_profile.tagName(response_language_expectation.?),
+                                fleet_profile.tagName(candidate_language.script.?),
                                 gateway_model,
                                 request_recovery.attempt(),
                             },
@@ -15097,8 +15098,8 @@ fn processQueuedPromptLoop(
                             step_ctx,
                             "expected={s} observed={s} model={s} attempt={d} retry={s}",
                             .{
-                                @tagName(response_language_expectation.?),
-                                @tagName(observed),
+                                fleet_profile.tagName(response_language_expectation.?),
+                                fleet_profile.tagName(observed),
                                 gateway_model,
                                 request_recovery.attempt(),
                                 if (can_retry) "true" else "false",
@@ -15748,19 +15749,19 @@ fn processQueuedPromptLoop(
                 },
                 .reject_malformed_identity => |failure| {
                     try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure={s} provenance=fx_local", .{@tagName(failure)});
+                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure={s} provenance=fx_local", .{fleet_profile.tagName(failure)});
                     finish_trace.finish("malformed_tool_identity");
                     return error.MalformedAuthoritativeToolIdentity;
                 },
                 .reject_unstorable_identity => |failure| {
                     try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "field={s} failure={s}", .{ @tagName(failure.field), @tagName(failure.reason) });
+                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "field={s} failure={s}", .{ fleet_profile.tagName(failure.field), fleet_profile.tagName(failure.reason) });
                     finish_trace.finish("unstorable_tool_identity");
                     return error.MalformedAuthoritativeToolIdentity;
                 },
                 .reject_malformed_provider_result => |failure| {
                     try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure={s} provenance=provider_executed", .{@tagName(failure)});
+                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure={s} provenance=provider_executed", .{fleet_profile.tagName(failure)});
                     finish_trace.finish("malformed_provider_result");
                     return error.MalformedProviderResultIdentity;
                 },
@@ -15935,7 +15936,7 @@ fn processQueuedPromptLoop(
             else
                 try outputLimitTextNote(arena, sent_output_limit, action == .continue_text, again);
             debug_trace.eventf("agent", "output_limit_cut", step_ctx, "action={s} complete_calls={d} cut_calls={d} text={s} in_a_row={d} max_output_tokens={any} raised_to={any} effort={s}", .{
-                @tagName(action),
+                fleet_profile.tagName(action),
                 calls.complete.len,
                 calls.cut,
                 if (reply_text) "true" else "false",
@@ -17070,7 +17071,7 @@ fn processQueuedPromptLoop(
                             decision.denialReason() orelse .user_denied;
                         // A PermissionDenied retry leaves the denial uncached, so the next try is reviewed again.
                         const hook_retry = (reason == .auto_denied or reason == .review_caution or reason == .review_evidence_incomplete) and
-                            user_hooks.permissionDenied(arena, parallel_call, permission_outcome.mcp_permission, @tagName(reason));
+                            user_hooks.permissionDenied(arena, parallel_call, permission_outcome.mcp_permission, fleet_profile.tagName(reason));
                         if (!hook_retry) try turn_review_cache.remember(
                             arena,
                             parallel_call,
@@ -17094,7 +17095,7 @@ fn processQueuedPromptLoop(
                             advertised_dynamic_tool_names,
                         );
                         tool_dispatch.traceDeniedWebSearch(step_ctx, parallel_call, reason);
-                        debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=permission_denied reason={s} model_output_bytes={d}", .{ parallel_call.id, parallel_call.name, @tagName(reason), denied_output.len });
+                        debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=permission_denied reason={s} model_output_bytes={d}", .{ parallel_call.id, parallel_call.name, fleet_profile.tagName(reason), denied_output.len });
                         precomputed_results[group_index] = .{
                             .status = .failure,
                             .model_output = denied_output,
@@ -17199,7 +17200,7 @@ fn processQueuedPromptLoop(
                         "parallel_tool_group_start",
                         step_ctx,
                         "kind={s} count={d}",
-                        .{ @tagName(parallel_group.kind), executable_calls.items.len },
+                        .{ fleet_profile.tagName(parallel_group.kind), executable_calls.items.len },
                     );
                     const parallel_execution_root_user_context = try buildToolExecutionRootUserContext(
                         arena,
@@ -17322,7 +17323,7 @@ fn processQueuedPromptLoop(
                     step_ctx,
                     "kind={s} count={d}",
                     .{
-                        @tagName(parallel_group.kind),
+                        fleet_profile.tagName(parallel_group.kind),
                         if (parallel_run.*) |run| run.attempts.len else 0,
                     },
                 );
@@ -17389,7 +17390,7 @@ fn processQueuedPromptLoop(
                             "argument_integrity_rejected",
                             step_ctx,
                             "call_id={s} name={s} failure={s} provenance=fx_local",
-                            .{ tool_call.id, tool_call.name, @tagName(tool_call.argument_integrity) },
+                            .{ tool_call.id, tool_call.name, fleet_profile.tagName(tool_call.argument_integrity) },
                         );
                     } else if (blocked.kind == .route_unavailable) {
                         debug_trace.eventf(
@@ -17413,7 +17414,7 @@ fn processQueuedPromptLoop(
                             "pre_tool_use_blocked",
                             step_ctx,
                             "call_id={s} name={s} kind={s}",
-                            .{ tool_call.id, tool_call.name, @tagName(blocked.kind) },
+                            .{ tool_call.id, tool_call.name, fleet_profile.tagName(blocked.kind) },
                         );
                     }
                     const execution: ToolExecutionResult = .{
@@ -17456,9 +17457,9 @@ fn processQueuedPromptLoop(
                         .{
                             tool_call.id,
                             tool_call.name,
-                            @tagName(blocked.kind),
+                            fleet_profile.tagName(blocked.kind),
                             prepared.model_output.len,
-                            @tagName(tool_call.argument_integrity),
+                            fleet_profile.tagName(tool_call.argument_integrity),
                         },
                     );
                     try runtime_tool_batch.appendToolResultContent(
@@ -17724,7 +17725,7 @@ fn processQueuedPromptLoop(
                             "execution_result",
                             step_ctx,
                             "call_id={s} name={s} result_kind={s} model_output_bytes={d}",
-                            .{ tool_call.id, tool_call.name, @tagName(terminal.kind), safe_output.len },
+                            .{ tool_call.id, tool_call.name, fleet_profile.tagName(terminal.kind), safe_output.len },
                         );
                         continue;
                     },
@@ -18364,7 +18365,7 @@ fn processQueuedPromptLoop(
                     decision.denialReason() orelse .user_denied;
                 // A PermissionDenied retry leaves the denial uncached, so the next try is reviewed again.
                 const hook_retry = (reason == .auto_denied or reason == .review_caution or reason == .review_evidence_incomplete) and
-                    user_hooks.permissionDenied(arena, execution_call, permission_outcome.mcp_permission, @tagName(reason));
+                    user_hooks.permissionDenied(arena, execution_call, permission_outcome.mcp_permission, fleet_profile.tagName(reason));
                 if (!hook_retry) try turn_review_cache.remember(
                     arena,
                     tool_call,
@@ -18399,7 +18400,7 @@ fn processQueuedPromptLoop(
                     advertised_dynamic_tool_names,
                 );
                 tool_dispatch.traceDeniedWebSearch(step_ctx, tool_call, reason);
-                debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=permission_denied reason={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, @tagName(reason), denied_output.len });
+                debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=permission_denied reason={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, fleet_profile.tagName(reason), denied_output.len });
                 const prepared_denial = try runtime_tool_batch.prepareParallelResult(arena, config, job.agent_settings.max_tool_result_bytes, tool_call, .{
                     .status = .failure,
                     .model_output = denied_output,
@@ -19430,7 +19431,7 @@ fn breakOpenStreamLine(deps: *const AgentRuntimeDeps, stream_ctx: *runtime_assis
     stream_ctx.last_byte_was_newline = true;
 }
 
-const ultrafast_unconfirmed_notice = "Ultrafast was requested, but Gateway did not confirm it was served; this response may have used a standard or lower tier.\n";
+const ultrafast_unconfirmed_notice = fleet_profile.neutralizeText("Ultrafast was requested, but Gateway did not confirm it was served; this response may have used a standard or lower tier.\n");
 
 /// Shows the notice that Gateway did not confirm Ultrafast once the reply it
 /// is about has shown: after each flush of the stream, and not while the

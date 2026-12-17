@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
@@ -132,7 +133,7 @@ const AppliedFetch = union(enum) {
                 boolLabel(ready.provenance.fallback_failure != null),
             }),
             .failed => |failed| diagnostics.recordModelCatalogEvent(true, .load, "outcome=failed category={s} status={d} retryable={s} anonymous_fallback={s} kept_previous_catalog={s}", .{
-                @tagName(failed.outcome.failure.category),
+                fleet_profile.tagName(failed.outcome.failure.category),
                 if (failed.outcome.failure.http_status) |status| @backingInt(status) else 0,
                 boolLabel(failed.outcome.failure.retryable),
                 boolLabel(failed.outcome.anonymous_fallback_used),
@@ -824,7 +825,7 @@ pub const Runtime = struct {
         const generation = self.fetch_generation;
         self.mutex.unlock(io_mod.getIo());
         debug_trace.logf("catalog", "model catalog load begin trigger={s} first_load={s} expired={s} failure_streak={d}", .{
-            @tagName(trigger),
+            fleet_profile.tagName(trigger),
             boolLabel(first_load),
             boolLabel(expired),
             failure_streak,
@@ -1096,10 +1097,10 @@ pub const Runtime = struct {
         defer self.mutex.unlock(io_mod.getIo());
         const failure = self.outcome.last_failure;
         return .{
-            .state = @tagName(self.state),
+            .state = fleet_profile.tagName(self.state),
             .entries = self.catalog.items.len,
             .last_attempt_age_ms = if (self.last_attempt_ms > 0) model_catalog.clockMs() - self.last_attempt_ms else null,
-            .failure_category = if (failure) |failed| @tagName(failed.failure.category) else null,
+            .failure_category = if (failure) |failed| fleet_profile.tagName(failed.failure.category) else null,
             .failure_http_status = if (failure) |failed| failed.failure.http_status else null,
             .failure_retryable = if (failure) |failed| failed.failure.retryable else false,
             .anonymous_fallback = if (failure) |failed| failed.anonymous_fallback_used else false,
@@ -1426,7 +1427,7 @@ pub const Runtime = struct {
                 const delay_ms = failureBackoffMs(self.failure_streak);
                 self.retry_not_before_ms = model_catalog.clockMs() + delay_ms;
                 debug_trace.logf("catalog", "model catalog fetch failed category={s} failure_streak={d} retry_in_ms={d}", .{
-                    @tagName(failed.failure.category),
+                    fleet_profile.tagName(failed.failure.category),
                     self.failure_streak,
                     delay_ms,
                 });

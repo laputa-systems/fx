@@ -23,6 +23,7 @@
 //! caller.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const window = @import("window.zig");
 const summarize = @import("summarize.zig");
 const ledger = @import("ledger.zig");
@@ -266,7 +267,7 @@ pub fn compact(alloc: Allocator, work: Allocator, request: Request) !?Result {
             trace_ctx,
             .credential_unauthorized,
             "provider={s} credential_source={s}",
-            .{ @tagName(caller.provider), if (caller.credential_source) |source| @tagName(source) else "none" },
+            .{ fleet_profile.tagName(caller.provider), if (caller.credential_source) |source| fleet_profile.tagName(source) else "none" },
         );
         return error.ContextCompactionUnavailable;
     }
@@ -483,7 +484,7 @@ fn compactWithProvider(
     const block = switch (reply) {
         .block => |block| block,
         .failed => |failure| {
-            trace.failure(trace_ctx, .provider_block_failed, "model={s} reason={s} {s}; fx writes its own summary and keeps no turns", .{ caller.model, @tagName(failure.reason), failure.detail });
+            trace.failure(trace_ctx, .provider_block_failed, "model={s} reason={s} {s}; fx writes its own summary and keeps no turns", .{ caller.model, fleet_profile.tagName(failure.reason), failure.detail });
             Progress.ownSummary(request.progress, .{ .block_failed = failure.reason });
             return null;
         },

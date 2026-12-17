@@ -24,6 +24,7 @@
 //! Probes are allocated with `std.heap.c_allocator` and left to the process
 //! exit, which follows the report.
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const doctor_areas = @import("doctor_areas.zig");
 const model_catalog = @import("../gateway/model_catalog.zig");
@@ -745,9 +746,9 @@ pub fn waitNotice(alloc: Allocator, waiting: Waiting, deadline_ms: i64) Allocato
 
 fn providerLabel(provider: model_provider.ProviderId) []const u8 {
     return switch (provider) {
-        .gateway => "AI Gateway",
+        .gateway => comptime fleet_profile.neutralizeText("AI Gateway"),
         .codex => "ChatGPT",
-        .grok => "Grok",
+        .grok => comptime fleet_profile.neutralizeText("Grok"),
         .google => "Google",
         .configured => "the configured provider",
     };
@@ -757,7 +758,7 @@ fn providerLabel(provider: model_provider.ProviderId) []const u8 {
 /// address, while that setting is on.
 fn checkedLabel(buf: []u8, provider: model_provider.ProviderId) []const u8 {
     if (provider == .gateway) if (gateway_endpoint.shownBaseUrl()) |base| {
-        return std.mem.print(buf, "the gateway endpoint at {s}", .{base}) catch providerLabel(provider);
+        return std.mem.print(buf, comptime fleet_profile.neutralizeText("the gateway endpoint at {s}"), .{base}) catch providerLabel(provider);
     };
     return providerLabel(provider);
 }
@@ -899,7 +900,7 @@ fn serverChildCheck(checks: *std.ArrayList(Check), alloc: Allocator, c: *const P
         try appendMcpCheck(checks, alloc, .fail, try fmt_rt.allocPrint(alloc, "{s}: fx could not read its check", .{c.name}), "show", c.name);
         return failed;
     };
-    const word = std.meta.stringToEnum(ChildWord, parsed.status) orelse return wordFailure(checks, alloc, c.name, parsed.status, parsed.err);
+    const word = fleet_profile.stringToEnum(ChildWord, parsed.status) orelse return wordFailure(checks, alloc, c.name, parsed.status, parsed.err);
     switch (word) {
         .ready => {
             try appendCheck(checks, alloc, .mcp, .ok, try alloc.print("{s} {f}", .{ c.name, status_words.ready(parsed.tools) }), null);
@@ -1090,7 +1091,7 @@ test "catalog checks cover every outcome the slot can hold after wait" {
         try catalogChecks(&checks, alloc, &probe, .gateway, 5_000);
         try std.testing.expectEqual(case.want.len, checks.items.len);
         for (case.want, checks.items) |want, got| {
-            try std.testing.expectEqualStrings(want[0], @tagName(got.name));
+            try std.testing.expectEqualStrings(want[0], fleet_profile.tagName(got.name));
             try std.testing.expectEqual(want[1], got.status);
             try std.testing.expectEqual(got.status != .ok, got.fix != null);
         }
@@ -1502,7 +1503,7 @@ test "doctor reads each status word that fx mcp show can write" {
 /// newer fx, an answer that is no JSON, and each state of a child that never answered.
 fn checkEveryServerChildCheck(alloc: Allocator) !void {
     // Every word the child can write, from the enum `serverChildCheck` reads them with, and one it does not know.
-    inline for (std.enums.values(ChildWord)) |word| try checkChildWord(alloc, @tagName(word));
+    inline for (std.enums.values(ChildWord)) |word| try checkChildWord(alloc, fleet_profile.tagName(word));
     try checkChildWord(alloc, "a_word_from_a_newer_fx");
     var unreadable_reader: ChildStatusReader = undefined;
     answer(&unreadable_reader, "not json");
@@ -1640,7 +1641,7 @@ test "doctor knows every status word that fx mcp list and show can write" {
             for ([_]bool{ false, true }) |signed_in| {
                 const status: mcp_runtime.Status = .{ .name = "x", .source = .profile, .transport = .http, .state = state, .needs_login = needs_login, .signed_in = signed_in };
                 const word = status_words.token(status);
-                std.testing.expect(std.meta.stringToEnum(ChildWord, word) != null) catch |err| {
+                std.testing.expect(fleet_profile.stringToEnum(ChildWord, word) != null) catch |err| {
                     std.debug.print("doctor does not know the status word {s}\n", .{word});
                     return err;
                 };

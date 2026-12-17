@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
 
@@ -49,7 +50,7 @@ const ProgressFn = web_search_contract.ProgressFn;
 
 pub const default_model = "google/gemini-4-neon";
 pub const title_model = "openai/gpt-5.6-luna";
-pub const default_chat_url = "https://ai-gateway.vercel.sh/v4/ai/language-model";
+pub const default_chat_url = if (fleet_profile.enabled) "" else "https://ai-gateway.vercel.sh/v4/ai/language-model";
 pub const models_path = "/coding-agent/v1/models";
 const credits_path = "/coding-agent/v1/credits";
 pub const retry_count: usize = 3;
@@ -1056,7 +1057,7 @@ test "the Gateway stream says a reasoning start with no text before the answer" 
         failed: bool = false,
         fn event(raw: *anyopaque, event_value: agent_stream_provider_contract.Event) void {
             const self: *@This() = @ptrCast(@alignCast(raw));
-            self.names.print(std.testing.allocator, "{s};", .{@tagName(event_value)}) catch {
+            self.names.print(std.testing.allocator, "{s};", .{fleet_profile.tagName(event_value)}) catch {
                 self.failed = true;
             };
         }
@@ -1251,7 +1252,7 @@ fn fetchCreditsWithFetch(
     var retried = false;
     var result = fetchCreditsAnswer(alloc, api_key, team_path orelse credits_path, cancel_flag, fetch_fn, wait_fn, &retried) catch |err| {
         // An answer over the reader's cap is malformed, as for the catalog.
-        const malformed = err == error.GatewayJsonResponseTooLarge or catalog_fetch_failure.classify(err).category == .malformed_response;
+        const malformed = err == error.JsonResponseTooLarge or catalog_fetch_failure.classify(err).category == .malformed_response;
         debug_trace.logf("credits", "fetch failed err={s} retried={}", .{ @errorName(err), retried });
         return creditsErrorSnapshot(alloc, if (malformed) "unexpected response from gateway" else "failed to fetch credits from gateway");
     };
@@ -1616,7 +1617,7 @@ fn executeWebSearchProvider(
     progress_ctx: ?*anyopaque,
 ) !Response {
     const file = gateway_endpoint.requestFile();
-    if (file != null and inputs.credential_source != credentials.gateway_endpoint_source) return error.GatewayEndpointInUse;
+    if (file != null and inputs.credential_source != credentials.gateway_endpoint_source) return error.EndpointInUse;
     const fresh = if (file) |name| try gateway_endpoint.loadKeyFile(alloc, name) else null;
     defer if (fresh) |key| secret.zeroAndFree(alloc, key);
     return executeGatewayWorker(alloc, .{
@@ -1727,7 +1728,7 @@ pub fn executeGatewayWorker(
     if ((config.api_key == null and config.credential_source != .host_managed) or
         config.model.len == 0 or config.chat_url.len == 0)
     {
-        return error.MissingGatewaySearchConfiguration;
+        return error.MissingSearchConfiguration;
     }
     if (request.cancel_flag.load(.seq_cst)) return error.Cancelled;
     const deadline = deadlineAfterMs(request.timeout_ms);
@@ -1894,14 +1895,14 @@ fn normalizeGatewayCompletion(
         .reject_malformed_identity => |failure| blk: {
             try content.append(alloc, .{ .error_text = try alloc.print(
                 "provider search tool identity is malformed ({s})",
-                .{@tagName(failure)},
+                .{fleet_profile.tagName(failure)},
             ) });
             break :blk false;
         },
         .reject_unstorable_identity => |failure| blk: {
             const detail = try alloc.print(
                 "provider search tool identity cannot be stored ({s}: {s})",
-                .{ @tagName(failure.field), @tagName(failure.reason) },
+                .{ fleet_profile.tagName(failure.field), fleet_profile.tagName(failure.reason) },
             );
             errdefer alloc.free(detail);
             try content.append(alloc, .{ .error_text = detail });
@@ -1910,7 +1911,7 @@ fn normalizeGatewayCompletion(
         .reject_malformed_provider_result => |failure| blk: {
             try content.append(alloc, .{ .error_text = try alloc.print(
                 "provider search result identity is malformed ({s})",
-                .{@tagName(failure)},
+                .{fleet_profile.tagName(failure)},
             ) });
             break :blk false;
         },
@@ -2382,7 +2383,7 @@ test "gateway worker returns one bounded error for malformed provider result ide
         try std.testing.expect(response.content[0] == .error_text);
         const expected = try std.testing.allocator.print(
             "provider search result identity is malformed ({s})",
-            .{@tagName(failure)},
+            .{fleet_profile.tagName(failure)},
         );
         defer std.testing.allocator.free(expected);
         try std.testing.expectEqualStrings(expected, response.content[0].error_text);
@@ -3200,7 +3201,7 @@ test "built-in gateway owns the admitted web search provider policy" {
 
 test "built-in web search provider preserves missing worker configuration error" {
     var cancel_flag = std.atomic.Value(bool).init(false);
-    try std.testing.expectError(error.MissingGatewaySearchConfiguration, default_web_search_provider.execute(
+    try std.testing.expectError(error.MissingSearchConfiguration, default_web_search_provider.execute(
         std.testing.allocator,
         .{
             .api_key = "",
@@ -3382,7 +3383,7 @@ fn fetchModelCatalogResponse(
     // While gateway_endpoint is set, no other credential goes to the
     // Gateway, such as a new sign-in's team check.
     if (access == .authenticated and credentials.gatewayEndpointRefuses(access.credentialSource())) {
-        return error.GatewayEndpointInUse;
+        return error.EndpointInUse;
     }
 
     const team_path = try modelCatalogTeamPath(alloc, path, access);
@@ -3572,7 +3573,7 @@ test "model catalog names an fx login team in the query and other teams in the h
 fn catalogRequestFailure(err: anyerror) model_catalog.Failure {
     if (err == error.OutOfMemory) return .{ .category = .resource_exhausted };
     // The size cap is the gateway's own limit, so catalog_fetch_failure.classify does not sort it.
-    if (err == error.GatewayJsonResponseTooLarge) return .{ .category = .malformed_response };
+    if (err == error.JsonResponseTooLarge) return .{ .category = .malformed_response };
     const sorted = catalog_fetch_failure.classify(err);
     // The gateway keeps its own transport policy below, so a refused connection stays not retryable.
     if (sorted.category != .transport) return sorted;
@@ -3600,7 +3601,7 @@ test "catalog request failures preserve transport and cancellation facts" {
     const malformed = catalogRequestFailure(error.HttpHeadersInvalid);
     try std.testing.expectEqual(model_catalog.FailureCategory.malformed_response, malformed.category);
 
-    const oversized = catalogRequestFailure(error.GatewayJsonResponseTooLarge);
+    const oversized = catalogRequestFailure(error.JsonResponseTooLarge);
     try std.testing.expectEqual(model_catalog.FailureCategory.malformed_response, oversized.category);
 }
 
@@ -3758,7 +3759,7 @@ fn modelCatalogUrl(alloc: Allocator, path: []const u8, base_url_override: ?[]con
         .accepted => |url| url,
         .unset => gateway_endpoint.baseUrl() orelse default_model_catalog_base_url,
         .refused => |refusal| blk: {
-            debug_trace.logf("gateway", "ignoring {s}: {s}", .{ gateway_base_url.env_name, @tagName(refusal) });
+            debug_trace.logf("gateway", "ignoring {s}: {s}", .{ gateway_base_url.env_name, fleet_profile.tagName(refusal) });
             break :blk gateway_endpoint.baseUrl() orelse default_model_catalog_base_url;
         },
     };
@@ -4968,7 +4969,7 @@ test "with the gateway endpoint setting on, every Gateway address is the endpoin
     // its catalog request is never made.
     try std.testing.expectEqual(api_key_validator_contract.Result.accepted, validateApiKey(null, alloc, "vck_unchecked"));
     const login = credentials.catalogAccessForCredential(.fx_login, "login-token", "team_1");
-    try std.testing.expectError(error.GatewayEndpointInUse, fetchModelCatalogResponse(alloc, login, models_path, null, null));
+    try std.testing.expectError(error.EndpointInUse, fetchModelCatalogResponse(alloc, login, models_path, null, null));
     // Nor is a credits request, such as a saved login's team check.
     for ([_]?credentials.Source{ .fx_login, .stored_key, .vercel_oidc_token, null }) |source| {
         var refused = fetchCredits(null, alloc, .{ .credential = "login-token", .credential_source = source, .tenant = "team_1" });

@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const api_key_validator = @import("api_key_validator.zig");
 const auth_transition = @import("auth_transition.zig");
 const credentials = @import("credentials.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
 const chatgpt_oauth = @import("chatgpt_oauth.zig");
 const gemini_api_key = @import("gemini_api_key.zig");
@@ -182,7 +183,7 @@ pub fn classifyCredentialFailure(
             error.StoredKeyUnreadable,
             error.StoredKeyInsecure,
             error.InvalidChatGptAuthSession,
-            error.InvalidGrokAuthSession,
+            error.InvalidSecondaryAuthSession,
             error.InvalidGoogleSession,
             error.GoogleSessionTooLarge,
             error.GoogleSessionTooManyAccounts,
@@ -207,7 +208,7 @@ pub fn classifyCredentialFailure(
             error.CredentialAuthorityChanged,
             error.SessionChanged,
             error.ChatGptAccountChanged,
-            error.GrokAccountChanged,
+            error.SecondaryAccountChanged,
             error.GoogleAccountChanged,
             => .authority_changed,
             else => .temporary_unavailable,
@@ -282,7 +283,7 @@ pub const FailureSnapshot = struct {
         try writer.writeAll("{\"source\":");
         try text_utils.writeJsonCompact(credentials.sourceLabel(self.source), writer);
         try writer.writeAll(",\"reason\":");
-        try text_utils.writeJsonCompact(@tagName(self.reason), writer);
+        try text_utils.writeJsonCompact(fleet_profile.tagName(self.reason), writer);
         if (self.http_status) |status| {
             try writer.print(",\"http_status\":{d}", .{@backingInt(status)});
         }
@@ -342,6 +343,7 @@ pub fn refreshCredentialForAccount(
     expected_account_id: ?[]const u8,
     rejected_token: ?[]const u8,
 ) !?credentials.Credential {
+    if (comptime fleet_profile.enabled) return null;
     if (!credentials.sourceRenewsAfterRejection(source)) return null;
 
     // A Google login checks `expected_account_id` on the record it reads
@@ -457,6 +459,7 @@ fn loadCredentialForRefresh(
     rejected_token: ?[]const u8,
     expected_account_id: ?[]const u8,
 ) !?credentials.Credential {
+    if (comptime fleet_profile.enabled) return null;
     // The key file is all there is: a reload or a stored read reads it
     // again, and nothing can make a new key or needs one before a refusal.
     if (source == credentials.gateway_endpoint_source and gateway_endpoint.isSet()) return switch (mode) {
@@ -551,7 +554,7 @@ pub fn prepareCredentialRead(
             "credential preparation failed provider={t} source={s} err={s}",
             .{
                 provider,
-                if (requestedSource(provider, preferred)) |source| @tagName(source) else "automatic",
+                if (requestedSource(provider, preferred)) |source| fleet_profile.tagName(source) else "automatic",
                 @errorName(err),
             },
         );
@@ -589,9 +592,11 @@ fn prepareResolvedCredential(
     var credential = resolution.credential orelse {
         if (resolution.failure) |failure| {
             if (failure.err == error.Cancelled) return error.Cancelled;
-            if (failure.err == error.GoogleSignInRequired) return error.GoogleSignInRequired;
-            if (failure.source == .google_subscription and isGoogleSessionDamagedError(failure.err)) {
-                return error.GoogleSessionDamaged;
+            if (comptime !fleet_profile.enabled) {
+                if (failure.err == error.GoogleSignInRequired) return error.GoogleSignInRequired;
+                if (failure.source == .google_subscription and isGoogleSessionDamagedError(failure.err)) {
+                    return error.GoogleSessionDamaged;
+                }
             }
             if (preparationError(classifyCredentialFailure(failure.source, failure.err))) |err| return err;
             return null;
@@ -609,9 +614,12 @@ fn prepareResolvedCredential(
         (credential.source == .fx_login and
             (credential.gatewayTeam() == null or
                 !types.validGatewayTeam(credential.gatewayTeam().?))) or
-        ((provider == .codex or provider == .grok or credential.source == .google_subscription) and
-            (credential.accountId() == null or
-                !types.validCredentialAccountId(credential.accountId().?)));
+        (if (comptime !fleet_profile.enabled)
+            (provider == .codex or provider == .grok or credential.source == .google_subscription) and
+                (credential.accountId() == null or
+                    !types.validCredentialAccountId(credential.accountId().?))
+        else
+            false);
 
     if (blocked) {
         credential.deinit(alloc);
@@ -627,6 +635,7 @@ pub fn requestedSource(
     provider: model_provider.ProviderId,
     preferred: ?credentials.Source,
 ) ?credentials.Source {
+    if (comptime fleet_profile.enabled) return if (provider == .configured) .configured else null;
     if (provider == .google) {
         if (model_provider.authorizesCredential(.google, preferred) and preferred != .host_managed) {
             return preferred;
@@ -671,6 +680,14 @@ pub fn preparationError(failure: CredentialFailure) ?CredentialPreparationError 
 
 pub fn preparationFailureNotice(err: anyerror) ?[]const u8 {
     if (gateway_endpoint.failureText(err)) |text| return text;
+    if (comptime fleet_profile.enabled) return switch (err) {
+        error.CredentialStorageUnavailable => "Saved credential storage is unavailable. Check the saved credential, then retry.",
+        error.CredentialTemporarilyUnavailable => "Credential refresh is temporarily unavailable. Retry shortly.",
+        error.CredentialRefreshPersistenceUncertain => "Credential could not be saved. Check authentication storage before signing in again.",
+        error.CredentialAuthorityChanged => "The credential account or team changed. Review authentication before retrying.",
+        error.ConfiguredProviderChanged, error.ConfiguredProviderRemoved => config_runtime.sessionConnectionNotice(err),
+        else => null,
+    };
     return switch (err) {
         error.CredentialStorageUnavailable => "Saved credential storage is unavailable. Check the saved credential, then retry.",
         error.CredentialTemporarilyUnavailable => "Credential refresh is temporarily unavailable. Retry shortly.",
@@ -689,8 +706,10 @@ pub fn preparationFailureNotice(err: anyerror) ?[]const u8 {
 
 /// Returns an owned, secret-free explanation shared by activation surfaces.
 pub fn preparationFailureText(alloc: Allocator, provider: model_provider.ProviderId, err: anyerror) ![]u8 {
-    if (err == error.GoogleSignInRequired) return alloc.dupe(u8, credentials.google_sign_in_required_message);
-    if (isGoogleSessionDamagedError(err)) return alloc.dupe(u8, credentials.google_session_damaged_message);
+    if (comptime !fleet_profile.enabled) {
+        if (err == error.GoogleSignInRequired) return alloc.dupe(u8, credentials.google_sign_in_required_message);
+        if (isGoogleSessionDamagedError(err)) return alloc.dupe(u8, credentials.google_session_damaged_message);
+    }
     const label = provider_catalog.label(provider);
     if (gateway_endpoint.failureText(err)) |text| return std.mem.concat(alloc, u8, &.{ label, ": ", text });
     if (err == error.ConfiguredProviderChanged or err == error.ConfiguredProviderRemoved) return alloc.print("{s}: {s}", .{ label, preparationFailureNotice(err).? });
@@ -698,9 +717,11 @@ pub fn preparationFailureText(alloc: Allocator, provider: model_provider.Provide
     const normalized = preparationError(failure) orelse return alloc.print("{s} requires a new sign-in.", .{label});
     // A login index that fx leaves as it is says which file and what to do,
     // which only a look at the file can tell.
-    if (normalized == error.CredentialStorageUnavailable and failure.source == .fx_login) {
-        var buffer: [store_file.fix_text_bytes]u8 = undefined;
-        if (oauth_session.loginIndexRefusalText(&buffer)) |why| return alloc.print("{s}: {s}", .{ label, why });
+    if (comptime !fleet_profile.enabled) {
+        if (normalized == error.CredentialStorageUnavailable and failure.source == .fx_login) {
+            var buffer: [store_file.fix_text_bytes]u8 = undefined;
+            if (oauth_session.loginIndexRefusalText(&buffer)) |why| return alloc.print("{s}: {s}", .{ label, why });
+        }
     }
     return alloc.print("{s}: {s}", .{ label, preparationFailureNotice(normalized).? });
 }
@@ -1012,13 +1033,14 @@ const ApiKeySaveDeps = struct {
     target: ApiKeyTarget = .gateway,
     validator: api_key_validator.Provider = api_key_validator.unavailable_provider,
     store: StoredKeyStoreFn = storeUnavailableSecret,
-    store_gemini: StoredKeyStoreFn = storeGeminiSecret,
+    store_gemini: StoredKeyStoreFn = if (fleet_profile.enabled) storeUnavailableSecret else storeGeminiSecret,
     loader: CredentialLoaderFn = loadCredentialSource,
 };
 
 /// The whole save sequence with no runtime state, so outcome behaviour can be
 /// tested synchronously while the worker owns only threading.
 fn performApiKeySave(alloc: Allocator, key: []const u8, deps: ApiKeySaveDeps) ApiKeySaveOutcome {
+    if (comptime fleet_profile.enabled) return .gateway_refused;
     switch (deps.target) {
         .gateway => {
             switch (deps.validator.validate(alloc, key)) {
@@ -1210,6 +1232,7 @@ const SourceInventory = struct {
             };
             if (present) inventory.available.insert(source);
         }
+        if (comptime fleet_profile.enabled) return inventory;
         if (probe == probeCredentialSource and inventory.available.contains(.google_subscription)) {
             if (google_oauth.activeEmailInto(alloc, &inventory.google_email_buf)) |email| {
                 inventory.google_email_len = email.len;
@@ -1483,6 +1506,17 @@ const remote_revocation_shutdown_grace_ms: i64 = 2_000;
 /// signals no one, and the exit's deadline bounds the wait.
 const api_key_save_exit_poll_ms: u64 = 5;
 
+fn revokeRemote(target: RemoteRevocation, transport: oauth_transport.Provider, alloc: Allocator) anyerror!void {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
+    if (comptime !fleet_profile.enabled) return switch (target) {
+        .fx_login => |session| login_flow.revokeLoggedOutSession(alloc, transport, session),
+        .grok => |token| grok_oauth.revokeToken(alloc, transport, token),
+        .codex => |token| chatgpt_oauth.revokeToken(alloc, transport, token),
+        .google => |token| google_oauth.revokeToken(alloc, transport, token),
+    };
+    unreachable;
+}
+
 const RemoteRevocationTask = struct {
     transport: oauth_transport.Provider,
     target: RemoteRevocation,
@@ -1516,12 +1550,7 @@ const RemoteRevocationTask = struct {
     fn workerMain(self: *RemoteRevocationTask) void {
         const alloc = std.heap.c_allocator;
         var transport: oauth_transport.Cancellable = .{ .inner = self.transport, .cancel_flag = &self.cancel };
-        const revoked: anyerror!void = switch (self.target) {
-            .fx_login => |session| login_flow.revokeLoggedOutSession(alloc, transport.provider(), session),
-            .grok => |token| grok_oauth.revokeToken(alloc, transport.provider(), token),
-            .codex => |token| chatgpt_oauth.revokeToken(alloc, transport.provider(), token),
-            .google => |token| google_oauth.revokeToken(alloc, transport.provider(), token),
-        };
+        const revoked: anyerror!void = revokeRemote(self.target, transport.provider(), alloc);
         revoked catch |err| {
             debug_trace.logf("auth", "remote revocation failed source={t} err={s} kept={}", .{ self.target.source(), @errorName(err), self.kept != null });
             self.failed = true;
@@ -1584,7 +1613,10 @@ const KeptSignOutRetryTask = struct {
     /// writes them.
     outcomes: [sources.len]pending_revocation.RetryOutcome = @splat(.{}),
 
-    const sources = [_]pending_revocation.Source{ .codex, .grok, .google, .fx_login, .mcp };
+    const sources: []const pending_revocation.Source = if (fleet_profile.enabled)
+        &.{ .mcp }
+    else
+        &.{ .codex, .grok, .google, .fx_login, .mcp };
 
     fn start(transport: oauth_transport.Provider) !*KeptSignOutRetryTask {
         const alloc = std.heap.c_allocator;
@@ -1614,15 +1646,23 @@ const KeptSignOutRetryTask = struct {
         }
         self.dropped.store(dropped, .release);
         if (revoked == 0 and !failed and dropped == 0) return;
-        debug_trace.logf("auth", "kept sign-outs retried at start codex={d} grok={d} google={d} fx_login={d} mcp={d} failed={} dropped={d}", .{
-            self.outcomes[0].revoked,
-            self.outcomes[1].revoked,
-            self.outcomes[2].revoked,
-            self.outcomes[3].revoked,
-            self.outcomes[4].revoked,
-            failed,
-            dropped,
-        });
+        if (comptime fleet_profile.enabled) {
+            debug_trace.logf("auth", "kept sign-outs retried at start mcp={d} failed={} dropped={d}", .{
+                self.outcomes[0].revoked,
+                failed,
+                dropped,
+            });
+        } else {
+            debug_trace.logf("auth", "kept sign-outs retried at start codex={d} grok={d} google={d} fx_login={d} mcp={d} failed={} dropped={d}", .{
+                self.outcomes[0].revoked,
+                self.outcomes[1].revoked,
+                self.outcomes[2].revoked,
+                self.outcomes[3].revoked,
+                self.outcomes[4].revoked,
+                failed,
+                dropped,
+            });
+        }
         if (dropped == 0) return;
         // `stop` sets the event too, so this wait ends with the TUI.
         self.told_or_stopping.waitUncancelable(io_mod.getIo());
@@ -1638,6 +1678,10 @@ const KeptSignOutRetryTask = struct {
     }
 
     fn retrySource(alloc: Allocator, source: pending_revocation.Source, transport: oauth_transport.Provider) pending_revocation.RetryOutcome {
+        if (comptime fleet_profile.enabled) return switch (source) {
+            .mcp => if (io_mod.homeDir()) |home| mcp_kept_sign_outs.retry(alloc, home, transport, null) else .{},
+            else => .{},
+        };
         return switch (source) {
             .codex => chatgpt_oauth.retryKeptSignOuts(alloc, transport, null),
             .grok => grok_oauth.retryKeptSignOuts(alloc, transport, null),
@@ -1894,7 +1938,7 @@ pub const ProviderPreparation = struct {
         // while the gateway endpoint is set, so neither the credits lookup
         // nor the catalog request starts.
         if (self.input.target() == .gateway and !self.host_managed and credentials.gatewayEndpointRefuses(self.credential.?.source)) {
-            self.failure = error.GatewayEndpointInUse;
+            self.failure = error.EndpointInUse;
             return;
         }
         const access: credentials.CatalogAccess = if (self.host_managed)
@@ -2571,7 +2615,7 @@ pub const Choice = union(enum) {
 /// background.
 pub const team_list_loading_label = "loading teams...";
 
-pub const google_plan_linked_details = [_][]const u8{
+pub const google_plan_linked_details = if (fleet_profile.enabled) [_][]const u8{} else [_][]const u8{
     "Sign out on this device: /logout google",
     "Disconnect Google Account: /logout google --disconnect",
     "Manage access: " ++ google_oauth.connections_url,
@@ -2609,6 +2653,7 @@ pub const PickerView = struct {
     }
 
     pub fn googlePlanLabel(self: PickerView) []const u8 {
+        if (comptime fleet_profile.enabled) return "Sign in";
         if (!self.available_sources.contains(.google_subscription)) {
             return "Sign in with Google (AI Ultra)";
         }
@@ -2616,6 +2661,7 @@ pub const PickerView = struct {
     }
 
     pub fn googlePlanCurrentLabel(self: PickerView) []const u8 {
+        if (comptime fleet_profile.enabled) return "Sign in · current";
         if (!self.available_sources.contains(.google_subscription)) {
             return "Sign in with Google (AI Ultra)";
         }
@@ -2623,6 +2669,7 @@ pub const PickerView = struct {
     }
 
     pub fn selectedDetailLines(self: PickerView) []const []const u8 {
+        if (comptime fleet_profile.enabled) return &.{};
         if (self.stage == .connections and
             self.available_sources.contains(.google_subscription) and
             self.selected_choice != null and
@@ -2638,6 +2685,7 @@ pub const PickerView = struct {
         provider: model_provider.ProviderId,
         method_slug: []const u8,
     ) []const []const u8 {
+        if (comptime fleet_profile.enabled) return &.{};
         if (provider == .google and
             std.ascii.eqlIgnoreCase(method_slug, "plan") and
             self.available_sources.contains(.google_subscription))
@@ -2715,11 +2763,11 @@ pub const PickerView = struct {
             .source => |source| credentials.sourceLabel(source),
             .action => |action| switch (action) {
                 .connections => "Connections",
-                .login => "Sign in with Vercel",
-                .chatgpt_login => "Sign in with Codex",
-                .grok_login => "Sign in with Grok",
+                .login => if (comptime fleet_profile.enabled) "Sign in" else "Sign in with Vercel",
+                .chatgpt_login => if (comptime fleet_profile.enabled) "Sign in" else "Sign in with Codex",
+                .grok_login => if (comptime fleet_profile.enabled) "Sign in" else "Sign in with Grok",
                 .google_login => self.googlePlanLabel(),
-                .gemini_api_key => "Gemini API key",
+                .gemini_api_key => if (comptime fleet_profile.enabled) "API key" else "Gemini API key",
                 .setup => if (self.include_skip) "Add an API key" else "API key",
                 .change_team => "Change team",
                 .switch_credential => "Switch credential",
@@ -2736,11 +2784,11 @@ pub const PickerView = struct {
             .source => |source| if (self.active_source == source) "current" else "available",
             .action => |action| switch (action) {
                 .connections => "",
-                .login => if (self.fx_login_session_available) "connected" else "",
-                .chatgpt_login => if (self.available_sources.contains(.chatgpt_subscription)) "connected" else "",
-                .grok_login => if (self.available_sources.contains(.grok_subscription)) "connected" else "",
-                .google_login => if (self.available_sources.contains(.google_subscription)) "connected" else "",
-                .gemini_api_key => if (self.available_sources.contains(.gemini_api_key)) "connected" else "",
+                .login => if (comptime fleet_profile.enabled) "" else if (self.fx_login_session_available) "connected" else "",
+                .chatgpt_login => if (comptime fleet_profile.enabled) "" else if (self.available_sources.contains(.chatgpt_subscription)) "connected" else "",
+                .grok_login => if (comptime fleet_profile.enabled) "" else if (self.available_sources.contains(.grok_subscription)) "connected" else "",
+                .google_login => if (comptime fleet_profile.enabled) "" else if (self.available_sources.contains(.google_subscription)) "connected" else "",
+                .gemini_api_key => if (comptime fleet_profile.enabled) "" else if (self.available_sources.contains(.gemini_api_key)) "connected" else "",
                 .setup, .switch_credential, .switch_provider => "",
                 .automatic => "use the first available source",
                 .change_team => if (self.team_list_loading)
@@ -2762,6 +2810,13 @@ pub const PickerView = struct {
     }
 
     pub fn choiceEnabled(self: PickerView, choice: Choice) bool {
+        if (comptime fleet_profile.enabled) return switch (choice) {
+            .action => |action| switch (action) {
+                .login, .chatgpt_login, .grok_login, .google_login, .gemini_api_key, .setup, .change_team => false,
+                .connections, .switch_credential, .switch_provider, .automatic => true,
+            },
+            .provider, .source, .team => true,
+        };
         return switch (choice) {
             .action => |action| (action != .change_team or self.fx_login_session_available) and
                 (action != .chatgpt_login or !host_target.is_wasm) and
@@ -2784,6 +2839,7 @@ pub const PickerView = struct {
 /// The WASM terminal signs in only to Vercel, through its host's device
 /// login, so its other providers add none.
 fn connectionActions(id: model_provider.ProviderId) []const AcquisitionAction {
+    if (comptime fleet_profile.enabled) return &.{};
     if (comptime host_target.is_wasm) return if (id == .gateway) &.{.login} else &.{};
     return switch (id) {
         .gateway => &.{.login},
@@ -2796,7 +2852,7 @@ fn connectionActions(id: model_provider.ProviderId) []const AcquisitionAction {
 
 /// Each visible provider's sign-in rows in catalog order, then the AI Gateway
 /// key row.
-const connection_actions: []const AcquisitionAction = blk: {
+const connection_actions: []const AcquisitionAction = if (fleet_profile.enabled) &.{} else blk: {
     var actions: []const AcquisitionAction = &.{};
     for (provider_picker_catalog.visible_providers) |id| actions = actions ++ connectionActions(id);
     break :blk actions ++ [_]AcquisitionAction{.setup};
@@ -2882,6 +2938,7 @@ pub const StatusSnapshot = struct {
 
     pub fn missingHelp(self: StatusSnapshot, surface: MissingHelpSurface) ?[]const u8 {
         if (self.active_source != null) return null;
+        if (comptime fleet_profile.enabled) return profile_paths.displayText(configured_or_mod_help);
         if (self.stored_key_status == .unavailable) {
             if (self.required_source == .stored_key) return switch (surface) {
                 .cli => if (native_keychain.mayUseKeychain())
@@ -2951,6 +3008,11 @@ pub const StatusSnapshot = struct {
     /// auth is set: its mod when `definition` came from one, else settings.json.
     /// Null exactly when `missingHelp` is. Caller owns the text.
     pub fn missingHelpFor(self: StatusSnapshot, alloc: Allocator, surface: MissingHelpSurface, definition: ?*const configured_provider.Definition) Allocator.Error!?[]u8 {
+        if (comptime fleet_profile.enabled) {
+            const where = try config_runtime.connectionAuthHome(alloc, definition);
+            defer alloc.free(where);
+            return try alloc.print(configured_help_for_place, .{where});
+        }
         if (try self.refusedFileHelp(alloc, surface)) |help| return help;
         const help = self.missingHelp(surface) orelse return null;
         // `missingHelp` reaches its custom-connection text only after the checks above it, so comparing
@@ -2965,6 +3027,7 @@ pub const StatusSnapshot = struct {
     /// file's place and the fix for its cause, which only a look at the file
     /// can say. Null when no such file is why. Caller owns the text.
     fn refusedFileHelp(self: StatusSnapshot, alloc: Allocator, surface: MissingHelpSurface) Allocator.Error!?[]u8 {
+        if (comptime fleet_profile.enabled) return null;
         if (self.active_source != null) return null;
         var buffer: [store_file.fix_text_bytes]u8 = undefined;
         if (self.stored_key_status == .unavailable) {
@@ -2997,6 +3060,56 @@ pub const StatusSnapshot = struct {
     }
 };
 
+fn loadFleetStatusSnapshot(
+    alloc: Allocator,
+    secret_store: host.SecretStore,
+    provider: ?model_provider.ProviderId,
+    preferred: ?credentials.Source,
+) !StatusSnapshot {
+    const resolution = (if (provider) |selected_provider|
+        credentials.resolveForProvider(
+            alloc,
+            oauth_transport.unavailable_provider,
+            secret_store,
+            .stored,
+            selected_provider,
+            preferred,
+        )
+    else
+        credentials.resolvePreferring(
+            alloc,
+            oauth_transport.unavailable_provider,
+            secret_store,
+            .stored,
+            preferred,
+        )) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => blk: {
+            debug_trace.logf("auth", "status snapshot failed step=resolve err={t}", .{err});
+            break :blk credentials.Resolution{ .stored_key_status = .unavailable };
+        },
+    };
+    if (resolution.credential) |loaded| {
+        var credential = loaded;
+        defer credential.deinit(alloc);
+        const owned_team = takeDisplayTeam(alloc, &credential);
+        return .{
+            .active_source = credential.source,
+            .team = owned_team,
+            .owned_team = owned_team,
+            .stored_key_status = resolution.stored_key_status,
+            .fx_login_status = resolution.fx_login_status,
+            .expired = credential.needsRefreshAt(io_mod.milliTimestamp()),
+        };
+    }
+    return .{
+        .required_source = if (provider) |selected_provider| requestedSource(selected_provider, preferred) else preferred,
+        .stored_key_status = resolution.stored_key_status,
+        .fx_login_status = resolution.fx_login_status,
+        .failure = if (resolution.failure) |failure| classifyCredentialFailure(failure.source, failure.err) else null,
+    };
+}
+
 pub fn loadStatusSnapshot(
     alloc: Allocator,
     secret_store: host.SecretStore,
@@ -3011,6 +3124,7 @@ pub fn loadStatusSnapshotForProvider(
     provider: ?model_provider.ProviderId,
     preferred: ?credentials.Source,
 ) !StatusSnapshot {
+    if (comptime fleet_profile.enabled) return loadFleetStatusSnapshot(alloc, secret_store, provider, preferred);
     const chatgpt_connected = credentials.sourceExists(
         alloc,
         secret_store,
@@ -3881,7 +3995,7 @@ pub const Runtime = struct {
         self.source_inventory = inventory.available;
         self.unavailable_sources = inventory.unavailable;
         self.fx_login_session_available = inventory.available.contains(.fx_login);
-        self.setGooglePlanEmail(inventory.googleEmail());
+        if (comptime !fleet_profile.enabled) self.setGooglePlanEmail(inventory.googleEmail());
         if (!inventory.available.contains(.stored_key) and !inventory.unavailable.contains(.stored_key)) {
             self.stored_key_status = .not_found;
         }
@@ -3961,7 +4075,9 @@ pub const Runtime = struct {
             .api_key_mask_count = self.apiKeyMaskCount(),
             .api_key_inline = self.api_key_inline,
             .api_key_target = self.api_key_target,
-            .api_key_backend_label = if (self.api_key_target == .google)
+            .api_key_backend_label = if (comptime fleet_profile.enabled)
+                credentials.storedKeyBackendLabel()
+            else if (self.api_key_target == .google)
                 gemini_api_key.backendLabel()
             else
                 credentials.storedKeyBackendLabel(),
@@ -4115,6 +4231,7 @@ pub const Runtime = struct {
         is_inline: bool,
         target: ApiKeyTarget,
     ) void {
+        if (comptime fleet_profile.enabled) return;
         self.exitSignInStage(alloc);
         self.exitApiKeyStage(alloc, .screen_replacement);
         self.clearTeamSelection(alloc);
@@ -4152,31 +4269,37 @@ pub const Runtime = struct {
     }
 
     pub fn openChatGptSignInPickerFromRoot(self: *Self, alloc: Allocator) !bool {
+        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
         if (comptime host_target.is_wasm) return error.ChatGptOAuthUnavailable;
         return self.openSignInPickerWithParent(alloc, true, .chatgpt_subscription);
     }
 
     pub fn openChatGptSignInPickerForProviderSwitch(self: *Self, alloc: Allocator) !bool {
+        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
         if (comptime host_target.is_wasm) return error.ChatGptOAuthUnavailable;
         return self.openSignInPickerWithParent(alloc, false, .chatgpt_subscription);
     }
 
     pub fn openGrokSignInPickerFromRoot(self: *Self, alloc: Allocator) !bool {
-        if (comptime host_target.is_wasm) return error.GrokOAuthUnavailable;
+        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
+        if (comptime host_target.is_wasm) return error.SecondaryLoginUnavailable;
         return self.openSignInPickerWithParent(alloc, true, .grok_subscription);
     }
 
     pub fn openGrokSignInPickerForProviderSwitch(self: *Self, alloc: Allocator) !bool {
-        if (comptime host_target.is_wasm) return error.GrokOAuthUnavailable;
+        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
+        if (comptime host_target.is_wasm) return error.SecondaryLoginUnavailable;
         return self.openSignInPickerWithParent(alloc, false, .grok_subscription);
     }
 
     pub fn openGoogleSignInPickerFromRoot(self: *Self, alloc: Allocator) !bool {
+        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
         if (comptime host_target.is_wasm) return error.GoogleOAuthUnavailable;
         return self.openSignInPickerWithParent(alloc, true, .google_subscription);
     }
 
     pub fn openGoogleSignInPickerForProviderSwitch(self: *Self, alloc: Allocator) !bool {
+        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
         if (comptime host_target.is_wasm) return error.GoogleOAuthUnavailable;
         return self.openSignInPickerWithParent(alloc, false, .google_subscription);
     }
@@ -4187,6 +4310,7 @@ pub const Runtime = struct {
         returns_to_root: bool,
         source: credentials.Source,
     ) !bool {
+        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
         self.exitSignInStage(alloc);
         // Before the start, so the attempt's late tokens are revoked as it.
         self.sign_in_flow.source = source;
@@ -4407,6 +4531,7 @@ pub const Runtime = struct {
     /// check is a network round trip; neither may run on the event loop.
     /// `takeApiKeySaveResult` reads `ticket` when the save finishes.
     pub fn beginApiKeySave(self: *Self, alloc: Allocator, ticket: ?ApiKeySaveTicket) ApiKeySaveStart {
+        if (comptime fleet_profile.enabled) return .empty;
         const start = self.beginApiKeySaveWithDeps(alloc, .{
             .ctx = self,
             .target = self.api_key_target,
@@ -4420,6 +4545,7 @@ pub const Runtime = struct {
     }
 
     fn beginApiKeySaveWithDeps(self: *Self, alloc: Allocator, deps: ApiKeySaveDeps) ApiKeySaveStart {
+        if (comptime fleet_profile.enabled) return .empty;
         if (!self.apiKeyEntryActive() or self.api_key_input.items.len == 0) return .empty;
 
         // Ownership moves to the worker, so the stage exit below has nothing to zero.
@@ -4456,6 +4582,7 @@ pub const Runtime = struct {
     /// keeps `selected_credential` off the worker. `now` is the caller's
     /// context now: a save whose ticket names another only stores its key.
     pub fn takeApiKeySaveResult(self: *Self, alloc: Allocator, now: ?KeySaveContext) ?ApiKeySaveResult {
+        if (comptime fleet_profile.enabled) return null;
         var outcome = self.api_key_save.take(alloc) orelse return null;
         const ticket = self.api_key_save_ticket;
         self.api_key_save_ticket = null;
@@ -4535,7 +4662,7 @@ pub const Runtime = struct {
             if (!bound.eql(provider)) return null;
         }
         var hasher = std.hash.Wyhash.init(0);
-        hasher.update(@tagName(facts.source));
+        hasher.update(fleet_profile.tagName(facts.source));
         hashOptionalBytes(&hasher, facts.account_id);
         hashOptionalBytes(&hasher, facts.team);
         return hasher.final();
@@ -4778,7 +4905,7 @@ pub const Runtime = struct {
             debug_trace.logf(
                 "auth",
                 "authorization code entry cleared reason={s} bytes={d}",
-                .{ @tagName(reason), byte_count },
+                .{ fleet_profile.tagName(reason), byte_count },
             );
         }
     }
@@ -5352,7 +5479,7 @@ pub const Runtime = struct {
             debug_trace.logf(
                 "auth",
                 "api key entry cleared reason={s} bytes={d}",
-                .{ @tagName(reason), byte_count },
+                .{ fleet_profile.tagName(reason), byte_count },
             );
         }
     }
@@ -5449,6 +5576,7 @@ fn storeRuntimeSecret(raw: ?*anyopaque, alloc: Allocator, value: []const u8) !vo
 }
 
 fn storeGeminiSecret(_: ?*anyopaque, alloc: Allocator, value: []const u8) !void {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     return gemini_api_key.save(alloc, value);
 }
 
@@ -6184,7 +6312,7 @@ test "credential failure classification keeps storage failures out of sign-in re
             error.InsecureAuthFile,
             error.StoredKeyUnreadable,
             error.InvalidChatGptAuthSession,
-            error.InvalidGrokAuthSession,
+            error.InvalidSecondaryAuthSession,
         }) |err| {
             const failure = classifyCredentialFailure(source, err);
             try std.testing.expectEqual(CredentialFailureReason.invalid_storage, failure.reason);
@@ -6666,7 +6794,7 @@ test "startup status and inventory preserve selected and host-managed failure se
     _ = runtime.recordCredentialFailure(failure, .{});
     runtime.recordStartupStatus(.not_attempted, .not_attempted, .{
         .source = .grok_subscription,
-        .err = error.InvalidGrokAuthSession,
+        .err = error.InvalidSecondaryAuthSession,
     }, true);
     runtime.applySourceInventory(.{});
     try std.testing.expectEqual(failure, runtime.credentialFailure().?);
@@ -7076,7 +7204,7 @@ test "auth runtime pins every supported credential source to the session" {
     for (sources) |source| {
         var credential = try makeTestCredential(
             alloc,
-            @tagName(source),
+            fleet_profile.tagName(source),
             source,
             if (source == .fx_login) "team_1" else null,
             null,
@@ -7085,7 +7213,7 @@ test "auth runtime pins every supported credential source to the session" {
         _ = runtime.adoptCredential(alloc, &credential);
 
         try std.testing.expectEqual(source, runtime.credentialSource().?);
-        try std.testing.expectEqualStrings(@tagName(source), runtime.apiKey().?);
+        try std.testing.expectEqualStrings(fleet_profile.tagName(source), runtime.apiKey().?);
     }
 }
 
@@ -7094,7 +7222,7 @@ test "auth runtime explicitly selects the requested credential source" {
         fn load(_: ?*anyopaque, alloc: Allocator, source: credentials.Source) !?credentials.Credential {
             return try makeTestCredential(
                 alloc,
-                @tagName(source),
+                fleet_profile.tagName(source),
                 source,
                 if (source == .fx_login) "team_1" else null,
                 null,
@@ -7124,7 +7252,7 @@ test "auth runtime failed selection preserves the active credential" {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
             if (source == self.failing) return error.SourceReadFailed;
             if (source == self.missing) return null;
-            return try makeTestCredential(alloc, @tagName(source), source, null, null);
+            return try makeTestCredential(alloc, fleet_profile.tagName(source), source, null, null);
         }
     };
 
@@ -7307,7 +7435,7 @@ const LogoutFixture = struct {
         if (!self.existing.contains(source)) return null;
         return try makeTestCredential(
             alloc,
-            @tagName(source),
+            fleet_profile.tagName(source),
             source,
             if (source == .fx_login) "team_1" else null,
             null,
@@ -7663,7 +7791,7 @@ test "an API key saved while the gateway endpoint is set is kept for when the se
     defer outcome.deinit(alloc);
 
     try std.testing.expectEqual(@as(usize, 1), fixture.store_calls);
-    try std.testing.expectEqualStrings("saved_while_endpoint_set", @tagName(outcome));
+    try std.testing.expectEqualStrings("saved_while_endpoint_set", fleet_profile.tagName(outcome));
 }
 
 /// Loads nothing, as `loadRuntimeCredentialSource` does while the gateway
@@ -7685,7 +7813,7 @@ test "an API key saved while the gateway endpoint cannot be used is still kept f
         if (usable_setting) {
             gateway_endpoint.setForTest("http://127.0.0.1:8787", "a.key");
         } else {
-            gateway_endpoint.test_setting = .{ .unusable = error.GatewayEndpointBaseUrlInvalid };
+            gateway_endpoint.test_setting = .{ .unusable = error.EndpointBaseUrlInvalid };
         }
         UnusableEndpointLoader.calls = 0;
         var fixture: ApiKeySaveFixture = .{};
@@ -7699,7 +7827,7 @@ test "an API key saved while the gateway endpoint cannot be used is still kept f
         defer outcome.deinit(alloc);
 
         try std.testing.expectEqual(@as(usize, 1), fixture.store_calls);
-        try std.testing.expectEqualStrings("saved_while_endpoint_set", @tagName(outcome));
+        try std.testing.expectEqualStrings("saved_while_endpoint_set", fleet_profile.tagName(outcome));
         try std.testing.expectEqual(@as(usize, 0), UnusableEndpointLoader.calls);
     }
 }
@@ -9141,7 +9269,7 @@ test "team preparation sends a saved login nowhere while the gateway endpoint is
     while (true) {
         if (runtime.takeProviderPreparation()) |task| {
             defer task.deinit();
-            try std.testing.expectEqual(@as(?anyerror, error.GatewayEndpointInUse), task.failure);
+            try std.testing.expectEqual(@as(?anyerror, error.EndpointInUse), task.failure);
             break;
         }
         // Yielding is best-effort while waiting for the worker thread to finish.
@@ -9462,11 +9590,11 @@ test "performApiKeySave maps StoredKeyUnsupportedForKeychain for gateway and goo
 }
 
 test "a gateway endpoint failure keeps its cause and says its own fix" {
-    const failure = classifyCredentialFailure(credentials.gateway_endpoint_source, error.GatewayEndpointKeyFileInsecure);
-    try std.testing.expectEqual(@as(?gateway_endpoint.LoadError, error.GatewayEndpointKeyFileInsecure), failure.cause);
+    const failure = classifyCredentialFailure(credentials.gateway_endpoint_source, error.EndpointKeyFileInsecure);
+    try std.testing.expectEqual(@as(?gateway_endpoint.LoadError, error.EndpointKeyFileInsecure), failure.cause);
     try std.testing.expect(!failure.retryable());
     try std.testing.expect(!failure.requiresSignIn());
-    const text = gateway_endpoint.failureText(error.GatewayEndpointKeyFileInsecure).?;
+    const text = gateway_endpoint.failureText(error.EndpointKeyFileInsecure).?;
     try std.testing.expectEqualStrings(text, preparationFailureNotice(preparationError(failure).?).?);
     const snapshot: StatusSnapshot = .{ .failure = failure };
     try std.testing.expectEqualStrings(text, snapshot.missingHelp(.cli).?);
@@ -9525,7 +9653,7 @@ test "the gateway endpoint key is read again from its file after a refusal, and 
 
     // A key file that can no longer be used fails the read; nothing stands in.
     try tmp.dir.setFilePermissions(io_mod.getIo(), ".fx/a.key", .fromMode(0o644), .{});
-    try std.testing.expectError(error.GatewayEndpointKeyFileInsecure, refreshCredentialForAccount(transport, alloc, source, .reload, null, null));
+    try std.testing.expectError(error.EndpointKeyFileInsecure, refreshCredentialForAccount(transport, alloc, source, .reload, null, null));
 }
 
 test "choosing another Gateway sign-in while the gateway endpoint is set keeps the endpoint key and does not fail" {

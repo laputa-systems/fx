@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const host_target = @import("../core/hosts/target.zig");
@@ -497,6 +498,7 @@ fn writeWebSearchGatewayAdvertisement(
     alloc: Allocator,
     writer: *std.Io.Writer,
 ) tool_dispatch.ProviderAdvertisementError!void {
+    if (comptime fleet_profile.enabled) return;
     const policy = builtin_gateway.default_web_search_policy;
     const provider_tools = try builtin_gateway.providerToolsJson(alloc, .{
         .backend = try builtin_gateway.selectedWebSearchBackend(),
@@ -506,7 +508,7 @@ fn writeWebSearchGatewayAdvertisement(
     });
     defer alloc.free(provider_tools);
     if (provider_tools.len < 2 or provider_tools[0] != '[' or provider_tools[provider_tools.len - 1] != ']') {
-        return error.InvalidGatewayAdvertisement;
+        return error.InvalidProviderAdvertisement;
     }
     try writer.writeAll(provider_tools[1 .. provider_tools.len - 1]);
 }

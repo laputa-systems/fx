@@ -169,7 +169,7 @@ fn catalogRequestAuth(access: credentials.CatalogAccess) ?CatalogRequestAuth {
 }
 
 fn catalogFetchFailure(err: anyerror) model_catalog.Failure {
-    if (err == error.GrokModelCatalogTooLarge) return .{ .category = .malformed_response };
+    if (err == error.SecondaryModelCatalogTooLarge) return .{ .category = .malformed_response };
     return catalog_fetch_failure.classify(err);
 }
 
@@ -231,7 +231,7 @@ const FetchOperation = struct {
             .response_writer = &response_writer,
             .redirect_behavior = .unhandled,
         }) catch |err| switch (err) {
-            error.WriteFailed => return error.GrokModelCatalogTooLarge,
+            error.WriteFailed => return error.SecondaryModelCatalogTooLarge,
             else => return err,
         };
         const body = response_writer.buffered();
@@ -274,7 +274,7 @@ fn fetchCatalogResponse(
 pub fn modelsUrl(alloc: std.mem.Allocator) ![]u8 {
     const base = io_mod.getenv(e2e_models_endpoint_env) orelse default_models_endpoint;
     if (io_mod.getenv(e2e_models_endpoint_env) != null and !gateway_client.isLoopbackHttpUrl(base)) {
-        return error.InvalidE2EGrokModelsEndpoint;
+        return error.InvalidE2ESecondaryModelsEndpoint;
     }
     return alloc.dupe(u8, base);
 }
@@ -283,7 +283,7 @@ pub fn modelsUrl(alloc: std.mem.Allocator) ![]u8 {
 pub fn modalitiesUrl(alloc: std.mem.Allocator) ![]u8 {
     const base = io_mod.getenv(e2e_modalities_endpoint_env) orelse default_modalities_endpoint;
     if (io_mod.getenv(e2e_modalities_endpoint_env) != null and !gateway_client.isLoopbackHttpUrl(base)) {
-        return error.InvalidE2EGrokModalitiesEndpoint;
+        return error.InvalidE2ESecondaryModalitiesEndpoint;
     }
     return alloc.dupe(u8, base);
 }
@@ -298,10 +298,10 @@ fn parseCatalog(
     var wiping: secret.Wiping = .init(alloc);
     var subscription = try std.json.parseFromSlice(std.json.Value, wiping.allocator(), subscription_json, .{});
     defer subscription.deinit();
-    if (subscription.value != .object) return error.InvalidGrokModelCatalog;
+    if (subscription.value != .object) return error.InvalidSecondaryModelCatalog;
     const subscription_models = subscription.value.object.get("data") orelse
-        return error.InvalidGrokModelCatalog;
-    if (subscription_models != .array) return error.InvalidGrokModelCatalog;
+        return error.InvalidSecondaryModelCatalog;
+    if (subscription_models != .array) return error.InvalidSecondaryModelCatalog;
     try validateCatalogModelCount(subscription_models.array.items.len);
 
     var modalities: ?std.json.Parsed(std.json.Value) = if (modalities_json) |json|
@@ -321,7 +321,7 @@ fn parseCatalog(
     var catalog: std.ArrayList(model_catalog.ModelCatalogEntry) = .empty;
     errdefer model_catalog.freeModelCatalog(alloc, &catalog);
     for (subscription_models.array.items) |value| {
-        if (value != .object) return error.InvalidGrokModelCatalog;
+        if (value != .object) return error.InvalidSecondaryModelCatalog;
         const object = value.object;
         const api_backend = try requiredString(object, "api_backend");
         if (!std.mem.eql(u8, api_backend, "responses")) continue;
@@ -338,7 +338,7 @@ fn parseCatalog(
         const supports_reasoning = try requiredBool(object, "supports_reasoning_effort");
         try appendProviderReasoningEfforts(alloc, &reasoning_efforts, object);
         if (supports_reasoning != (reasoning_efforts.items.len > 0)) {
-            return error.InvalidGrokModelCatalog;
+            return error.InvalidSecondaryModelCatalog;
         }
         const context_window = try requiredPositiveU32(object, "context_window");
         const max_output_tokens = try optionalPositiveU32(object, "max_completion_tokens");
@@ -371,18 +371,18 @@ fn appendProviderReasoningEfforts(
     out: *std.ArrayList(types.ReasoningEffort),
     object: std.json.ObjectMap,
 ) !void {
-    const value = object.get("reasoning_efforts") orelse return error.InvalidGrokModelCatalog;
+    const value = object.get("reasoning_efforts") orelse return error.InvalidSecondaryModelCatalog;
     if (value != .array or value.array.items.len > types.ReasoningEffort.max_options) {
-        return error.InvalidGrokModelCatalog;
+        return error.InvalidSecondaryModelCatalog;
     }
     for (value.array.items) |entry| {
-        if (entry != .object) return error.InvalidGrokModelCatalog;
+        if (entry != .object) return error.InvalidSecondaryModelCatalog;
         const raw_effort = try requiredString(entry.object, "value");
         const effort = types.ReasoningEffort.parse(raw_effort) orelse
-            return error.InvalidGrokModelCatalog;
-        if (effort.isDefault()) return error.InvalidGrokModelCatalog;
+            return error.InvalidSecondaryModelCatalog;
+        if (effort.isDefault()) return error.InvalidSecondaryModelCatalog;
         for (out.items) |existing| {
-            if (existing.eql(effort)) return error.InvalidGrokModelCatalog;
+            if (existing.eql(effort)) return error.InvalidSecondaryModelCatalog;
         }
         try out.append(alloc, effort);
     }
@@ -393,12 +393,12 @@ fn appendProviderReasoningEfforts(
 fn parseModalities(alloc: std.mem.Allocator, json: []const u8) !std.json.Parsed(std.json.Value) {
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
     errdefer parsed.deinit();
-    if (parsed.value != .object) return error.InvalidGrokModelCatalog;
-    const models = parsed.value.object.get("models") orelse return error.InvalidGrokModelCatalog;
-    if (models != .array) return error.InvalidGrokModelCatalog;
+    if (parsed.value != .object) return error.InvalidSecondaryModelCatalog;
+    const models = parsed.value.object.get("models") orelse return error.InvalidSecondaryModelCatalog;
+    if (models != .array) return error.InvalidSecondaryModelCatalog;
     try validateCatalogModelCount(models.array.items.len);
     for (models.array.items) |value| {
-        if (value != .object) return error.InvalidGrokModelCatalog;
+        if (value != .object) return error.InvalidSecondaryModelCatalog;
         try validateModelId(try requiredString(value.object, "id"));
         _ = try stringArrayContains(value.object, "input_modalities", "image");
     }
@@ -419,53 +419,53 @@ fn stringArrayContains(
     expected: []const u8,
 ) !bool {
     const value = object.get(key) orelse return false;
-    if (value != .array or value.array.items.len > 32) return error.InvalidGrokModelCatalog;
+    if (value != .array or value.array.items.len > 32) return error.InvalidSecondaryModelCatalog;
     var found = false;
     for (value.array.items) |entry| {
-        if (entry != .string) return error.InvalidGrokModelCatalog;
+        if (entry != .string) return error.InvalidSecondaryModelCatalog;
         found = found or std.mem.eql(u8, entry.string, expected);
     }
     return found;
 }
 
 fn requiredString(object: std.json.ObjectMap, key: []const u8) ![]const u8 {
-    const value = object.get(key) orelse return error.InvalidGrokModelCatalog;
-    if (value != .string or value.string.len == 0) return error.InvalidGrokModelCatalog;
+    const value = object.get(key) orelse return error.InvalidSecondaryModelCatalog;
+    if (value != .string or value.string.len == 0) return error.InvalidSecondaryModelCatalog;
     return value.string;
 }
 
 fn requiredBool(object: std.json.ObjectMap, key: []const u8) !bool {
-    const value = object.get(key) orelse return error.InvalidGrokModelCatalog;
-    if (value != .bool) return error.InvalidGrokModelCatalog;
+    const value = object.get(key) orelse return error.InvalidSecondaryModelCatalog;
+    if (value != .bool) return error.InvalidSecondaryModelCatalog;
     return value.bool;
 }
 
 fn requiredPositiveU32(object: std.json.ObjectMap, key: []const u8) !u32 {
-    const value = object.get(key) orelse return error.InvalidGrokModelCatalog;
-    if (value != .integer or value.integer <= 0) return error.InvalidGrokModelCatalog;
-    return std.math.cast(u32, value.integer) orelse error.InvalidGrokModelCatalog;
+    const value = object.get(key) orelse return error.InvalidSecondaryModelCatalog;
+    if (value != .integer or value.integer <= 0) return error.InvalidSecondaryModelCatalog;
+    return std.math.cast(u32, value.integer) orelse error.InvalidSecondaryModelCatalog;
 }
 
 fn optionalPositiveU32(object: std.json.ObjectMap, key: []const u8) !u32 {
     const value = object.get(key) orelse return 0;
     if (value == .null) return 0;
-    if (value != .integer or value.integer <= 0) return error.InvalidGrokModelCatalog;
-    return std.math.cast(u32, value.integer) orelse error.InvalidGrokModelCatalog;
+    if (value != .integer or value.integer <= 0) return error.InvalidSecondaryModelCatalog;
+    return std.math.cast(u32, value.integer) orelse error.InvalidSecondaryModelCatalog;
 }
 
 fn validateModelId(id: []const u8) !void {
-    if (id.len == 0 or id.len > max_model_id_bytes) return error.InvalidGrokModelCatalog;
+    if (id.len == 0 or id.len > max_model_id_bytes) return error.InvalidSecondaryModelCatalog;
     for (id) |byte| {
-        if (byte <= 0x20 or byte == 0x7f) return error.InvalidGrokModelCatalog;
+        if (byte <= 0x20 or byte == 0x7f) return error.InvalidSecondaryModelCatalog;
     }
 }
 
 fn validateCatalogBodySize(size: usize) !void {
-    if (size > max_catalog_bytes) return error.GrokModelCatalogTooLarge;
+    if (size > max_catalog_bytes) return error.SecondaryModelCatalogTooLarge;
 }
 
 fn validateCatalogModelCount(count: usize) !void {
-    if (count > max_catalog_models) return error.InvalidGrokModelCatalog;
+    if (count > max_catalog_models) return error.InvalidSecondaryModelCatalog;
 }
 
 test "Grok catalog parser joins provider-owned subscription capabilities and modalities" {
@@ -620,7 +620,7 @@ test "Grok catalog rejects malformed subscription data without requiring modalit
     };
     for (cases) |subscription| {
         errdefer std.debug.print("failed case: {s}\n", .{subscription});
-        try expectCatalogParseError(error.InvalidGrokModelCatalog, subscription, modalities);
+        try expectCatalogParseError(error.InvalidSecondaryModelCatalog, subscription, modalities);
     }
     const valid_subscription =
         \\{"data":[{"id":"current","model":"current","api_backend":"responses","context_window":500000,"supports_reasoning_effort":false,"reasoning_efforts":[]}]}
@@ -693,7 +693,7 @@ test "Grok subscription catalog requires account identity before network I/O" {
 }
 
 test "Grok oversized catalog responses are terminal malformed data" {
-    const failure = catalogFetchFailure(error.GrokModelCatalogTooLarge);
+    const failure = catalogFetchFailure(error.SecondaryModelCatalogTooLarge);
     try std.testing.expectEqual(model_catalog.FailureCategory.malformed_response, failure.category);
     try std.testing.expect(!failure.retryable);
 }
@@ -712,7 +712,7 @@ test "Grok model ids enforce the exact provider-local bound" {
     defer std.testing.allocator.free(excess_json);
     const excess_modalities = try buildModalitiesJson(std.testing.allocator, max_model_id_bytes + 1);
     defer std.testing.allocator.free(excess_modalities);
-    try expectCatalogParseError(error.InvalidGrokModelCatalog, excess_json, excess_modalities);
+    try expectCatalogParseError(error.InvalidSecondaryModelCatalog, excess_json, excess_modalities);
 }
 
 fn buildCatalogJson(alloc: std.mem.Allocator, model_count: usize, id_bytes: usize, total_bytes: usize) ![]u8 {
@@ -939,7 +939,7 @@ test "Grok catalog fetch and parser enforce body and model-count bounds" {
 
     const excess_body = try buildCatalogJson(std.testing.allocator, 1, 8, max_catalog_bytes + 1);
     defer std.testing.allocator.free(excess_body);
-    try expectCatalogFetchError(error.GrokModelCatalogTooLarge, excess_body);
+    try expectCatalogFetchError(error.SecondaryModelCatalogTooLarge, excess_body);
 
     const exact_count = try buildCatalogJson(std.testing.allocator, max_catalog_models, 8, 0);
     defer std.testing.allocator.free(exact_count);
@@ -949,7 +949,7 @@ test "Grok catalog fetch and parser enforce body and model-count bounds" {
 
     const excess_count = try buildCatalogJson(std.testing.allocator, max_catalog_models + 1, 8, 0);
     defer std.testing.allocator.free(excess_count);
-    try expectCatalogParseError(error.InvalidGrokModelCatalog, excess_count, modalities);
+    try expectCatalogParseError(error.InvalidSecondaryModelCatalog, excess_count, modalities);
 }
 
 test "Grok catalog adapter rejects oversized subscription bodies but tolerates unavailable enrichment" {

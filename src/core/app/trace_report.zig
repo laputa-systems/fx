@@ -470,6 +470,7 @@
 //! them in a `Buffer` first, as `writeProblems` does.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const agents = @import("../agents/agents.zig");
@@ -1238,7 +1239,7 @@ noinline fn writeInFlight(r: *Records, chat: u64, now_ms: i64) !void {
     });
     for (calls) |*call| {
         try r.writeRecord("in_flight", .{
-            .kind = @tagName(call.kind),
+            .kind = fleet_profile.tagName(call.kind),
             .name = if (call.kind == .tool_call) traceToolDisplayName(call.name()) else call.name(),
             .call_id = optText(call.callId()),
             .source = sourceId(call.subagent_id),
@@ -1359,8 +1360,8 @@ fn buildModeName() []const u8 {
 
 fn writeSummary(r: *Records, app: anytype, permission_mode: []const u8) !void {
     try r.writeRecord("summary", .{
-        .os = textVal(@tagName(builtin.target.os.tag)),
-        .arch = textVal(@tagName(builtin.target.cpu.arch)),
+        .os = textVal(fleet_profile.tagName(builtin.target.os.tag)),
+        .arch = textVal(fleet_profile.tagName(builtin.target.cpu.arch)),
         .build = buildModeName(),
         .model = provider_runtime.model(app),
         .fast_mode = app.fast_mode,
@@ -1397,7 +1398,7 @@ fn writeWorkerState(r: *Records, worker: *worker_runtime.WorkerRuntime) !void {
         // What the running turn waits for, beside the calls in flight.
         if (state.turn_wait) |turn_wait| {
             try r.writeObject("wait", .{
-                .name = @tagName(turn_wait.name),
+                .name = fleet_profile.tagName(turn_wait.name),
                 .started_at = timeMs(turn_wait.started_ms),
             });
         }
@@ -1486,7 +1487,7 @@ noinline fn writeCurrentState(r: *Records, app: anytype) !Snapshot.Span {
             .edits = stream.edit_count,
             .commands = stream.command_count,
             .subagents = stream.subagent_count,
-            .last_activity = maybeText(if (stream.last_activity_kind) |kind| @tagName(kind) else null),
+            .last_activity = maybeText(if (stream.last_activity_kind) |kind| fleet_profile.tagName(kind) else null),
         });
     }
     try r.writeObject("terminal", .{
@@ -1518,11 +1519,19 @@ fn writeAuthState(r: *Records, app: anytype) !void {
     const App = @TypeOf(app.*);
     if (comptime !@hasField(App, "auth")) return;
     const auth_view = app.auth.view();
-    try r.writeObject("auth", .{
-        .source = auth_view.activeSourceLabel(),
-        .refreshable = auth_view.refreshable,
-        .gateway_team = auth_view.gatewayTeamStatus().label(),
-    });
+    if (comptime fleet_profile.enabled) {
+        try r.writeObject("auth", .{
+            .source = auth_view.activeSourceLabel(),
+            .refreshable = auth_view.refreshable,
+            .provider_team = auth_view.gatewayTeamStatus().label(),
+        });
+    } else {
+        try r.writeObject("auth", .{
+            .source = auth_view.activeSourceLabel(),
+            .refreshable = auth_view.refreshable,
+            .gateway_team = auth_view.gatewayTeamStatus().label(),
+        });
+    }
 }
 
 /// Writes the `process` object on its own, for the place a snapshot left in
@@ -1691,8 +1700,8 @@ fn writeSessionTitleProblem(p: *Records, app: anytype) !void {
     const last = &agents.screenAgentOf(app).session_persistence.title_generation.last;
     if (last.status != .failed and last.status != .dropped) return;
     try p.writeProblem("session_title", .{
-        .status = @tagName(last.status),
-        .reason = maybeText(if (last.reason) |reason| @tagName(reason) else null),
+        .status = fleet_profile.tagName(last.status),
+        .reason = maybeText(if (last.reason) |reason| fleet_profile.tagName(reason) else null),
         .detail = optText(last.detail),
     });
 }
@@ -1736,7 +1745,7 @@ fn writeOsErrorProblems(p: *Records) !void {
 noinline fn writeOsErrorFields(r: *Records, note: diagnostics.OsError) !void {
     try r.writeFields(.{
         .at = timeMs(note.at_ms),
-        .call = @tagName(note.call),
+        .call = fleet_profile.tagName(note.call),
         .errno = nzU64(note.errno),
         .errno_name = maybeText(if (note.errnoName()) |name| try r.arena.print("E{s}", .{name}) else null),
     });
@@ -1806,7 +1815,7 @@ fn writeMcpHostProblems(p: *Records, app: anytype, mcp: anytype) !void {
             else => if (report.saved_logins_read and s.needs_login) .needs_login else continue,
         };
         try p.writeProblem("mcp_server", .{
-            .issue = @tagName(issue),
+            .issue = fleet_profile.tagName(issue),
             .name = s.name,
             .variable = s.missing,
             .@"error" = maybeMasked(s.last_error),
@@ -1826,7 +1835,7 @@ fn signInReason(arena: std.mem.Allocator, app: anytype, s: anytype) !?[]const u8
         if (snap.latestWhy(s.name)) |event| return event.reason.name();
     }
     if (comptime !@hasField(@TypeOf(s), "reason")) return null;
-    return if (s.reason.kind == .none) null else @tagName(s.reason.kind);
+    return if (s.reason.kind == .none) null else fleet_profile.tagName(s.reason.kind);
 }
 
 /// Failed model-catalog loads, capability lookup misses, and image gate
@@ -1879,7 +1888,7 @@ fn writeOutputLimitProblems(p: *Records, chat: u64) !void {
         index -= 1;
         const stop = &stops[index];
         try p.writeProblem("output_limit", .{
-            .action = @tagName(stop.action),
+            .action = fleet_profile.tagName(stop.action),
             .model = stop.model(),
             .subagent_id = nzU64(stop.subagent_id),
             .turn_id = stop.turn_id,
@@ -2013,7 +2022,7 @@ fn writeLastCrash(r: *Records, contents: ?[]const u8, now_ms: i64) !void {
     if (check != .current) {
         // The report stays on disk, but `/trace` shows only its status and time.
         try r.begin("last_crash");
-        try r.text("status", @tagName(check));
+        try r.text("status", fleet_profile.tagName(check));
         if (known_at_ms) |ms| try r.time("at", ms);
         return r.end();
     }
@@ -2239,10 +2248,10 @@ fn writeSessionTitle(r: *Records, app: anytype) !void {
     } else {
         const last = &generation.last;
         try r.writeObject("generation", .{
-            .status = @tagName(last.status),
+            .status = fleet_profile.tagName(last.status),
             .session = optText(last.sessionId()),
             .model = optText(last.model()),
-            .reason = maybeText(if (last.reason) |reason| @tagName(reason) else null),
+            .reason = maybeText(if (last.reason) |reason| fleet_profile.tagName(reason) else null),
             .detail = optText(last.detail),
             .elapsed_ms = optI64(if (last.elapsed_ms >= 0) @as(i64, last.elapsed_ms) else null),
         });
@@ -2367,8 +2376,8 @@ fn writeSubagentRecords(r: *Records, input: SubagentsInput) !void {
             .session_id = row.id,
             .profile = row.profile,
             .state = row.state,
-            .activity = textVal(if (child_opt) |c| (if (c.closing) "closing" else @tagName(c.phase)) else "unknown"),
-            .last_outcome = textVal(if (child_opt) |c| (if (c.last_outcome) |o| @tagName(o) else "none") else "unknown"),
+            .activity = textVal(if (child_opt) |c| (if (c.closing) "closing" else fleet_profile.tagName(c.phase)) else "unknown"),
+            .last_outcome = textVal(if (child_opt) |c| (if (c.last_outcome) |o| fleet_profile.tagName(o) else "none") else "unknown"),
         });
         if (child_opt) |child| try writeSubagentText(r, "last_reason", child.last_failure);
         try r.writeFields(.{
@@ -2506,12 +2515,12 @@ noinline fn writeNetworkCallFields(r: *Records, call: *const diagnostics.Network
     try r.writeFields(.{
         .at = timeMs(call.started_at_ms),
         .model = call.model(),
-        .kind = @tagName(call.kind),
+        .kind = fleet_profile.tagName(call.kind),
         .provider = optText(call.providerName()),
         .source = sourceId(call.subagent_id),
         .@"error" = optText(call.errorName()),
         .status = nzU64(call.status),
-        .outcome = maybeText(if (call.replaced_by_steering) "replaced_by_steering" else if (call.unanswered()) |disposition| @tagName(disposition) else null),
+        .outcome = maybeText(if (call.replaced_by_steering) "replaced_by_steering" else if (call.unanswered()) |disposition| fleet_profile.tagName(disposition) else null),
         .@"try" = nzU64(call.try_number),
         .recovered_on_try = nzU64(recoveredOnTry(call, window) orelse 0),
         .duration_ms = call.duration_ms,
@@ -2529,8 +2538,19 @@ noinline fn writeNetworkCallFields(r: *Records, call: *const diagnostics.Network
         .generation_id = optText(call.generationId()),
         .served_by = optText(call.servedBy()),
         .effort = optText(call.effort()),
-        .gateway_error = optMasked(call.gatewayErrorMessage()),
-        .gateway_schema = optMasked(call.gatewaySchemaDiagnostic()),
+    });
+    if (comptime fleet_profile.enabled) {
+        try r.writeFields(.{
+            .provider_error = optMasked(call.gatewayErrorMessage()),
+            .provider_schema = optMasked(call.gatewaySchemaDiagnostic()),
+        });
+    } else {
+        try r.writeFields(.{
+            .gateway_error = optMasked(call.gatewayErrorMessage()),
+            .gateway_schema = optMasked(call.gatewaySchemaDiagnostic()),
+        });
+    }
+    try r.writeFields(.{
         .request_shape = optMasked(call.gatewayRequestShape()),
     });
 }
@@ -2688,7 +2708,7 @@ fn writeModelCatalog(r: *Records, app: anytype) !void {
         const capabilities = app.resolvedModelCapabilities(model);
         try r.writeObject("selected_model", .{
             .model = model,
-            .image_input = @tagName(capabilities.image_input_support),
+            .image_input = fleet_profile.tagName(capabilities.image_input_support),
             .vision = capabilities.supports_vision,
             .file_input = capabilities.supports_file_input,
             .tool_use = capabilities.supports_tool_use,
@@ -2868,7 +2888,7 @@ noinline fn writeCallFields(r: *Records, call: CallSummary) !void {
     try r.writeFields(.{
         .at = timeMs(call.started_at_ms),
         .name = traceToolDisplayName(call.name),
-        .outcome = @tagName(call.outcome),
+        .outcome = fleet_profile.tagName(call.outcome),
         .duration_ms = call.duration_ms,
         .source = sourceId(call.subagent_id),
         .turn_id = nzU64(call.turn_id),
@@ -2893,7 +2913,7 @@ fn writeCutCallIdFields(r: *Records, call_id: *const diagnostics.KeptCallId) !vo
 fn writeOutcomeCounts(r: *Records, counts: []const u64) !void {
     try r.beginObject("outcomes");
     for (std.enums.values(diagnostics.ToolCallOutcome)) |outcome| {
-        try r.number(@tagName(outcome), counts[@backingInt(outcome)]);
+        try r.number(fleet_profile.tagName(outcome), counts[@backingInt(outcome)]);
     }
     try r.endObject();
 }
@@ -3076,7 +3096,7 @@ fn writeRedefinedWordsInCall(
 noinline fn writeRedefinedCommand(r: *Records, entry: *const shell_snapshot.RedefinedCommand) !void {
     try r.writeItem(.{
         .name = entry.name,
-        .kind = @tagName(entry.kind),
+        .kind = fleet_profile.tagName(entry.kind),
         .alias_of = maybeMasked(entry.aliasTarget()),
     });
 }
@@ -3343,11 +3363,11 @@ fn writeAutoReviewRecords(
 noinline fn writeAutoReviewFields(r: *Records, review: *const diagnostics.AutoReview) !void {
     try r.writeFields(.{
         .at = timeMs(review.at_ms),
-        .outcome = @tagName(review.outcome),
-        .risk = maybeText(if (review.risk != .none) @tagName(review.risk) else null),
+        .outcome = fleet_profile.tagName(review.outcome),
+        .risk = maybeText(if (review.risk != .none) fleet_profile.tagName(review.risk) else null),
         .reason = optText(review.reason()),
         .tool = traceToolDisplayName(review.toolName()),
-        .origin = @tagName(review.origin),
+        .origin = fleet_profile.tagName(review.origin),
         .reused = review.reused,
         .elapsed_ms = optU64(if (!review.reused) @as(u64, review.elapsed_ms) else null),
     });
@@ -3357,13 +3377,23 @@ noinline fn writeAutoReviewFields(r: *Records, review: *const diagnostics.AutoRe
     if (attempts.len > 0) {
         try r.beginArray("attempts");
         for (attempts) |*attempt| {
-            try r.writeItem(.{
-                .result = @tagName(attempt.result),
-                .elapsed_ms = attempt.elapsed_ms,
-                .@"error" = optText(attempt.errorName()),
-                .http_status = nzU64(attempt.http_status),
-                .gateway_reason = optMasked(attempt.gatewayReason()),
-            });
+            if (comptime fleet_profile.enabled) {
+                try r.writeItem(.{
+                    .result = fleet_profile.tagName(attempt.result),
+                    .elapsed_ms = attempt.elapsed_ms,
+                    .@"error" = optText(attempt.errorName()),
+                    .http_status = nzU64(attempt.http_status),
+                    .provider_reason = optMasked(attempt.gatewayReason()),
+                });
+            } else {
+                try r.writeItem(.{
+                    .result = fleet_profile.tagName(attempt.result),
+                    .elapsed_ms = attempt.elapsed_ms,
+                    .@"error" = optText(attempt.errorName()),
+                    .http_status = nzU64(attempt.http_status),
+                    .gateway_reason = optMasked(attempt.gatewayReason()),
+                });
+            }
         }
         try r.endArray();
     }
@@ -3419,7 +3449,7 @@ fn writeGit(r: *Records, workspace_root: []const u8, how: Fill) !void {
 fn writeGitParts(r: *Records, parts: git_context.Parts) !void {
     try r.begin("git");
     if (parts.refused) |refusal| {
-        try r.text("refused", @tagName(refusal));
+        try r.text("refused", fleet_profile.tagName(refusal));
         return r.end();
     }
     if (parts.timed_out) {
@@ -3432,7 +3462,7 @@ fn writeGitParts(r: *Records, parts: git_context.Parts) !void {
     if (parts.unfinished.count() > 0) {
         try r.beginObject("unfinished");
         for (std.enums.values(git_context.Part)) |part| {
-            if (parts.unfinished.get(part)) |reason| try r.text(gitPartField(part), @tagName(reason));
+            if (parts.unfinished.get(part)) |reason| try r.text(gitPartField(part), fleet_profile.tagName(reason));
         }
         try r.endObject();
     }
@@ -3529,7 +3559,7 @@ fn writeSettingRecords(
         try r.writeRecord("setting", .{
             .key = try setupLine(r.arena, entry.key),
             .value = try setupLine(r.arena, std.mem.trimEnd(u8, try value.render(r.arena, .text), "\n")),
-            .origin = @tagName(entry.origin),
+            .origin = fleet_profile.tagName(entry.origin),
             .variable = maybeText(if (entry.origin == .env) entry.variable.? else null),
             .file = maybeText(switch (entry.origin) {
                 .project => ".fx.json",
@@ -3572,12 +3602,12 @@ fn writeSkillRecords(
     }
     for (problems) |problem| {
         try r.writeRecord("skill_problem", .{
-            .scope = @tagName(problem.scope),
+            .scope = fleet_profile.tagName(problem.scope),
             .path = try setupLine(r.arena, problem.path),
             .source = skill_runtime.skillSourceLabel(problem.source),
-            .cause = @tagName(std.meta.activeTag(problem.cause)),
+            .cause = fleet_profile.tagName(std.meta.activeTag(problem.cause)),
             .metadata = maybeText(switch (problem.cause) {
-                .invalid_metadata => |cause| @tagName(cause),
+                .invalid_metadata => |cause| fleet_profile.tagName(cause),
                 else => null,
             }),
         });
@@ -3593,8 +3623,8 @@ fn writeRuntimeContext(r: *Records, mcp: anytype) !void {
         if (report.saved_logins_read) {
             try r.writeRecord("mcp_server", .{
                 .name = s.name,
-                .state = @tagName(s.state),
-                .transport = @tagName(s.transport),
+                .state = fleet_profile.tagName(s.state),
+                .transport = fleet_profile.tagName(s.transport),
                 .tools = s.tools,
                 .signed_in = s.signed_in,
                 .needs_login = s.needs_login,
@@ -3604,8 +3634,8 @@ fn writeRuntimeContext(r: *Records, mcp: anytype) !void {
             // Not known until the saved logins are read.
             try r.writeRecord("mcp_server", .{
                 .name = s.name,
-                .state = @tagName(s.state),
-                .transport = @tagName(s.transport),
+                .state = fleet_profile.tagName(s.state),
+                .transport = fleet_profile.tagName(s.transport),
                 .tools = s.tools,
                 .@"error" = maybeMasked(s.last_error),
             });
@@ -3642,7 +3672,7 @@ fn writeMcpSignIns(r: *Records, app: anytype) !void {
             .at = timeMs(event.at_ms),
             .sequence = event.sequence,
             .server = event.server(),
-            .kind = @tagName(event.kind),
+            .kind = fleet_profile.tagName(event.kind),
             .reason = event.reason.name(),
         });
     }
@@ -3671,7 +3701,7 @@ fn writeShell(r: *Records, view: *const shell_snapshot.TraceView, configured: ?[
             .capturing
         else
             .not_started;
-        try r.text("start", @tagName(start));
+        try r.text("start", fleet_profile.tagName(start));
         try r.text("start_command", if (start == .snapshot_replay) commands.replay else commands.full);
     } else |err| {
         try r.text("start", "unavailable");
@@ -3760,7 +3790,7 @@ noinline fn writeRendererState(
         .last_rendered_cols = shell.notebook.last_rendered_cols,
         .dirty = shell.transcript_band_dirty,
         .has_painted = shell.has_painted_transcript,
-        .commit_state = @tagName(commit.state),
+        .commit_state = fleet_profile.tagName(commit.state),
         .committed_start_line = optU64(if (commit.stable_start_line) |line| @as(u64, line) else null),
         .pending_compact = shell.pending_scroll_compact,
     });
@@ -3854,7 +3884,7 @@ noinline fn writeRendererEvents(r: *Records) !void {
         try r.writeRecord("renderer_event", .{
             .at = timeMs(event.timestamp_ms),
             .sequence = event.sequence,
-            .kind = @tagName(event.kind),
+            .kind = fleet_profile.tagName(event.kind),
             .detail = maskedVal(event.detail()),
             .truncated = event.truncated,
         });

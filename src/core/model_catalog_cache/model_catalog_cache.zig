@@ -4,6 +4,7 @@
 //! `<fx folder>/model-catalog/<sha256>.json`, private to the user.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const io_mod = @import("../shared/io.zig");
 const json_decode = @import("../shared/json_decode.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -69,11 +70,11 @@ fn scopeDigest(scope: []const u8, access: model_catalog.AccessMetadata) [Sha256.
     var digest = Sha256.init(.{});
     digest.update(scope);
     digest.update(&.{0});
-    digest.update(@tagName(access.level));
+    digest.update(fleet_profile.tagName(access.level));
     digest.update(&.{0});
-    digest.update(if (access.source) |source| @tagName(source) else "");
+    digest.update(if (access.source) |source| fleet_profile.tagName(source) else "");
     digest.update(&.{0});
-    digest.update(if (access.public_only_reason) |reason| @tagName(reason) else "");
+    digest.update(if (access.public_only_reason) |reason| fleet_profile.tagName(reason) else "");
     var sum: [Sha256.digest_length]u8 = undefined;
     digest.final(&sum);
     return sum;

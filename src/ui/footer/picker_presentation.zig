@@ -1,5 +1,6 @@
 const std = @import("std");
 const auth_runtime = @import("../../core/auth/auth_runtime.zig");
+const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const credentials = @import("../../core/auth/credentials.zig");
 const login_flow = @import("../../core/auth/login_flow.zig");
 const picker_state = @import("../../core/input/picker_state.zig");
@@ -19,7 +20,7 @@ const vt_emulator = @import("../../core/terminal/engine.zig");
 
 const Allocator = std.mem.Allocator;
 pub const inline_picker_column_gap_width: usize = 4;
-const team_query_prefix = "Vercel team · Search: ";
+const team_query_prefix = if (fleet_profile.enabled) "Search: " else "Vercel team · Search: ";
 const compact_team_query_prefix = "Search: ";
 
 const TeamQueryProjection = struct {
@@ -88,7 +89,7 @@ fn setupChoiceLabel(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
             .action => |action| switch (action) {
                 .connections => "Connections",
                 .switch_provider => "Model provider",
-                .change_team => "Vercel team",
+                .change_team => if (comptime fleet_profile.enabled) "Connection" else "Vercel team",
                 .switch_credential => "Credential source",
                 .login, .chatgpt_login, .grok_login, .google_login, .gemini_api_key, .setup, .automatic => "",
             },
@@ -96,12 +97,12 @@ fn setupChoiceLabel(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
         },
         .connections => switch (choice) {
             .action => |action| switch (action) {
-                .login => "Vercel account",
-                .chatgpt_login => "Codex subscription",
-                .grok_login => "Grok subscription",
+                .login => if (comptime fleet_profile.enabled) "Account" else "Vercel account",
+                .chatgpt_login => if (comptime fleet_profile.enabled) "Subscription" else "Codex subscription",
+                .grok_login => if (comptime fleet_profile.enabled) "Subscription" else "Grok subscription",
                 .google_login => view.googlePlanLabel(),
-                .gemini_api_key => "Gemini API key",
-                .setup => "AI Gateway API key",
+                .gemini_api_key => if (comptime fleet_profile.enabled) "API key" else "Gemini API key",
+                .setup => if (comptime fleet_profile.enabled) "Configured credential" else "AI Gateway API key",
                 .connections, .change_team, .switch_credential, .switch_provider, .automatic => "",
             },
             .provider, .source, .team => "",
@@ -128,11 +129,11 @@ fn setupChoiceValue(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
         },
         .connections => switch (choice) {
             .action => |action| switch (action) {
-                .login => if (view.fx_login_session_available) "connected" else "not connected",
-                .chatgpt_login => if (view.available_sources.contains(.chatgpt_subscription)) "connected" else "not connected",
-                .grok_login => if (view.available_sources.contains(.grok_subscription)) "connected" else "not connected",
-                .google_login => if (view.available_sources.contains(.google_subscription)) "connected" else "not connected",
-                .gemini_api_key => if (view.available_sources.contains(.gemini_api_key)) "connected" else "not connected",
+                .login => if (comptime fleet_profile.enabled) "not configured" else if (view.fx_login_session_available) "connected" else "not connected",
+                .chatgpt_login => if (comptime fleet_profile.enabled) "not configured" else if (view.available_sources.contains(.chatgpt_subscription)) "connected" else "not connected",
+                .grok_login => if (comptime fleet_profile.enabled) "not configured" else if (view.available_sources.contains(.grok_subscription)) "connected" else "not connected",
+                .google_login => if (comptime fleet_profile.enabled) "not configured" else if (view.available_sources.contains(.google_subscription)) "connected" else "not connected",
+                .gemini_api_key => if (comptime fleet_profile.enabled) "not configured" else if (view.available_sources.contains(.gemini_api_key)) "connected" else "not connected",
                 .setup => if (view.available_sources.contains(.stored_key))
                     "stored"
                 else if (view.available_sources.contains(.ai_gateway_api_key))
@@ -156,7 +157,7 @@ fn changeTeamSetupValue(view: auth_runtime.PickerView) []const u8 {
 
 fn detailValueColumn(width: u16) usize {
     const width_usize: usize = width;
-    const minimum = display_width.visibleWidth("  AI Gateway API key") + 2;
+    const minimum = display_width.visibleWidth(if (comptime fleet_profile.enabled) "  Configured credential" else "  AI Gateway API key") + 2;
     return @min(width_usize, @max(width_usize * 2 / 3, minimum));
 }
 
@@ -239,7 +240,9 @@ fn composeSetupEmptyRow(
     try row.appendSlice(alloc, ui_render.dim_style);
     try row_text.appendClipped(alloc, &row, switch (view.stage) {
         .provider => "  No providers available",
-        .change_team => if (view.team_query.len == 0)
+        .change_team => if (comptime fleet_profile.enabled)
+            "  No connections available"
+        else if (view.team_query.len == 0)
             "  No Vercel teams available"
         else
             "  No matching Vercel teams",
@@ -469,6 +472,7 @@ fn composeOnboardingPickerRow(
 /// the address can't be a link target, its link is longer than a terminal
 /// grid reads, or the row is too narrow for it.
 fn vercelOpenLabel(buf: []u8, url: []const u8, width: u16) ?[]const u8 {
+    if (comptime fleet_profile.enabled) return null;
     if (!text_utils.isLinkTarget(url) or !vt_emulator.linkFits("id=fx-vercel-auth", url)) return null;
     const label = std.mem.print(
         buf,
@@ -487,6 +491,7 @@ fn composeSignInPickerRow(
     row_index: u16,
     width: u16,
 ) !std.ArrayList(u8) {
+    if (comptime fleet_profile.enabled) return .empty;
     var row: std.ArrayList(u8) = .empty;
     errdefer row.deinit(alloc);
     if (width == 0) return row;
@@ -513,7 +518,7 @@ fn composeSignInPickerRow(
         try row_text.appendSingleLineEllipsized(
             alloc,
             &row,
-            switch (source) {
+            if (comptime fleet_profile.enabled) "Sign in" else switch (source) {
                 .chatgpt_subscription => "Sign in with Codex",
                 .grok_subscription => "Sign in with Grok",
                 .google_subscription => "Sign in with Google (AI Ultra)",
@@ -541,7 +546,7 @@ fn composeSignInPickerRow(
         const used: u16 = @intCast(@min(display_width.visibleWidth(prefix), width));
         const remaining = width -| used;
         if (remaining > 0) {
-            const params: []const u8 = switch (source) {
+            const params: []const u8 = if (comptime fleet_profile.enabled) "id=fx-auth" else switch (source) {
                 .chatgpt_subscription => "id=fx-codex-auth",
                 .grok_subscription => "id=fx-grok-auth",
                 .google_subscription => "id=fx-google-auth",
@@ -562,7 +567,7 @@ fn composeSignInPickerRow(
             try row_text.appendClipped(
                 alloc,
                 &row,
-                switch (source) {
+                if (comptime fleet_profile.enabled) "Authorize" else switch (source) {
                     .chatgpt_subscription => "Authorize with Codex",
                     .grok_subscription => "Authorize with Grok",
                     .google_subscription => "Continue with Google",
@@ -695,6 +700,7 @@ fn composeApiKeyPickerRow(
     row_index: u16,
     width: u16,
 ) !std.ArrayList(u8) {
+    if (comptime fleet_profile.enabled) return .empty;
     var row: std.ArrayList(u8) = .empty;
     errdefer row.deinit(alloc);
     if (width == 0) return row;

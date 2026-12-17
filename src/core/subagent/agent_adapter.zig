@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const skill_invocation = @import("../skills/skill_invocation.zig");
 const agent_runtime = @import("../agent/agent_runtime.zig");
 const runtime_lifecycle = @import("../agent/runtime/lifecycle.zig");
@@ -359,7 +360,7 @@ pub fn run(
         "child turn routed child_id={s} provider={s} model={s} effort={s}",
         .{
             turn.child_id orelse "unknown",
-            @tagName(admission.provider),
+            fleet_profile.tagName(admission.provider),
             admission.model,
             admission.effort.label(),
         },

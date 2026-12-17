@@ -1,5 +1,6 @@
 const std = @import("std");
 const build_options = @import("build_options");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
 const credentials = @import("../auth/credentials.zig");
@@ -1100,7 +1101,7 @@ noinline fn writeHookRowFields(j: *JsonOut, hook: HookRow) !void {
         .command = hook.command,
         .layer = hook.layer,
         .file = hook.file,
-        .status = @tagName(hook.status),
+        .status = fleet_profile.tagName(hook.status),
     });
 }
 
@@ -1255,6 +1256,7 @@ pub const UsageSnapshot = struct {
     }
 
     pub fn renderText(self: UsageSnapshot, alloc: Allocator) ![]u8 {
+        if (comptime fleet_profile.enabled) return alloc.dupe(u8, "Usage is unavailable in this build profile.\n");
         const s = self.snapshot;
         if (s.scope == .codex) return self.renderCodexText(alloc);
         if (s.scope == .grok) return self.renderGrokText(alloc);
@@ -1264,16 +1266,16 @@ pub const UsageSnapshot = struct {
         defer out.deinit();
 
         // The period stays in UTC days, the days AI Gateway reports by.
-        try out.writer.print("Usage ({s}, UTC) from AI Gateway", .{v.period.label()});
+        try out.writer.print(comptime fleet_profile.neutralizeText("Usage ({s}, UTC) from AI Gateway"), .{v.period.label()});
         if (v.fetched_at_ms) |ms| try writeLocalClock(&out.writer, ", updated ", ms);
         try out.writer.writeByte('\n');
         switch (s.status) {
             .ready, .fetching => {},
-            .failed => |f| try writeUsageFailure(&out.writer, f, "AI Gateway"),
+            .failed => |f| try writeUsageFailure(&out.writer, f, comptime fleet_profile.neutralizeText("AI Gateway")),
             .unavailable => |u| try out.writer.print("{s}\n", .{switch (u) {
-                .no_gateway_sign_in => "Usage needs an AI Gateway sign-in: run fx login or set an API key.",
+                .no_gateway_sign_in => comptime fleet_profile.neutralizeText("Usage needs an AI Gateway sign-in: run fx login or set an API key."),
                 .no_team => "Usage needs a team: run fx login and pick one.",
-                .unsupported_provider => "Usage isn't shown for this provider yet; it reads AI Gateway.",
+                .unsupported_provider => comptime fleet_profile.neutralizeText("Usage isn't shown for this provider yet; it reads AI Gateway."),
                 .refresh_needed, .google_refresh_needed => "The sign-in needs a refresh: send a message in fx, then run fx usage again.",
                 .google_api_key => "A Gemini API key has no Google AI Ultra plan allowance. Sign in with Google: fx login google.",
             }}),
@@ -1367,13 +1369,13 @@ pub const UsageSnapshot = struct {
         var out: std.Io.Writer.Allocating = .init(alloc);
         defer out.deinit();
 
-        try out.writer.writeAll("Grok usage from xAI");
+        try out.writer.writeAll(comptime fleet_profile.neutralizeText("Grok usage from xAI"));
         if (s.fetchedAtMs()) |ms| try writeLocalClock(&out.writer, ", updated ", ms);
         try out.writer.writeByte('\n');
         switch (s.status) {
             .ready => {},
-            .fetching => if (s.grok_usage == null) try out.writer.writeAll("Fetching usage from Grok.\n"),
-            .failed => |f| try writeUsageFailure(&out.writer, f, "Grok"),
+            .fetching => if (s.grok_usage == null) try out.writer.writeAll(comptime fleet_profile.neutralizeText("Fetching usage from Grok.\n")),
+            .failed => |f| try writeUsageFailure(&out.writer, f, comptime fleet_profile.neutralizeText("Grok")),
             .unavailable => {},
         }
         const u = s.grok_usage orelse return try out.toOwnedSlice();
@@ -1390,7 +1392,7 @@ pub const UsageSnapshot = struct {
             return try out.toOwnedSlice();
         }
         if (u.used_percent) |used| {
-            try out.writer.print("Used          {d:.0}% of the {s} allowance", .{ @floor(used), if (u.period) |p| @tagName(p) else "plan's" });
+            try out.writer.print("Used          {d:.0}% of the {s} allowance", .{ @floor(used), if (u.period) |p| fleet_profile.tagName(p) else "plan's" });
             if (u.resets_at_ms) |at| {
                 try out.writer.writeAll(", resets ");
                 if (local_time.local(at)) |reading| {
@@ -1476,6 +1478,7 @@ pub const UsageSnapshot = struct {
     }
 
     pub fn renderJson(self: UsageSnapshot, alloc: Allocator) ![]u8 {
+        if (comptime fleet_profile.enabled) return alloc.dupe(u8, "{\"kind\":\"usage\",\"unavailable\":\"build profile\"}");
         const s = self.snapshot;
         const v = s.of(self.period);
         var out: std.Io.Writer.Allocating = .init(alloc);
@@ -1489,17 +1492,17 @@ pub const UsageSnapshot = struct {
                 "google"
             else switch (s.scope orelse .member) {
                 .codex => "chatgpt",
-                .grok => "grok",
+                .grok => comptime fleet_profile.neutralizeText("grok"),
                 .google => "google",
-                .member, .api_key => "ai_gateway",
+                .member, .api_key => comptime fleet_profile.neutralizeText("ai_gateway"),
             }),
             .period = v.period.label(),
-            .status = @tagName(s.status),
+            .status = fleet_profile.tagName(s.status),
             .reason = optStr(switch (s.status) {
-                .failed => |f| @tagName(f),
+                .failed => |f| fleet_profile.tagName(f),
                 .unavailable => |u| switch (u) {
                     .google_refresh_needed => "refresh_needed",
-                    else => @tagName(u),
+                    else => fleet_profile.tagName(u),
                 },
                 .ready, .fetching => null,
             }),
@@ -1510,7 +1513,7 @@ pub const UsageSnapshot = struct {
             try j.obj(.{
                 .limit = b.limit,
                 .spent = b.spent,
-                .period = @tagName(b.period),
+                .period = fleet_profile.tagName(b.period),
             });
         } else {
             try j.w.writeAll("null");
@@ -1529,7 +1532,7 @@ pub const UsageSnapshot = struct {
         try j.endArray();
         try j.key("codex");
         try text_utils.writeJsonCompact(s.codex_usage, j.w);
-        try j.key("grok");
+        try j.key(comptime fleet_profile.neutralizeText("grok"));
         try text_utils.writeJsonCompact(s.grok_usage, j.w);
         try j.key("google");
         try text_utils.writeJsonCompact(s.google_usage, j.w);
@@ -1621,7 +1624,7 @@ fn writeUsageFailure(writer: *std.Io.Writer, failure: usage.Failure, service: []
     switch (failure) {
         .network => try writer.print("couldn't reach {s}", .{service}),
         .refused => try writer.print("{s} refused this sign-in", .{service}),
-        .not_available => try writer.writeAll(if (std.mem.eql(u8, service, "AI Gateway"))
+        .not_available => try writer.writeAll(if (std.mem.eql(u8, service, comptime fleet_profile.neutralizeText("AI Gateway")))
             "usage reports aren't available for this team"
         else
             "usage isn't available for this plan"),
@@ -1734,7 +1737,7 @@ pub const ConfigSnapshot = struct {
             try j.obj(.{
                 .key = entry.key,
                 .value = entry.value,
-                .origin = @tagName(entry.origin),
+                .origin = fleet_profile.tagName(entry.origin),
                 .variable = omitStr(if (entry.origin == .env) entry.variable.? else null),
                 .file = omitStr(if (entry.origin != .env and entry.origin != .default)
                     (if (entry.origin == .project) ".fx.json" else profile_paths.displayText("~/.fx/settings.json"))
@@ -2339,9 +2342,13 @@ fn googleProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
 }
 
 fn writeConnectedProvidersText(writer: *std.Io.Writer, auth: auth_runtime.StatusSnapshot) !void {
+    if (comptime fleet_profile.enabled) {
+        try writer.writeAll(if (auth.active_source == .configured) "configured provider" else "none");
+        return;
+    }
     var wrote_provider = false;
     if (gatewayProviderConnected(auth)) {
-        try writer.writeAll("Vercel AI Gateway");
+        try writer.writeAll(comptime fleet_profile.neutralizeText("Vercel AI Gateway"));
         wrote_provider = true;
     }
     if (chatGptProviderConnected(auth)) {
@@ -2350,8 +2357,8 @@ fn writeConnectedProvidersText(writer: *std.Io.Writer, auth: auth_runtime.Status
         wrote_provider = true;
     }
     if (grokProviderConnected(auth)) {
-        if (wrote_provider) try writer.writeAll(", Grok");
-        if (!wrote_provider) try writer.writeAll("Grok");
+        if (wrote_provider) try writer.writeAll(comptime fleet_profile.neutralizeText(", Grok"));
+        if (!wrote_provider) try writer.writeAll(comptime fleet_profile.neutralizeText("Grok"));
         wrote_provider = true;
     }
     if (googleProviderConnected(auth)) {
@@ -2392,7 +2399,7 @@ pub const McpLocalSnapshot = struct {
         try writer.writeByte('[');
         try writer.writeAll(prefix);
         try writer.writeAll("] mcp_connection_check=");
-        try writer.writeAll(@tagName(self.connection_check));
+        try writer.writeAll(fleet_profile.tagName(self.connection_check));
         try writer.writeAll("\n[");
         try writer.writeAll(prefix);
         try writer.writeAll("] mcp_servers=");
@@ -2407,17 +2414,17 @@ pub const McpLocalSnapshot = struct {
             try writer.writeAll("] mcp_server=");
             try writeTerminalSafe(writer, alloc, server.configured_name);
             try writer.writeAll(" source=");
-            try writer.writeAll(@tagName(server.source));
+            try writer.writeAll(fleet_profile.tagName(server.source));
             try writer.writeAll(" scope=");
-            try writer.writeAll(@tagName(server.scope));
+            try writer.writeAll(fleet_profile.tagName(server.scope));
             try writer.writeAll(" admission=");
-            try writer.writeAll(if (server.workspace_admission) |admission| @tagName(admission) else "not_applicable");
+            try writer.writeAll(if (server.workspace_admission) |admission| fleet_profile.tagName(admission) else "not_applicable");
             try writer.writeAll(" transport=");
-            try writer.writeAll(@tagName(server.transport));
+            try writer.writeAll(fleet_profile.tagName(server.transport));
             try writer.writeAll(" connection=");
-            try writer.writeAll(@tagName(result.connection));
+            try writer.writeAll(fleet_profile.tagName(result.connection));
             try writer.writeAll(" authentication=");
-            try writer.writeAll(@tagName(result.authentication));
+            try writer.writeAll(fleet_profile.tagName(result.authentication));
             try writer.writeByte('\n');
         }
         for (self.configuration_issues) |issue| {
@@ -2439,7 +2446,7 @@ pub const McpLocalSnapshot = struct {
     fn writeJson(self: McpLocalSnapshot, writer: *std.Io.Writer) !void {
         var j: JsonOut = .{ .w = writer };
         try j.beginObj();
-        try j.fields(.{ .connection_check = @tagName(self.connection_check) });
+        try j.fields(.{ .connection_check = fleet_profile.tagName(self.connection_check) });
         try j.beginArrayField("servers");
         for (self.servers, 0..) |server, index| {
             if (index > 0) try j.w.writeByte(',');
@@ -2447,13 +2454,13 @@ pub const McpLocalSnapshot = struct {
             var sj: JsonOut = .{ .w = j.w, .stringify_strings = true };
             try sj.obj(.{
                 .name = server.configured_name,
-                .source = @tagName(server.source),
-                .scope = @tagName(server.scope),
-                .admission = optStr(if (server.workspace_admission) |a| @tagName(a) else null),
+                .source = fleet_profile.tagName(server.source),
+                .scope = fleet_profile.tagName(server.scope),
+                .admission = optStr(if (server.workspace_admission) |a| fleet_profile.tagName(a) else null),
                 .required = server.required,
-                .transport = @tagName(server.transport),
-                .connection = @tagName(result.connection),
-                .authentication = @tagName(result.authentication),
+                .transport = fleet_profile.tagName(server.transport),
+                .connection = fleet_profile.tagName(result.connection),
+                .authentication = fleet_profile.tagName(result.authentication),
             });
         }
         try j.endArray();
@@ -3129,8 +3136,10 @@ pub const StatusSnapshot = struct {
             .label = "Step limit",
             .value = if (self.agent_step_limit == 0) "unlimited" else try alloc.print("{d}", .{self.agent_step_limit}),
         });
-        try rows.append(alloc, .{ .label = "Ultrafast", .value = if (self.ultrafast_requested) "requested" else "not requested" });
-        try rows.append(alloc, .{ .label = "Updates", .value = try safeText(alloc, self.update_channel) });
+        if (comptime !fleet_profile.enabled) {
+            try rows.append(alloc, .{ .label = "Ultrafast", .value = if (self.ultrafast_requested) "requested" else "not requested" });
+            try rows.append(alloc, .{ .label = "Updates", .value = try safeText(alloc, self.update_channel) });
+        }
         try rows.append(alloc, .{
             .label = "Build",
             .value = if (self.build_revision.len > 0)
@@ -3168,7 +3177,7 @@ pub const StatusSnapshot = struct {
         });
         if (self.mcp_config_warning) |warning| {
             try w.writeAll("[status] mcp_config_warning=");
-            try w.writeAll(@tagName(warning.cause));
+            try w.writeAll(fleet_profile.tagName(warning.cause));
             if (warning.key()) |key| {
                 try w.writeAll(" key=");
                 try writeTerminalSafe(w, alloc, key);
@@ -3191,13 +3200,22 @@ pub const StatusSnapshot = struct {
             .workspace = safeStr(self.workspace_root),
         });
         try writeHooksText(w, self.hooks);
-        try writeKv(w, alloc, "[status] ", "=", .{
-            .fx_home = omitSafeStr(self.fx_home),
-            .history_turns = self.history_turns,
-            .session_permission_grants = self.session_permission_grants,
-            .agent_step_limit = self.agent_step_limit,
-            .ultrafast_requested = self.ultrafast_requested,
-        });
+        if (comptime fleet_profile.enabled) {
+            try writeKv(w, alloc, "[status] ", "=", .{
+                .fx_home = omitSafeStr(self.fx_home),
+                .history_turns = self.history_turns,
+                .session_permission_grants = self.session_permission_grants,
+                .agent_step_limit = self.agent_step_limit,
+            });
+        } else {
+            try writeKv(w, alloc, "[status] ", "=", .{
+                .fx_home = omitSafeStr(self.fx_home),
+                .history_turns = self.history_turns,
+                .session_permission_grants = self.session_permission_grants,
+                .agent_step_limit = self.agent_step_limit,
+                .ultrafast_requested = self.ultrafast_requested,
+            });
+        }
         if (self.mcp) |mcp| try mcp.writeText(w, alloc, "status");
         return try out.toOwnedSlice();
     }
@@ -3211,6 +3229,14 @@ pub const StatusSnapshot = struct {
     }
 
     fn writeConnections(self: StatusSnapshot, writer: *std.Io.Writer) !void {
+        if (comptime fleet_profile.enabled) {
+            if (self.provider == .configured and self.auth.active_source == .configured) {
+                try writer.writeAll(self.provider.label());
+            } else {
+                try writer.writeAll("none");
+            }
+            return;
+        }
         if (self.provider == .configured and self.auth.active_source == .configured) {
             try writer.writeAll(self.provider.label());
             if (!gatewayProviderConnected(self.auth) and
@@ -3240,7 +3266,7 @@ pub const StatusSnapshot = struct {
         if (self.mcp_config_warning) |warning| {
             try j.key("mcp_config_warning");
             try j.obj(.{
-                .cause = @tagName(warning.cause),
+                .cause = fleet_profile.tagName(warning.cause),
                 .key = warning.key(),
                 .additional_matches = warning.additional_matches,
             });
@@ -3256,11 +3282,15 @@ pub const StatusSnapshot = struct {
                     wrote.* = true;
                 }
             }.put;
-            if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
-            if (gatewayProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "vercel-ai-gateway");
-            if (chatGptProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "codex");
-            if (grokProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "grok");
-            if (googleProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "google");
+            if (comptime fleet_profile.enabled) {
+                if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
+            } else {
+                if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
+                if (gatewayProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, comptime fleet_profile.neutralizeText("vercel-ai-gateway"));
+                if (chatGptProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "codex");
+                if (grokProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, comptime fleet_profile.neutralizeText("grok"));
+                if (googleProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "google");
+            }
             try j.endArray();
         }
         try j.fields(.{
@@ -3436,7 +3466,7 @@ pub const PermissionsSnapshot = struct {
         try rows.append(alloc, .{ .label = "Configured rules", .value = try countText(alloc, self.rules.rules.len) });
         for (self.rules.rules) |rule| try rows.append(alloc, .{ .label = "", .item = true, .value = try safeText(alloc, try alloc.print(
             "{s} {s} → {s}",
-            .{ @tagName(rule.action), rule.permission, rule.pattern },
+            .{ fleet_profile.tagName(rule.action), rule.permission, rule.pattern },
         )) });
         for (self.rules.rules, 0..) |rule, index| {
             var warning: std.Io.Writer.Allocating = .init(alloc);
@@ -3716,8 +3746,9 @@ pub const ModelListSnapshot = struct {
     }
 
     fn emptyCatalogProviderName(self: ModelListSnapshot) []const u8 {
+        if (comptime fleet_profile.enabled) return if (self.provider == .configured) "configured provider" else "provider";
         return switch (self.provider) {
-            .gateway => "gateway",
+            .gateway => comptime fleet_profile.neutralizeText("gateway"),
             .codex => provider_catalog.label(.codex),
             .grok => provider_catalog.label(.grok),
             .google => provider_catalog.label(.google),
@@ -3726,18 +3757,23 @@ pub const ModelListSnapshot = struct {
     }
 
     fn catalogExplanation(self: ModelListSnapshot) ?[]const u8 {
+        if (comptime fleet_profile.enabled) {
+            if (self.provider == .configured) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
+            if (!self.private_models_hidden) return null;
+            return "Using the public model catalog.";
+        }
         if (self.provider == .configured) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
         if (!self.private_models_hidden) return null;
         const reason = self.public_only_reason orelse return "Using the public model catalog.";
         return switch (reason) {
-            .no_credential => "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models.",
+            .no_credential => comptime fleet_profile.neutralizeText("Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."),
             .fx_login_team_required => "Choose a Vercel team to load its private models.",
             .fx_login_refresh_required => "Vercel sign-in must refresh before team-private models can load.",
             .credential_refresh_required => "The selected sign-in must refresh before authenticated models can load.",
             .credential_refresh_failed => "Vercel sign-in refresh failed; using the public model catalog.",
-            .authenticated_credential_rejected => "Your Gateway credential was rejected; using the public model catalog.",
+            .authenticated_credential_rejected => comptime fleet_profile.neutralizeText("Your Gateway credential was rejected; using the public model catalog."),
             .chatgpt_subscription => "Codex models require an authenticated Codex catalog.",
-            .grok_subscription => "Grok models require an authenticated Grok catalog.",
+            .grok_subscription => comptime fleet_profile.neutralizeText("Grok models require an authenticated Grok catalog."),
         };
     }
 };
@@ -4072,7 +4108,7 @@ pub const LiveSessionListSnapshot = struct {
             try text_utils.writeJsonCompact(entry.summary.workspace_root, &out.writer);
             try out.writer.writeAll(",\"saved_model\":");
             try text_utils.writeJsonCompact(entry.saved_model, &out.writer);
-            try out.writer.print(",\"state\":\"{s}\",\"pid\":", .{@tagName(entry.state)});
+            try out.writer.print(",\"state\":\"{s}\",\"pid\":", .{fleet_profile.tagName(entry.state)});
             try text_utils.writeJsonCompact(entry.pid, &out.writer);
             try out.writer.print(",\"created_at_ms\":{d},\"updated_at_ms\":{d},\"agents\":", .{ entry.summary.created_at_ms, entry.summary.updated_at_ms });
             try writeLiveAgentsJson(&out.writer, entry.agents);
@@ -4093,7 +4129,7 @@ fn writeLiveAgentsJson(writer: *std.Io.Writer, agents: []const session_store.Liv
         try text_utils.writeJsonCompact(agent.address, writer);
         try writer.writeAll(",\"id\":");
         try text_utils.writeJsonCompact(agent.id, writer);
-        try writer.print(",\"state\":\"{s}\",\"agents\":", .{@tagName(agent.state)});
+        try writer.print(",\"state\":\"{s}\",\"agents\":", .{fleet_profile.tagName(agent.state)});
         try writeLiveAgentsJson(writer, agent.agents);
         try writer.writeByte('}');
     }
@@ -4192,7 +4228,7 @@ pub const SessionRecoverySnapshot = struct {
         );
         try out.writer.writeAll(",\"status\":");
         try text_utils.writeJsonCompact(
-            @tagName(self.result.status),
+            fleet_profile.tagName(self.result.status),
             &out.writer,
         );
         try out.writer.print(
@@ -4569,7 +4605,7 @@ pub const DoctorSnapshot = struct {
                 try paint.end(w);
                 try w.writeByte(' ');
                 try paint.begin(w, .dim);
-                const name = @tagName(entry.name);
+                const name = fleet_profile.tagName(entry.name);
                 try w.writeAll(name);
                 try paint.end(w);
                 try w.splatByteAll(' ', @max(1, doctor_name_width -| name.len));
@@ -4644,16 +4680,16 @@ pub const DoctorSnapshot = struct {
             if (!self.areas.contains(area)) continue;
             if (!first_area) try writer.writeByte(',');
             first_area = false;
-            try text_utils.writeJsonCompact(@tagName(area), writer);
+            try text_utils.writeJsonCompact(fleet_profile.tagName(area), writer);
         }
         try writer.writeAll("],\"checks\":[");
 
         for (self.checks, 0..) |entry, i| {
             if (i > 0) try writer.writeByte(',');
             try writer.writeAll("{\"name\":");
-            try text_utils.writeJsonCompact(@tagName(entry.name), writer);
+            try text_utils.writeJsonCompact(fleet_profile.tagName(entry.name), writer);
             try writer.writeAll(",\"area\":");
-            try text_utils.writeJsonCompact(@tagName(entry.name.area()), writer);
+            try text_utils.writeJsonCompact(fleet_profile.tagName(entry.name.area()), writer);
             try writer.writeAll(",\"status\":");
             try text_utils.writeJsonCompact(checkStatusLabel(entry.status), writer);
             try writer.writeAll(",\"detail\":");
@@ -4688,7 +4724,7 @@ pub const DoctorAreaUsageSnapshot = struct {
     const example = "fx doctor mcp sessions";
     const name_width = blk: {
         var widest: usize = 0;
-        for (std.enums.values(Area)) |area| widest = @max(widest, @tagName(area).len);
+        for (std.enums.values(Area)) |area| widest = @max(widest, fleet_profile.tagName(area).len);
         break :blk widest + 3;
     };
     const summary_width = blk: {
@@ -4705,7 +4741,7 @@ pub const DoctorAreaUsageSnapshot = struct {
         const word = self.unknown orelse return w.writeAll("name what to check, or use --all");
         try w.writeAll("unknown area ");
         if (terminal_safe) try writeTerminalSafe(w, alloc, word) else try w.writeAll(word);
-        if (self.suggestion) |area| try w.print(" (did you mean {s}?)", .{@tagName(area)});
+        if (self.suggestion) |area| try w.print(" (did you mean {s}?)", .{fleet_profile.tagName(area)});
     }
 
     /// The lines for stderr.
@@ -4718,8 +4754,8 @@ pub const DoctorAreaUsageSnapshot = struct {
         try w.writeAll("\n\n");
         for (std.enums.values(Area)) |area| {
             try w.writeAll("  ");
-            try w.writeAll(@tagName(area));
-            try w.splatByteAll(' ', name_width - @tagName(area).len);
+            try w.writeAll(fleet_profile.tagName(area));
+            try w.splatByteAll(' ', name_width - fleet_profile.tagName(area).len);
             try w.writeAll(area.summary());
             try w.splatByteAll(' ', summary_width - area.summary().len);
             try w.writeAll(area.reach().label());
@@ -4744,7 +4780,7 @@ pub const DoctorAreaUsageSnapshot = struct {
         const Entry = struct { name: []const u8, summary: []const u8, reaches: []const u8 };
         for (std.enums.values(Area), 0..) |area, i| {
             if (i > 0) try out.writer.writeByte(',');
-            try j.obj(Entry{ .name = @tagName(area), .summary = area.summary(), .reaches = @tagName(area.reach()) });
+            try j.obj(Entry{ .name = fleet_profile.tagName(area), .summary = area.summary(), .reaches = fleet_profile.tagName(area.reach()) });
         }
         try j.endArray();
         try j.endObj();
@@ -4850,7 +4886,7 @@ pub const CreditsSnapshot = struct {
             if (self.raw_json) |raw| {
                 try out.writer.print("[credits] {f}\n", .{text_utils.terminalSafe(raw)});
             } else {
-                try out.writer.writeAll("[credits] no data returned by gateway\n");
+                try out.writer.writeAll(comptime fleet_profile.neutralizeText("[credits] no data returned by gateway\n"));
             }
         }
 
@@ -4893,7 +4929,7 @@ pub const CreditsSnapshot = struct {
             if (self.raw_json) |raw| {
                 try out.writer.print("{f}", .{text_utils.terminalSafe(raw)});
             } else {
-                try out.writer.writeAll("no data returned by gateway");
+                try out.writer.writeAll(comptime fleet_profile.neutralizeText("no data returned by gateway"));
             }
         }
         return try out.toOwnedSlice();
@@ -5089,7 +5125,7 @@ fn displayGrantTarget(alloc: Allocator, workspace_root: []const u8, grant: types
 /// say "each tool an older fx could have given that name", which is true in
 /// both cases. `article` is "the" or "The". Terminal-safe.
 fn writeOlderAliasWarning(writer: *std.Io.Writer, article: []const u8, rule: types.PermissionRule) std.Io.Writer.Error!void {
-    try writer.print("{s} rule {s} {f} names an MCP tool the way an older fx did. If fx cut that name short or ended it with a number, ", .{ article, @tagName(rule.action), text_utils.terminalSafe(rule.permission) });
+    try writer.print("{s} rule {s} {f} names an MCP tool the way an older fx did. If fx cut that name short or ended it with a number, ", .{ article, fleet_profile.tagName(rule.action), text_utils.terminalSafe(rule.permission) });
     try writer.writeAll(switch (rule.action) {
         .allow => "this rule allows no tool now, and fx asks before it runs that tool. To allow it without asking, add the rule again with mcp_, its server, _, and the tool's own name, in full.",
         .deny => "this rule still denies each tool an older fx could have given that name. To deny only the tool you mean, add the rule again with mcp_, its server, _, and the tool's own name, in full.",
@@ -5122,7 +5158,7 @@ fn writePermissionRulesText(writer: *std.Io.Writer, rules: types.PermissionRuleS
     try writer.writeAll("[permissions] configured rules:\n");
     // Rules come from the settings files.
     for (rules.rules) |rule| {
-        try writer.print(" - {s} {f} -> {f}\n", .{ @tagName(rule.action), text_utils.terminalSafe(rule.permission), text_utils.terminalSafe(rule.pattern) });
+        try writer.print(" - {s} {f} -> {f}\n", .{ fleet_profile.tagName(rule.action), text_utils.terminalSafe(rule.permission), text_utils.terminalSafe(rule.pattern) });
     }
 }
 
@@ -5135,7 +5171,7 @@ fn writePermissionRulesJson(writer: *std.Io.Writer, rules: types.PermissionRuleS
         try writer.writeAll(",\"pattern\":");
         try text_utils.writeJsonCompact(rule.pattern, writer);
         try writer.writeAll(",\"action\":");
-        try text_utils.writeJsonCompact(@tagName(rule.action), writer);
+        try text_utils.writeJsonCompact(fleet_profile.tagName(rule.action), writer);
         try writer.writeByte('}');
     }
     try writer.writeByte(']');
@@ -5307,7 +5343,7 @@ fn writeSessionExecutionText(writer: *std.Io.Writer, alloc: Allocator, execution
         for (step.tool_results) |result| {
             try writer.print(
                 "tool_result: {f} {f} {s}\n",
-                .{ text_utils.terminalSafe(result.tool_call_id), text_utils.terminalSafe(result.tool_name), @tagName(result.status) },
+                .{ text_utils.terminalSafe(result.tool_call_id), text_utils.terminalSafe(result.tool_name), fleet_profile.tagName(result.status) },
             );
             try writer.writeAll("output:\n");
             try writeTextBlock(writer, alloc, result.output);
@@ -5316,7 +5352,7 @@ fn writeSessionExecutionText(writer: *std.Io.Writer, alloc: Allocator, execution
     for (execution.files) |file| {
         try writer.print(
             "file: {s} {s} {f}\n",
-            .{ @tagName(file.action), @tagName(file.status), text_utils.terminalSafe(file.path) },
+            .{ fleet_profile.tagName(file.action), fleet_profile.tagName(file.status), text_utils.terminalSafe(file.path) },
         );
     }
 }

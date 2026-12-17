@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("./fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -616,7 +617,7 @@ pub const Store = struct {
             debug_trace.logf(
                 "config",
                 "settings operation={s} path_category=user_settings scope={s} mutation_mode={s} outcome=failed error={s}",
-                .{ operation, @tagName(mutation.scope()), mutation_mode, @errorName(err) },
+                .{ operation, fleet_profile.tagName(mutation.scope()), mutation_mode, @errorName(err) },
             );
             return err;
         };
@@ -635,7 +636,7 @@ pub const Store = struct {
             debug_trace.logf(
                 "config",
                 "settings operation={s} path_category=user_settings scope={s} mutation_mode={s} outcome=unchanged error=none",
-                .{ operation, @tagName(mutation.scope()), mutation_mode },
+                .{ operation, fleet_profile.tagName(mutation.scope()), mutation_mode },
             );
             return .unchanged;
         }
@@ -683,7 +684,7 @@ pub const Store = struct {
                 debug_trace.logf(
                     "config",
                     "settings operation={s} path_category=user_settings scope={s} mutation_mode={s} outcome=unchanged error=none",
-                    .{ operation, @tagName(mutation.scope()), mutation_mode },
+                    .{ operation, fleet_profile.tagName(mutation.scope()), mutation_mode },
                 );
                 return .unchanged;
             }
@@ -760,7 +761,7 @@ pub const Store = struct {
                 "settings operation={s} path_category=user_settings scope={s} mutation_mode={s} outcome=committed legacy_fields_removed={d} legacy_workspaces_changed={d} migration_snapshots_written={d} permission_rules_removed={d} error=none",
                 .{
                     operation,
-                    @tagName(mutation.scope()),
+                    fleet_profile.tagName(mutation.scope()),
                     mutation_mode,
                     application.legacy_fields_removed,
                     application.legacy_workspaces_changed,
@@ -1478,7 +1479,7 @@ fn applyUserPatchToRoot(
     }
     if (patch.provider) |value| application.changed = try putString(arena, &root.object, "provider", value.label()) or application.changed;
     if (patch.permission_mode) |value| application.changed = try putString(arena, &root.object, "permission_mode", value.label()) or application.changed;
-    if (patch.credential_source) |value| application.changed = try putString(arena, &root.object, "credential_source", @tagName(value)) or application.changed;
+    if (patch.credential_source) |value| application.changed = try putString(arena, &root.object, "credential_source", fleet_profile.tagName(value)) or application.changed;
     if (patch.clear_credential_source and root.object.contains("credential_source")) {
         _ = root.object.orderedRemove("credential_source");
         application.changed = true;
@@ -1568,7 +1569,7 @@ fn applyUserPatchToRoot(
 
     if (patch.statusline_item) |item_patch| {
         const statusline = try ensureGroup(arena, &root.object, "status_line", &application.changed);
-        application.changed = try putBool(arena, statusline, @tagName(item_patch.item), item_patch.enabled) or application.changed;
+        application.changed = try putBool(arena, statusline, fleet_profile.tagName(item_patch.item), item_patch.enabled) or application.changed;
     }
 
     if (patch.notification_turn_end != null or
@@ -1801,7 +1802,7 @@ fn cleanupLegacyWorkspacePreferences(
                     removeLegacyNestedLeaf(
                         &entry.value_ptr.object,
                         name,
-                        @tagName(item_patch.item),
+                        fleet_profile.tagName(item_patch.item),
                         field,
                         true,
                         application,
@@ -2215,7 +2216,7 @@ fn ensureGroup(arena: Allocator, root: *std.json.ObjectMap, name: []const u8, ch
     const existing = root.get(name);
     if (existing == null or existing.? != .object) {
         if (existing != null) {
-            debug_trace.logf("config", "replacing {s}={s} that fx ignored, to save the {s} settings", .{ name, @tagName(existing.?), name });
+            debug_trace.logf("config", "replacing {s}={s} that fx ignored, to save the {s} settings", .{ name, fleet_profile.tagName(existing.?), name });
             changed.* = true;
         }
         try root.put(arena, name, .{ .object = .empty });
@@ -2240,6 +2241,7 @@ fn putModelPreference(
     };
     const provider_key = if (preference.provider == .configured) try arena.dupe(u8, preference.provider.label()) else preference.provider.label();
     changed = try putString(arena, models, provider_key, preference.model) or changed;
+    if (comptime fleet_profile.enabled) return changed;
     const legacy_key = switch (preference.provider) {
         .gateway => "model",
         .codex => "codex_model",
@@ -2310,7 +2312,7 @@ fn applyPermissionPatch(
                 try permission.object.put(arena, try arena.dupe(u8, add.category), .{ .object = .empty });
                 break :category_blk permission.object.getPtr(add.category).?;
             };
-            const action = @tagName(add.action);
+            const action = fleet_profile.tagName(add.action);
             if (category.object.get(add.pattern)) |existing| {
                 if (existing == .string and std.mem.eql(u8, existing.string, action)) break :blk .{};
             }
@@ -2529,13 +2531,15 @@ fn validateKnownSettingsObject(
             return error.InvalidSettingsFormat;
         }
     }
-    if (object.get("codex_model")) |value| {
-        if (value != .string) return error.InvalidSettingsFormat;
-        try validateModel(value.string);
-    }
-    if (object.get("grok_model")) |value| {
-        if (value != .string) return error.InvalidSettingsFormat;
-        try validateModel(value.string);
+    if (comptime !fleet_profile.enabled) {
+        if (object.get("codex_model")) |value| {
+            if (value != .string) return error.InvalidSettingsFormat;
+            try validateModel(value.string);
+        }
+        if (object.get("grok_model")) |value| {
+            if (value != .string) return error.InvalidSettingsFormat;
+            try validateModel(value.string);
+        }
     }
     if (object.get("models")) |value| {
         if (value != .object) return error.InvalidSettingsFormat;

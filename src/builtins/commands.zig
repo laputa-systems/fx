@@ -2,6 +2,7 @@ const std = @import("std");
 const command_router = @import("../core/slash_commands/command_router.zig");
 const command_specs = @import("../core/slash_commands/command_specs.zig");
 const provider_catalog = @import("../core/auth/provider_catalog.zig");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const experiments = @import("../core/config/experiments.zig");
 const doctor_areas = @import("../core/cli/doctor_areas.zig");
 
@@ -40,31 +41,35 @@ fn inCatalogOrder(comptime docs: []const command_specs.SubcommandDoc) [provider_
 pub const login_usage = "login [" ++ provider_catalog.slug_choices ++ "] [--api-key]";
 pub const logout_usage = "logout [" ++ provider_catalog.slug_choices ++ "] [--disconnect]";
 
-const login_providers = inCatalogOrder(&.{
+const upstream_login_providers = inCatalogOrder(&.{
     .{ .usage = "vercel", .description = "Vercel AI Gateway (the default when fx can't ask in a terminal)", .options = &login_option_docs },
     .{ .usage = "google", .description = "Sign in with Google (AI Ultra), or paste a Gemini API key with --api-key", .options = &google_login_options },
     .{ .usage = "codex", .description = "ChatGPT subscription" },
     .{ .usage = "grok", .description = "Grok subscription" },
 });
 
+const login_providers: []const command_specs.SubcommandDoc = if (fleet_profile.enabled) &.{} else &upstream_login_providers;
+
 const login_option_docs = [_]command_specs.OptionDoc{
-    .{ .flag = "--api-key", .description = "Paste an AI Gateway or Gemini API key instead of signing in through the browser" },
+    .{ .flag = "--api-key", .description = if (fleet_profile.enabled) "Paste an API key instead of signing in through the browser" else "Paste an AI Gateway or Gemini API key instead of signing in through the browser" },
 };
 
 const google_login_options = [_]command_specs.OptionDoc{
-    .{ .flag = "--api-key", .description = "Paste a Gemini API key" },
+    .{ .flag = "--api-key", .description = if (fleet_profile.enabled) "Paste an API key" else "Paste a Gemini API key" },
 };
 
 const google_logout_option_docs = [_]command_specs.OptionDoc{
-    .{ .flag = "--disconnect", .description = "Also disconnect your Google Account from fx" },
+    .{ .flag = "--disconnect", .description = if (fleet_profile.enabled) "Also disconnect the account from fx" else "Also disconnect your Google Account from fx" },
 };
 
-const logout_providers = inCatalogOrder(&.{
+const upstream_logout_providers = inCatalogOrder(&.{
     .{ .usage = "vercel", .description = "Vercel AI Gateway (the default)" },
     .{ .usage = "google", .description = "Google AI Ultra plan or Gemini API key", .options = &google_logout_option_docs },
     .{ .usage = "codex", .description = "ChatGPT subscription" },
     .{ .usage = "grok", .description = "Grok subscription" },
 });
+
+const logout_providers: []const command_specs.SubcommandDoc = if (fleet_profile.enabled) &.{} else &upstream_logout_providers;
 
 /// The most sessions one page of `fx sessions` returns. Its help, its parser,
 /// and the session store's page check read it from here.
@@ -108,7 +113,7 @@ const doctor_option_docs = [_]command_specs.OptionDoc{
 const doctor_area_docs = blk: {
     const areas = std.enums.values(doctor_areas.Area);
     var docs: [areas.len]command_specs.SubcommandDoc = undefined;
-    for (areas, &docs) |area, *doc| doc.* = .{ .usage = @tagName(area), .description = capitalized(area.summary()), .options = &doctor_option_docs };
+    for (areas, &docs) |area, *doc| doc.* = .{ .usage = fleet_profile.tagName(area), .description = capitalized(area.summary()), .options = &doctor_option_docs };
     const final = docs;
     break :blk final;
 };
@@ -203,7 +208,7 @@ const acp_option_docs = agentRunOptions("sessions this server starts", "", .with
     .{ .flag = "--log-file <path>", .description = "Write ACP logs to a file" },
 };
 
-pub const acp_usage = "acp " ++ agent_run_usage_base ++ " [--log-file <path>] [login]";
+pub const acp_usage = "acp " ++ agent_run_usage_base ++ " [--log-file <path>]" ++ (if (fleet_profile.enabled) "" else " [login]");
 
 const pr_option_docs = agentRunOptions("this request", saved_choice, .with_provider_order) ++ [_]command_specs.OptionDoc{
     .{ .flag = "--create", .description = "Publish the drafted pull request via the GitHub CLI" },
@@ -362,23 +367,23 @@ fn agentRunOptions(comptime scope: []const u8, comptime kept: []const u8, compti
         .{ .flag = "--auto", .description = "Automatically review unresolved permission requests" },
         .{ .flag = "--full-access", .description = "Disable fx permission checks" },
         .{ .flag = "--yolo", .description = "Alias for --full-access" },
-        .{ .flag = "--provider <name>", .description = "Override the model provider for " ++ scope ++ " (" ++ provider_catalog.provider_name_list ++ ", or a configured name)" ++ kept, .values = &builtin_providers },
+        .{ .flag = "--provider <name>", .description = if (comptime fleet_profile.enabled) "Override the model provider for " ++ scope ++ " (a configured name)" ++ kept else "Override the model provider for " ++ scope ++ " (" ++ provider_catalog.provider_name_list ++ ", or a configured name)" ++ kept, .values = &builtin_providers },
         .{ .flag = "--model <id>", .description = "Override the model for " ++ scope ++ kept },
         .{ .flag = "--effort <level>", .description = "Override the reasoning effort for " ++ scope ++ kept },
         .{ .flag = "--fast", .description = "Enable Fast mode for " ++ scope ++ " when the model supports it" ++ kept },
         .{ .flag = "--no-fast", .description = "Disable Fast mode for " ++ scope ++ kept },
-        .{ .flag = "--ultrafast", .description = "Request Ultrafast mode for " ++ scope ++ " when the model supports it" ++ kept },
-        .{ .flag = "--no-ultrafast", .description = "Disable Ultrafast mode for " ++ scope ++ kept },
-        .{ .flag = "--provider-order <a,b,...>", .description = "Prefer these gateway providers in order for " ++ scope },
-        .{ .flag = "--provider-strict", .description = "Restrict " ++ scope ++ " to only the providers in --provider-order" },
-        .{ .flag = "--no-provider-strict", .description = "Clear the provider restriction for " ++ scope },
+        .{ .flag = "--ultrafast", .description = if (comptime fleet_profile.enabled) "" else "Request Ultrafast mode for " ++ scope ++ " when the model supports it" ++ kept, .hidden = fleet_profile.enabled },
+        .{ .flag = "--no-ultrafast", .description = if (comptime fleet_profile.enabled) "" else "Disable Ultrafast mode for " ++ scope ++ kept, .hidden = fleet_profile.enabled },
+        .{ .flag = "--provider-order <a,b,...>", .description = if (comptime fleet_profile.enabled) "" else "Prefer these gateway providers in order for " ++ scope, .hidden = fleet_profile.enabled },
+        .{ .flag = "--provider-strict", .description = if (comptime fleet_profile.enabled) "" else "Restrict " ++ scope ++ " to only the providers in --provider-order", .hidden = fleet_profile.enabled },
+        .{ .flag = "--no-provider-strict", .description = if (comptime fleet_profile.enabled) "" else "Clear the provider restriction for " ++ scope, .hidden = fleet_profile.enabled },
     };
     return if (provider_order == .with_provider_order) all else all[0..12].*;
 }
 
 /// The usage-line form of `agentRunOptions`.
-const agent_run_usage_base = "[--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast]";
-const agent_run_usage = agent_run_usage_base ++ " [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict]";
+const agent_run_usage_base = if (fleet_profile.enabled) "[--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast]" else "[--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast]";
+const agent_run_usage = if (fleet_profile.enabled) agent_run_usage_base else agent_run_usage_base ++ " [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict]";
 
 /// Options for `fx ask`. `cli_ask` parses against this list and its help is
 /// rendered from it, so the two can't disagree.
@@ -429,7 +434,7 @@ const top_level_specs_src = [_]TopLevelSpec{
         .usage = acp_usage,
         .summary = "Start an ACP server over stdio",
         .options = &acp_option_docs,
-        .details = &.{
+        .details = if (fleet_profile.enabled) &.{} else &.{
             "With login, fx runs the sign-in an ACP client's terminal auth method starts, then exits.",
             "With Google selected, clients that support terminal authentication can run fx login google or fx login google --api-key.",
         },
@@ -456,7 +461,7 @@ const top_level_specs_src = [_]TopLevelSpec{
         .token = "login",
         .usage = login_usage,
         .summary = "Sign in to Vercel or a selected provider",
-        .subcommands = &login_providers,
+        .subcommands = login_providers,
         .options = &login_option_docs,
     },
     .{
@@ -464,7 +469,7 @@ const top_level_specs_src = [_]TopLevelSpec{
         .token = "logout",
         .usage = logout_usage,
         .summary = "Sign out of Vercel or a selected provider session",
-        .subcommands = &logout_providers,
+        .subcommands = logout_providers,
         .options = &google_logout_option_docs,
         .details = &.{
             "With google, fx logout google signs out on this device only; pass --disconnect to also disconnect your Google Account from fx.",
@@ -757,15 +762,15 @@ const launch_wide_option_docs = [_]command_specs.OptionDoc{
 /// after a launch-flag mistake is built from this list.
 pub const launch_option_docs = launch_wide_option_docs ++ [_]command_specs.OptionDoc{
     .{ .flag = "--provider <name>", .description = "", .values = &builtin_providers },
-    .{ .flag = "--provider-order <a,b,...>", .description = "" },
-    .{ .flag = "--provider-strict", .description = "" },
-    .{ .flag = "--no-provider-strict", .description = "" },
+    .{ .flag = "--provider-order <a,b,...>", .description = "", .hidden = fleet_profile.enabled },
+    .{ .flag = "--provider-strict", .description = "", .hidden = fleet_profile.enabled },
+    .{ .flag = "--no-provider-strict", .description = "", .hidden = fleet_profile.enabled },
     .{ .flag = "--model <id>", .description = "" },
     .{ .flag = "--effort <level>", .description = "" },
     .{ .flag = "--fast", .description = "" },
     .{ .flag = "--no-fast", .description = "" },
-    .{ .flag = "--ultrafast", .description = "" },
-    .{ .flag = "--no-ultrafast", .description = "" },
+    .{ .flag = "--ultrafast", .description = "", .hidden = fleet_profile.enabled },
+    .{ .flag = "--no-ultrafast", .description = "", .hidden = fleet_profile.enabled },
     .{ .flag = "--permission-mode <mode>", .description = "", .values = &permission_modes },
     .{ .flag = "--ask", .description = "" },
     .{ .flag = "--auto", .description = "" },
@@ -816,11 +821,11 @@ const top_level_flags_src = [_]TopLevelFlag{
     },
     .{
         .usage = "--provider <name>",
-        .description = "Override the model provider for an interactive session (" ++ provider_catalog.provider_name_list ++ ", or a configured name)" ++ saved_choice,
+        .description = if (fleet_profile.enabled) "Override the model provider for an interactive session (a configured name)" ++ saved_choice else "Override the model provider for an interactive session (" ++ provider_catalog.provider_name_list ++ ", or a configured name)" ++ saved_choice,
     },
     .{
         .usage = "--provider-order <a,b,...>",
-        .description = "Prefer these gateway providers in order for an interactive session",
+        .description = if (fleet_profile.enabled) "" else "Prefer these gateway providers in order for an interactive session",
     },
     .{
         .usage = "--provider-strict, --no-provider-strict",
@@ -884,6 +889,18 @@ const top_level_flags_src = [_]TopLevelFlag{
     },
 };
 
+fn fleetFlags(comptime input: []const TopLevelFlag) []const TopLevelFlag {
+    @setEvalBranchQuota(10000);
+    comptime var list: []const TopLevelFlag = &.{};
+    inline for (input) |flag| {
+        if (fleet_profile.enabled and (std.mem.startsWith(u8, flag.usage, "--provider-order") or std.mem.startsWith(u8, flag.usage, "--provider-strict") or std.mem.startsWith(u8, flag.usage, "--ultrafast"))) continue;
+        list = list ++ [_]TopLevelFlag{flag};
+    }
+    return list;
+}
+
+const top_level_flags = if (fleet_profile.enabled) fleetFlags(&top_level_flags_src) else &top_level_flags_src;
+
 const top_level_examples_src = [_]TopLevelExample{
     .{ .command = "fx", .description = "Start a fresh interactive session" },
     .{ .command = "fx \"Fix the failing login test\"", .description = "Start a session with a first prompt" },
@@ -907,7 +924,7 @@ const top_level_packed = command_specs.packCatalog(.{
     .description = "Fast, native coding agent for the terminal.",
     .interactive_hint = "fx starts an interactive session by default. Use `fx ask` to run one noninteractive request.",
     .help_groups = top_level_help_groups_src[0..],
-    .flags = top_level_flags_src[0..],
+    .flags = top_level_flags,
     .examples = top_level_examples_src[0..],
     .notes = top_level_notes_src[0..],
     .resources = top_level_resources_src[0..],

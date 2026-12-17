@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const browser_callback = @import("browser_callback.zig");
@@ -28,19 +29,19 @@ const isLoopbackHttpUrl = oauth.isLoopbackHttpUrl;
 const pkceChallengeAlloc = oauth.pkceChallengeAlloc;
 const randomUrlSafeSecret = oauth.randomUrlSafeSecret;
 
-pub const authorize_url = "https://accounts.google.com/o/oauth2/v2/auth";
-pub const token_url = "https://oauth2.googleapis.com/token";
-pub const revoke_url = "https://oauth2.googleapis.com/revoke";
+pub const authorize_url = if (fleet_profile.enabled) "" else "https://accounts.google.com/o/oauth2/v2/auth";
+pub const token_url = if (fleet_profile.enabled) "" else "https://oauth2.googleapis.com/token";
+pub const revoke_url = if (fleet_profile.enabled) "" else "https://oauth2.googleapis.com/revoke";
 pub const connections_url = "https://myaccount.google.com/connections";
 pub const plan_upgrade_url = "https://ai.dev/ultra";
 pub const plan_help_url = "https://ai.dev/connect";
 
-pub const required_scope = "https://www.googleapis.com/auth/generative-language.peruserquota";
+pub const required_scope = if (fleet_profile.enabled) "" else "https://www.googleapis.com/auth/generative-language.peruserquota";
 pub const browser_scope = "openid email profile " ++ required_scope;
 pub const redirect_path = "/oauth2callback";
 pub const browser_login_timeout_seconds: i64 = 10 * 60;
-pub const accepted_issuer_https = "https://accounts.google.com";
-pub const accepted_issuer_host = "accounts.google.com";
+pub const accepted_issuer_https = if (fleet_profile.enabled) "" else "https://accounts.google.com";
+pub const accepted_issuer_host = if (fleet_profile.enabled) "" else "accounts.google.com";
 pub const id_token_clock_skew_s: i64 = 60;
 
 const default_access_token_ttl_s: i64 = 3599;
@@ -53,7 +54,7 @@ const placeholder_client_secret = "GOOGLE_DESKTOP_CLIENT_SECRET_PLACEHOLDER";
 // fx's Desktop app client in the `fx-cli` Google Cloud project. Forks must
 // register their own client. The secret comes from the build (build.zig
 // `readGoogleOAuthClientSecret`) and is empty in builds without it.
-const fx_desktop_client_id = "4117256784-doof8aerdr54fofhim6jcsajalvrp9gf.apps.googleusercontent.com";
+const fx_desktop_client_id = if (fleet_profile.enabled) "" else "4117256784-doof8aerdr54fofhim6jcsajalvrp9gf.apps.googleusercontent.com";
 const fx_desktop_client_secret = build_options.google_oauth_client_secret;
 // Unit tests keep the placeholder so that no test can reach Google with fx's client.
 pub const client_id = if (builtin.is_test) placeholder_client_id else fx_desktop_client_id;

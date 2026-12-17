@@ -14,6 +14,7 @@
 //! library and `durable_model.zig`; `token_pass_team.zig` holds what the
 //! process knows of its team.
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const durable_model = @import("../shared/durable_model.zig");
 
@@ -164,7 +165,7 @@ pub const identity_len = 32;
 /// Writes into `buf` and returns it.
 pub fn identity(buf: *[identity_len]u8, kind: IdentityKind, subject: []const u8, team: ?[]const u8) []const u8 {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update(@tagName(kind));
+    hash.update(fleet_profile.tagName(kind));
     hash.update(&.{0});
     hash.update(subject);
     hash.update(&.{0});
@@ -273,7 +274,7 @@ pub fn formatTeamNotice(
 
 /// The dashboard's Token Pass tab, which shows the remaining credit and the
 /// reset date. Vercel fills in the signed-in team for `[team]`.
-pub const dashboard_url = "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Ftoken-pass";
+pub const dashboard_url = if (fleet_profile.enabled) "" else "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Ftoken-pass";
 
 /// Whether `provider` is the one AI Gateway names for a request Token Pass
 /// served.
@@ -397,6 +398,7 @@ pub fn deniedCause(message: []const u8) ?DeniedCause {
 
 /// What the user can do about `cause`, as one line.
 pub fn deniedHint(cause: DeniedCause) []const u8 {
+    if (comptime fleet_profile.enabled) return "This credential cannot make this request.";
     return switch (cause) {
         .credit_used_up => "This API key spends only Token Pass credit, so it does not fall back to AI Gateway credits. " ++
             "Wait for the next billing period, or use a standard API key or fx login.",
@@ -409,6 +411,7 @@ pub fn deniedHint(cause: DeniedCause) []const u8 {
 
 /// What the user can do about `cause`, as notice tree rows; the TUI notice shows these, the CLI keeps `deniedHint`.
 pub fn deniedActionRows(cause: DeniedCause) []const u8 {
+    if (comptime fleet_profile.enabled) return "This credential cannot make this request.";
     return switch (cause) {
         .credit_used_up => "└ This API key spends only Token Pass credit. Wait for the next billing period, or use a standard API key or /login.",
         .scoped_key_model => "└ This API key works only with Token Pass models at standard speed. Choose one under Token Pass in /models, or use a standard API key.",

@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const experiments = @import("../config/experiments.zig");
 const build_options = @import("build_options");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -332,6 +333,7 @@ fn appendConfigDiagnosticChecks(
             continue;
         }
         if (diagnostic.cause == .refused_gateway_base_url) {
+            if (comptime fleet_profile.enabled) continue;
             const detail = try alloc.dupe(u8, diagnostic.message orelse "FX_GATEWAY_BASE_URL is ignored");
             try appendCheckOwnedStaticFix(checks, alloc, .env, .warn, detail, "set FX_GATEWAY_BASE_URL to a loopback http:// address with a port, or unset it");
             continue;
@@ -485,6 +487,10 @@ fn configLayerRejected(
 
 /// The command that signs in to `provider`.
 pub fn loginCommand(provider: model_provider.ProviderId) []const u8 {
+    if (comptime fleet_profile.enabled) return switch (provider) {
+        .configured => profile_paths.displayText("check the connection's auth in ~/.fx/settings.json or its mod"),
+        else => profile_paths.displayText("configure the provider under \"providers\" in ~/.fx/settings.json"),
+    };
     return switch (provider) {
         .gateway => "fx login",
         .codex => "fx login codex",
@@ -517,7 +523,9 @@ fn appendAuthCheck(
         }
     }
     if (auth.missingHelp(.cli)) |help| {
-        const fix = if (provider == .gateway and gateway_endpoint.isSet())
+        const fix = if (comptime fleet_profile.enabled)
+            loginCommand(provider)
+        else if (provider == .gateway and gateway_endpoint.isSet())
             profile_paths.displayText("check gateway_endpoint in ~/.fx/settings.json and its key file")
         else
             loginCommand(provider);
@@ -631,10 +639,11 @@ fn appendResolvedStartupCheck(
     const selected = selection catch |err| {
         // Startup refuses this provider, so no model would run.
         snapshot.model = "";
-        const fix: []const u8 = switch (err) {
+        const fix: []const u8 = if (comptime fleet_profile.enabled) profile_paths.displayText("set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json") else switch (err) {
             error.CodexModelNotSelected => "fx provider codex",
-            error.GrokModelNotSelected => "fx provider grok",
+            error.SecondaryModelNotSelected => "fx provider grok",
             error.ConfiguredModelNotSelected => profile_paths.displayText("save a model under \"models\" in ~/.fx/settings.json"),
+            error.FleetProviderUnavailable => profile_paths.displayText("set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json"),
         };
         const checks = checks_or_null orelse return;
         try checks.append(alloc, .{ .name = .startup, .status = .fail, .detail = config_runtime.modelNotSelectedMessage(err) orelse "no model is selected", .fix = fix });
@@ -1310,7 +1319,7 @@ fn appendMcpConfigCheck(
             try fmt_rt.print(
                 &out.writer,
                 "{s}/mcp.json warning: {s}",
-                .{ profile_paths.displayRoot(), @tagName(warning.cause) },
+                .{ profile_paths.displayRoot(), fleet_profile.tagName(warning.cause) },
             );
             if (warning.key()) |key| try fmt_rt.print(&out.writer, " key={s}", .{key});
             try fmt_rt.print(

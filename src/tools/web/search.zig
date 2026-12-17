@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const fmt_rt = @import("../../core/shared/fmt_rt.zig");
 const permission_gate = @import("../../core/permissions/permission_gate.zig");
 const search_args = @import("search_args.zig");
@@ -64,7 +65,7 @@ fn configuredValueMessage(alloc: Allocator, err: anyerror) !?[]u8 {
         error.WebSearchSignInTooLong => .{ .what = "sign-in", .cap = web_search_runtime.Caps.api_key },
         error.WebSearchTeamTooLong => .{ .what = "team", .cap = web_search_runtime.Caps.gateway_team },
         error.WebSearchModelTooLong => .{ .what = "worker model", .cap = web_search_runtime.Caps.worker_model },
-        error.WebSearchChatUrlTooLong => .{ .what = "gateway chat URL", .cap = web_search_runtime.Caps.gateway_chat_url },
+        error.WebSearchChatUrlTooLong => .{ .what = comptime fleet_profile.neutralizeText("gateway chat URL"), .cap = web_search_runtime.Caps.gateway_chat_url },
         else => return null,
     };
     return try fmt_rt.allocPrint(alloc, "web_search cannot run: its {s} is longer than {d} bytes", .{ refused.what, refused.cap });

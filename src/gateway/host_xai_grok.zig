@@ -95,7 +95,7 @@ fn stream(raw: ?*anyopaque, alloc: Allocator, request: stream_provider.ModelRequ
     if (request.cancel_flag.load(.seq_cst)) return stream_provider.failResult(error.Cancelled);
     // The host adds the account's token and id, so a direct lease would go out with neither.
     if (request.credential.credentialSource() != .host_managed) {
-        return stream_provider.failResult(error.GrokSubscriptionCredentialRequired);
+        return stream_provider.failResult(error.SecondarySubscriptionCredentialRequired);
     }
     // The model travels in a header too.
     try xai_grok.validateModel(request.model);
@@ -214,7 +214,7 @@ test "host Grok stream refuses a direct Grok lease before it opens a request" {
     var context = Context{ .transport = fake.transport() };
     const lease: stream_provider.CredentialLease = .{ .direct = .{ .secret_bytes = "SECRET_MARK", .source = .grok_subscription } };
     try std.testing.expectError(
-        error.GrokSubscriptionCredentialRequired,
+        error.SecondarySubscriptionCredentialRequired,
         provider(&context).stream(std.testing.allocator, fake.request(lease)),
     );
     try std.testing.expectEqual(@as(usize, 0), fake.calls);
@@ -243,12 +243,12 @@ test "host Grok stream refuses a Gateway credential and a header-unsafe model wi
     var context = Context{ .transport = fake.transport() };
     const lease: stream_provider.CredentialLease = .{ .direct = .{ .secret_bytes = "gateway-key", .source = .ai_gateway_api_key } };
     try std.testing.expectError(
-        error.GrokSubscriptionCredentialRequired,
+        error.SecondarySubscriptionCredentialRequired,
         provider(&context).stream(std.testing.allocator, fake.request(lease)),
     );
     fake.model = "grok-4.5\r\nx-injected: 1";
     try std.testing.expectError(
-        error.InvalidXaiGrokModel,
+        error.InvalidSecondaryModel,
         provider(&context).stream(std.testing.allocator, fake.request(.host_managed)),
     );
     try std.testing.expectEqual(@as(usize, 0), fake.calls);

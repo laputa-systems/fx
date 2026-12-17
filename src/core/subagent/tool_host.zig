@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const execution_observation = @import("../agent/runtime/observation.zig");
 const runtime_execution_memory = @import("../agent/runtime/execution_memory.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
@@ -1184,7 +1185,7 @@ pub const Runtime = struct {
                         const rule = self.waitingRuleLocked(target.child_id) orelse self.reportRuleOf(agent);
                         return self.encodeManaged(alloc, .{ .ok = true, .result = queuedResult(&buf, agent, rule) });
                     };
-                    debug_trace.eventf("mailbox", "message", .{}, "child={s} work_id={s} delivery=joined receipt={s} operation={s}", .{ target.child_id, target.work_id, @tagName(delivery), operation_id });
+                    debug_trace.eventf("mailbox", "message", .{}, "child={s} work_id={s} delivery=joined receipt={s} operation={s}", .{ target.child_id, target.work_id, fleet_profile.tagName(delivery), operation_id });
                     if (options.observer) |observer| observer.emit(.{ .delegation = .{
                         .call_id = options.invocation_id,
                         .child_id = target.child_id,
@@ -1638,7 +1639,7 @@ pub const Runtime = struct {
             switch (resolution) {
                 .accepted => {
                     answered += 1;
-                    debug_trace.eventf("mailbox", "approvals_asked_unanswered", .{}, "owner={s} agent={s} decision={s} reason={s}", .{ self.ownerName(), agent, @tagName(outcome.decision), outcome.reason_tag });
+                    debug_trace.eventf("mailbox", "approvals_asked_unanswered", .{}, "owner={s} agent={s} decision={s} reason={s}", .{ self.ownerName(), agent, fleet_profile.tagName(outcome.decision), outcome.reason_tag });
                 },
                 .rejected => {
                     gone += 1;
@@ -2057,7 +2058,7 @@ pub const Runtime = struct {
     /// the caller nudges the owner's `wait` once the child's busy flag is
     /// clear (`nudgeWaiter`).
     fn deliverEnd(self: *Runtime, end: managed_owner.WorkEnd) bool {
-        debug_trace.eventf("mailbox", "child_end", .{}, "child={s} work_id={s} outcome={s} report={}", .{ end.child_id, end.work_id, @tagName(end.outcome), end.report_owed });
+        debug_trace.eventf("mailbox", "child_end", .{}, "child={s} work_id={s} outcome={s} report={}", .{ end.child_id, end.work_id, fleet_profile.tagName(end.outcome), end.report_owed });
         var dropped = self.takeUserDropped(end.child_id);
         // The slot's end counted the messages a user's stop or close dropped
         // from the turn, which no stop or close had counted.
@@ -2322,7 +2323,7 @@ pub const Runtime = struct {
         };
         keepReportsQuiet(parent, a, log);
         for (pending) |item| {
-            debug_trace.eventf("mailbox", "report_resumed", .{}, "session={s} child={s} work_id={s} outcome={s}", .{ parent.id(), item.child_id, item.work_id, @tagName(item.outcome) });
+            debug_trace.eventf("mailbox", "report_resumed", .{}, "session={s} child={s} work_id={s} outcome={s}", .{ parent.id(), item.child_id, item.work_id, fleet_profile.tagName(item.outcome) });
             self.postReport(.{ .child_id = item.child_id, .work_id = item.work_id, .outcome = item.outcome, .failure = item.failure, .report_owed = true, .end = item.end });
         }
     }
@@ -2460,7 +2461,7 @@ pub const Runtime = struct {
                 end.work_id,
                 dropped.count,
                 @tagName(end.end.started_by),
-                if (end.end.cause) |cause| @tagName(cause) else "none",
+                if (end.end.cause) |cause| fleet_profile.tagName(cause) else "none",
                 idle,
             });
         }
@@ -2747,7 +2748,7 @@ pub const Runtime = struct {
         // The save is the last step that can fail, so a failure leaves no
         // active work in the log with nothing behind it.
         if (open_now) try self.startTurnWorkInLog(child_id, work_id, started_by);
-        debug_trace.eventfDynamic("mailbox", if (started_by == .user) "user_work" else "turn_work", .{}, "child={s} work_id={s} started_by={s} opened={}", .{ child_id, work_id, @tagName(started_by), open_now });
+        debug_trace.eventfDynamic("mailbox", if (started_by == .user) "user_work" else "turn_work", .{}, "child={s} work_id={s} started_by={s} opened={}", .{ child_id, work_id, fleet_profile.tagName(started_by), open_now });
         return work_id;
     }
 
@@ -2801,7 +2802,7 @@ pub const Runtime = struct {
             if (!item.opened) {
                 const owned = self.alloc.dupe(u8, reply) catch "";
                 item.ended = .{ .outcome = outcome, .reply = @constCast(owned) };
-                debug_trace.eventf("mailbox", "turn_work_ended_early", .{}, "child={s} work_id={s} outcome={s}", .{ child_id, work_id, @tagName(outcome) });
+                debug_trace.eventf("mailbox", "turn_work_ended_early", .{}, "child={s} work_id={s} outcome={s}", .{ child_id, work_id, fleet_profile.tagName(outcome) });
                 return;
             }
             break :blk self.turn_works.swapRemove(index);
@@ -3023,7 +3024,7 @@ pub const Runtime = struct {
         const senders: MailSenders = if (wake == .posted) worker.queuedAuthors() else .empty;
         debug_trace.eventf("mailbox", "wait_end", .{}, "agent={s} reason={s} said={s} user={} parent={} child={}", .{
             self.ownerName(),
-            @tagName(wake),
+            fleet_profile.tagName(wake),
             if (read == .this_turn) "follows" else "next",
             senders.contains(.user),
             senders.contains(.parent),
@@ -3277,7 +3278,7 @@ pub const Runtime = struct {
             try rows.append(alloc, .{
                 .name = name,
                 .state = self.childStateLocked(child, waits).noteLabel(kind),
-                .outcome = if (child.last_outcome) |outcome| @tagName(outcome) else null,
+                .outcome = if (child.last_outcome) |outcome| fleet_profile.tagName(outcome) else null,
                 .purpose = child.purpose,
             });
         }
@@ -3325,7 +3326,7 @@ pub const Runtime = struct {
             };
             if (waiting > 0) out.writer.print(", {d} waiting message{s}", .{ waiting, if (waiting == 1) "" else "s" }) catch return error.OutOfMemory;
             if (child.last_outcome) |outcome| out.writer.print(", last work {s}", .{@tagName(outcome)}) catch return error.OutOfMemory;
-            out.writer.print(", reports {s}", .{@tagName(child.report_rule)}) catch return error.OutOfMemory;
+            out.writer.print(", reports {s}", .{fleet_profile.tagName(child.report_rule)}) catch return error.OutOfMemory;
             if (child.purpose) |purpose| out.writer.print(". For: {s}", .{purpose}) catch return error.OutOfMemory;
             listed += 1;
         }
@@ -3618,7 +3619,7 @@ pub const Runtime = struct {
             self.managed.noteStartChange();
             self.closed_unseen.appendAssumeCapacity(unseen);
             self.closed_waiting.store(true, .release);
-            debug_trace.eventf("mailbox", "close", .{}, "target={s} by={s} running={} dropped={d}", .{ child_id, @tagName(by), stopped, dropped + unread });
+            debug_trace.eventf("mailbox", "close", .{}, "target={s} by={s} running={} dropped={d}", .{ child_id, fleet_profile.tagName(by), stopped, dropped + unread });
             break :blk .{ .{ .stopped = stopped, .dropped = dropped + unread }, !self.isBusyLocked(child_id) and !self.inTurnWorkLocked(child_id) };
         };
         self.refuseAfterCancel(child_id, if (by == .user) user_closed_approval_feedback else parent_closed_approval_feedback);
@@ -3807,9 +3808,9 @@ pub const Runtime = struct {
         const err_code: []const u8 = if (state.any_not_saved)
             "close_not_saved"
         else if (!state.any_not_open and state.first_err != null)
-            @tagName(std.meta.Tag(refusal.Refusal).host_failure)
+            fleet_profile.tagName(std.meta.Tag(refusal.Refusal).host_failure)
         else
-            @tagName(std.meta.Tag(refusal.Refusal).child_unavailable);
+            fleet_profile.tagName(std.meta.Tag(refusal.Refusal).child_unavailable);
         return self.encodeManaged(alloc, .{
             .ok = false,
             .error_code = err_code,
@@ -4161,7 +4162,7 @@ pub const Runtime = struct {
         debug_trace.eventf("profile", "profile_admitted", .{}, "name={s} source={s} mode={s}", .{
             profile.name,
             @tagName(profile.source),
-            if (profile.permission_mode) |mode| @tagName(mode) else "inherit",
+            if (profile.permission_mode) |mode| fleet_profile.tagName(mode) else "inherit",
         });
         return .{ .loaded = profile };
     }
@@ -4409,7 +4410,7 @@ pub const Runtime = struct {
             "admission requested operation={s} action={s} agent={s} override={s}",
             .{
                 operation_id,
-                @tagName(request.action()),
+                fleet_profile.tagName(request.action()),
                 request.agentName() orelse "none",
                 if (request.override().present()) "yes" else "no",
             },
@@ -4573,7 +4574,7 @@ pub const Runtime = struct {
                 debug_trace.logf(
                     "subagent",
                     "child session reserved child_id={s} work_id={s} provider={s} model={s} effort={s} fast_mode={} ultrafast_mode={}",
-                    .{ child_id, active.id, @tagName(defaults.provider), defaults.model, defaults.effort.label(), defaults.fast_mode, defaults.ultrafast_mode },
+                    .{ child_id, active.id, fleet_profile.tagName(defaults.provider), defaults.model, defaults.effort.label(), defaults.fast_mode, defaults.ultrafast_mode },
                 );
                 var ready = try managedAdmissionReady(
                     alloc,
@@ -5127,9 +5128,9 @@ const MailboxFixture = struct {
         };
         if (self.refuse_reports) return error.AgentGone;
         const line = if (report.dropped > 0)
-            try std.testing.allocator.print("{s} {s} {s} {s} {s} dropped={d}", .{ report.agent, report.call_id, report.work_id, @tagName(report.outcome), report.output, report.dropped })
+            try std.testing.allocator.print("{s} {s} {s} {s} {s} dropped={d}", .{ report.agent, report.call_id, report.work_id, fleet_profile.tagName(report.outcome), report.output, report.dropped })
         else
-            try std.testing.allocator.print("{s} {s} {s} {s} {s}", .{ report.agent, report.call_id, report.work_id, @tagName(report.outcome), report.output });
+            try std.testing.allocator.print("{s} {s} {s} {s} {s}", .{ report.agent, report.call_id, report.work_id, fleet_profile.tagName(report.outcome), report.output });
         errdefer std.testing.allocator.free(line);
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -15468,7 +15469,7 @@ const AccountCell = struct {
     }
 
     fn print(self: *AccountCell, name: []const u8, ledger: AccountLedger, verdict: AccountVerdict) void {
-        std.debug.print("\nTABLE {s}: {s}. Messages whose turn never began {d}; accounted by their own work's failed or cancelled report {d}; counted dropped {d}.\n", .{ name, @tagName(verdict), ledger.never_began, ledger.by_report, ledger.counted });
+        std.debug.print("\nTABLE {s}: {s}. Messages whose turn never began {d}; accounted by their own work's failed or cancelled report {d}; counted dropped {d}.\n", .{ name, fleet_profile.tagName(verdict), ledger.never_began, ledger.by_report, ledger.counted });
         for (self.answers.items, 0..) |answer, i| std.debug.print("TABLE   answer[{d}]: {s}\n", .{ i, answer });
         self.fixture.mutex.lockUncancelable(io_mod.getIo());
         defer self.fixture.mutex.unlock(io_mod.getIo());
@@ -15543,12 +15544,12 @@ fn accountAnswerDropped(answer: []const u8) usize {
 
 fn accountCellName(buf: []u8, scenario: Scenario, hosted_path: bool, in_stop: bool, plan: Plan) []const u8 {
     return std.mem.print(buf, "{s}{s}{s} / {s}{s}{s}", .{
-        @tagName(scenario),
+        fleet_profile.tagName(scenario),
         if (hosted_path and !scenario.hosted()) " (hosted)" else "",
         if (in_stop) " (the slot let go inside the stop)" else "",
-        @tagName(plan.first),
+        fleet_profile.tagName(plan.first),
         if (plan.second != null) " then " else "",
-        if (plan.second) |second| @tagName(second) else "",
+        if (plan.second) |second| fleet_profile.tagName(second) else "",
     }) catch "?";
 }
 

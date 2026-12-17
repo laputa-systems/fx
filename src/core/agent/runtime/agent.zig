@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../../config/fleet_profile.zig");
 const testing_allocator = @import("../../shared/testing_allocator.zig");
 const durable_model = @import("../../shared/durable_model.zig");
 const model_provider = @import("../../config/model_provider.zig");
@@ -580,7 +581,7 @@ pub const Agent = struct {
         if (call.purpose != .turn or call.outcome != .completed) return false;
         if (!model_provider.routeKeyMatches(route, call.provider, call.model)) return false;
         if (call.input_tokens == null or call.request_estimate == null) return false;
-        const reason = std.meta.stringToEnum(types.ProviderFinishReason, call.finish orelse return false) orelse return false;
+        const reason = fleet_profile.stringToEnum(types.ProviderFinishReason, call.finish orelse return false) orelse return false;
         return switch (reason) {
             .stop, .tool_calls, .other, .length => true,
             .content_filter, .provider_error => false,
@@ -720,7 +721,7 @@ const LearnedWindowWalk = struct {
     /// explain, as the live path takes one.
     fn refusedAsSizeCanBe(call: types.ModelCallRecord) ?usize {
         const failure = call.failure orelse return null;
-        const kind = std.meta.stringToEnum(agent_stream_provider.FailureKind, failure) orelse return null;
+        const kind = fleet_profile.stringToEnum(agent_stream_provider.FailureKind, failure) orelse return null;
         if (kind != .invalid_request and kind != .request_too_large) return null;
         const estimate = call.request_estimate orelse return null;
         return std.math.cast(usize, estimate.estimated_input_tokens);

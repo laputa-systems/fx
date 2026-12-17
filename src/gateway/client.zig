@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const collections = @import("../core/shared/collections.zig");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
 const testing_listener = @import("../core/shared/testing_listener.zig");
@@ -120,9 +121,9 @@ fn isRetryableAgentNetworkError(err: anyerror) bool {
 /// A stream event that was not JSON at all: the server answered, so this is
 /// not a lost connection, but the reply was damaged on the way.
 fn isUnreadableReply(err: anyerror) bool {
-    return err == error.MalformedGatewaySseEvent or
+    return err == error.MalformedSseEvent or
         err == error.MalformedOpenAICodexSseEvent or
-        err == error.MalformedXaiGrokSseEvent or
+        err == error.MalformedSecondarySseEvent or
         err == error.MalformedChatCompletionsChunk or
         err == error.MalformedResponsesEvent or
         err == error.MalformedMessagesEvent;
@@ -283,12 +284,12 @@ const gateway_transfer_buffer_bytes: usize = 256 * 1024;
 const provider_failure_detail_max_bytes = types.provider_failure_detail_max_bytes;
 // Covers a 4 MiB string at worst-case JSON escaping plus SSE framing.
 const max_sse_event_line_bytes: usize = 32 * 1024 * 1024;
-const e2e_gateway_chat_url_env = "FX_TEST_GATEWAY_CHAT_URL";
-const e2e_gateway_models_url_env = "FX_TEST_GATEWAY_MODELS_URL";
-const e2e_gateway_credits_url_env = "FX_TEST_GATEWAY_CREDITS_URL";
+const e2e_gateway_chat_url_env = fleet_profile.neutralizeText("FX_TEST_GATEWAY_CHAT_URL");
+const e2e_gateway_models_url_env = fleet_profile.neutralizeText("FX_TEST_GATEWAY_MODELS_URL");
+const e2e_gateway_credits_url_env = fleet_profile.neutralizeText("FX_TEST_GATEWAY_CREDITS_URL");
 const default_gateway_base_url = gateway_endpoint.public_origin;
-pub const vercel_ai_gateway_team_header = "x-vercel-ai-gateway-team";
-pub const vercel_gateway_extended_time_header = "x-vercel-gateway-extended-time";
+pub const vercel_ai_gateway_team_header = fleet_profile.neutralizeText("x-vercel-ai-gateway-team");
+pub const vercel_gateway_extended_time_header = fleet_profile.neutralizeText("x-vercel-gateway-extended-time");
 pub const vercel_gateway_extended_time_value = "true";
 /// Identifies fx on every AI Gateway request; the zig std.http default
 /// (`zig/<version> (std.http)`) is never sent to the gateway.
@@ -435,6 +436,7 @@ pub fn fetchUsageGetThroughHost(
 /// The headers a usage GET sends besides `authorization`: the AI Gateway
 /// team, or the provider account. Borrows from the arguments.
 fn usageExtraHeaders(buf: *[4]std.http.Header, gateway_team: ?[]const u8, account: UsageAccount) []const std.http.Header {
+    if (comptime fleet_profile.enabled) return buf[0..0];
     var count = gatewayModelCatalogExtraHeaders(buf, gateway_team).len;
     switch (account) {
         .none => {},
@@ -446,9 +448,9 @@ fn usageExtraHeaders(buf: *[4]std.http.Header, gateway_team: ?[]const u8, accoun
         // The proxy reads a subscription token only with the Grok CLI's
         // token-auth marker, the same one fx's Grok requests send.
         .grok => |id| {
-            buf[count] = .{ .name = "X-XAI-Token-Auth", .value = "xai-grok-cli" };
+            buf[count] = .{ .name = "X-XAI-Token-Auth", .value = comptime fleet_profile.neutralizeText("xai-grok-cli") };
             buf[count + 1] = .{ .name = "x-userid", .value = id };
-            buf[count + 2] = .{ .name = "x-grok-client-identifier", .value = "fx" };
+            buf[count + 2] = .{ .name = comptime fleet_profile.neutralizeText("x-grok-client-identifier"), .value = "fx" };
             count += 3;
         },
     }
@@ -546,7 +548,7 @@ const credits_response_max_bytes: usize = 1024 * 1024;
 /// The GET of `fetchGatewayGetResult`, on `client`, or with no client on an
 /// open job, where a body shorter than its Content-Length is
 /// `error.HttpBodyCutOff`. A body longer than `max_bytes` is
-/// `error.GatewayJsonResponseTooLarge`, as in the catalog reader.
+/// `error.JsonResponseTooLarge`, as in the catalog reader.
 fn fetchGatewayGet(alloc: std.mem.Allocator, api_key: ?[]const u8, path: []const u8, client: ?*std.http.Client, max_bytes: usize) !GetResult {
     const default_url = try alloc.print("{s}{s}", .{ gatewayBaseUrl(), path });
     defer alloc.free(default_url);
@@ -808,12 +810,12 @@ fn decodeGatewayJsonBody(
     };
 }
 
-/// Returns the caller-owned body, or `error.GatewayJsonResponseTooLarge` when
+/// Returns the caller-owned body, or `error.JsonResponseTooLarge` when
 /// it exceeds `max_bytes`. The request carried the key, and the body can
 /// quote it, so the caller frees it with `secret.zeroAndFree`.
 fn readGatewayJsonBody(alloc: std.mem.Allocator, reader: *std.Io.Reader, max_bytes: usize) ![]u8 {
     return secret.allocRemaining(alloc, reader, .limited(max_bytes)) catch |err| switch (err) {
-        error.StreamTooLong => error.GatewayJsonResponseTooLarge,
+        error.StreamTooLong => error.JsonResponseTooLarge,
         else => |e| e,
     };
 }
@@ -826,7 +828,7 @@ test "gateway JSON bodies past the size cap fail instead of growing" {
 
     var over_cap = std.Io.Reader.fixed("123456789");
     try std.testing.expectError(
-        error.GatewayJsonResponseTooLarge,
+        error.JsonResponseTooLarge,
         readGatewayJsonBody(std.testing.allocator, &over_cap, 8),
     );
 }
@@ -866,7 +868,7 @@ test "gateway JSON body decode rejects malformed gzip and enforces size cap" {
 
     var cap_reader = std.Io.Reader.fixed(gzip_bytes);
     try std.testing.expectError(
-        error.GatewayJsonResponseTooLarge,
+        error.JsonResponseTooLarge,
         decodeGatewayJsonBody(alloc, .gzip, &cap_reader, sample.len - 1),
     );
 }
@@ -1041,7 +1043,7 @@ pub fn gatewayBaseUrl() []const u8 {
         .accepted => |url| url,
         .unset => gateway_endpoint.baseUrl() orelse default_gateway_base_url,
         .refused => |refusal| {
-            debug_trace.logf("stream", "ignoring {s}: {s}", .{ gateway_base_url.env_name, @tagName(refusal) });
+            debug_trace.logf("stream", "ignoring {s}: {s}", .{ gateway_base_url.env_name, fleet_profile.tagName(refusal) });
             return gateway_endpoint.baseUrl() orelse default_gateway_base_url;
         },
     };
@@ -2057,7 +2059,7 @@ pub fn streamGatewayCompletion(
     on_tool_start: ?ToolStartCallback,
     cancel_flag: *std.atomic.Value(bool),
 ) !StreamResult {
-    input_loop_guard.noteBlockingWork(.gateway_stream);
+    input_loop_guard.noteBlockingWork(.provider_stream);
     if (cancel_flag.load(.seq_cst)) return error.Cancelled;
     const expected_provider_tool_name = try expectedProviderToolName(alloc, request.payload);
     return streamGatewayCompletionCore(
@@ -2081,7 +2083,7 @@ pub fn streamGatewayCompletionBounded(
     deadline: std.Io.Clock.Timestamp,
     cancel_flag: *std.atomic.Value(bool),
 ) !StreamResult {
-    input_loop_guard.noteBlockingWork(.gateway_stream);
+    input_loop_guard.noteBlockingWork(.provider_stream);
     if (cancel_flag.load(.seq_cst)) return error.Cancelled;
     const expected_provider_tool_name = try expectedProviderToolName(alloc, request.payload);
     var operation = BoundedStreamingGatewayOperation{
@@ -2778,7 +2780,7 @@ pub fn agentTraceHeaders(
         }
     }
     if (agent_trace) |trace| {
-        buf[len] = .{ .name = "x-ai-trace-kind", .value = @tagName(trace.kind) };
+        buf[len] = .{ .name = "x-ai-trace-kind", .value = fleet_profile.tagName(trace.kind) };
         len += 1;
         if (trace.parent_session_id) |parent_id| {
             if (trace.kind == .subagent and isGatewayTraceId(parent_id)) {
@@ -2791,6 +2793,7 @@ pub fn agentTraceHeaders(
 }
 
 fn gatewayModelCatalogExtraHeaders(buf: []std.http.Header, team: ?[]const u8) []const std.http.Header {
+    if (comptime fleet_profile.enabled) return buf[0..0];
     std.debug.assert(buf.len >= 1);
     var len: usize = 0;
     if (team) |gateway_team| {
@@ -4039,7 +4042,7 @@ test "production response head wait accepts slow headers and still expires" {
 
 fn resolveE2eGatewayUrl(env_name: []const u8, default_url: []const u8) ![]const u8 {
     const selected = try selectE2eGatewayUrl(io_mod.getenv(env_name), default_url);
-    if (gateway_endpoint.requestFile() != null and !std.mem.eql(u8, selected, default_url)) return error.GatewayEndpointAddressConflict;
+    if (gateway_endpoint.requestFile() != null and !std.mem.eql(u8, selected, default_url)) return error.EndpointAddressConflict;
     return selected;
 }
 
@@ -4051,7 +4054,7 @@ pub fn resolveChatUrlForWarmup(default_url: []const u8) ?[]const u8 {
 
 fn selectE2eGatewayUrl(override_url: ?[]const u8, default_url: []const u8) ![]const u8 {
     const override = override_url orelse return default_url;
-    if (!isLoopbackHttpUrl(override)) return error.InvalidE2EGatewayUrl;
+    if (!isLoopbackHttpUrl(override)) return error.InvalidE2EProviderUrl;
     return override;
 }
 
@@ -4735,7 +4738,7 @@ const StreamStateAnomaly = enum {
 var test_force_sse_preview_failure = false;
 
 fn traceStreamStateAnomaly(reason: StreamStateAnomaly) void {
-    debug_trace.logf("sse", "event=stream_state_anomaly reason={s}", .{@tagName(reason)});
+    debug_trace.logf("sse", "event=stream_state_anomaly reason={s}", .{fleet_profile.tagName(reason)});
 }
 
 fn canonicalSseEventType(event_type: []const u8) []const u8 {
@@ -4904,7 +4907,7 @@ fn appendSerializedToolArguments(
     debug_trace.logf(
         "sse",
         "event=tool_argument_integrity call_id={s} tool_name={s} source={s} bytes={d} failure=malformed_json diagnosis={s} error_offset={?d}",
-        .{ call_id, tool_name, @tagName(source), serialized.len, @tagName(diagnostic.failure), diagnostic.error_offset },
+        .{ call_id, tool_name, fleet_profile.tagName(source), serialized.len, fleet_profile.tagName(diagnostic.failure), diagnostic.error_offset },
     );
     return .{ .integrity = .malformed_json, .diagnostic = diagnostic };
 }
@@ -4939,7 +4942,7 @@ fn appendSupportedFinalInput(
             debug_trace.logf(
                 "sse",
                 "event=tool_argument_integrity call_id={s} tool_name={s} source=final_value input_kind={s} failure=malformed_json",
-                .{ call_id, tool_name, @tagName(input) },
+                .{ call_id, tool_name, fleet_profile.tagName(input) },
             );
             return .{ .integrity = .malformed_json };
         },
@@ -5011,7 +5014,7 @@ fn jsonValueString(value: std.json.Value) ?[]const u8 {
 
 fn isGatewayStreamTimeoutCode(value: std.json.Value) bool {
     const text = jsonValueString(value) orelse return false;
-    return std.mem.eql(u8, text, "gateway_stream_timeout");
+    return fleet_profile.matchesRetiredCode("gateway_stream_timeout", text);
 }
 
 fn objectHasGatewayStreamTimeout(object: std.json.ObjectMap) bool {
@@ -5059,14 +5062,12 @@ const transient_provider_error_codes = [_][]const u8{
     "provider_unavailable",
     "no_available_providers",
     "service_unavailable",
-    "bad_gateway",
+    if (fleet_profile.enabled) "bad_route" else "bad_gateway",
     "overloaded",
     "overloaded_error",
     "timeout_error",
-    "gateway_timeout",
-    // The gateway's upstream stream ended before its last chunk: a resend
-    // gets a new upstream stream.
-    "gateway_stream_terminated",
+    if (fleet_profile.enabled) "route_timeout" else "gateway_timeout",
+    if (fleet_profile.enabled) "route_stream_terminated" else "gateway_stream_terminated",
 };
 
 const rate_limit_error_codes = [_][]const u8{
@@ -6046,7 +6047,7 @@ fn consumeSseStreamTracedWithEarly(
         }
 
         const payload = scope.event_reader.next(alloc, reader, cancel_flag) catch |err| switch (err) {
-            error.EventTooLarge => return error.GatewaySseEventTooLarge,
+            error.EventTooLarge => return error.SseEventTooLarge,
             error.Cancelled => {
                 traceSseTermination(resolved_model_trace, "cancellation", finish_reason_holder);
                 break;
@@ -6077,7 +6078,7 @@ fn consumeSseStreamTracedWithEarly(
         // metadata, and std.json.Stringify aborts past 256 levels.
         if (json_depth.exceeds(json_text)) {
             debug_trace.logf("sse", "event type=too_deep bytes={d} max_depth={d}", .{ json_text.len, json_depth.max_depth });
-            return error.InvalidGatewaySseEvent;
+            return error.InvalidSseEvent;
         }
         var root = std.json.parseFromSliceLeaky(std.json.Value, scope.event_arena.allocator(), json_text, .{}) catch |err| {
             if (err == error.OutOfMemory) return err;
@@ -6085,10 +6086,10 @@ fn consumeSseStreamTracedWithEarly(
             // would get the same event back.
             if (err == error.DuplicateField) {
                 debug_trace.logf("sse", "event type=duplicate_key bytes={d}", .{json_text.len});
-                return error.InvalidGatewaySseEvent;
+                return error.InvalidSseEvent;
             }
             traceMalformedSseEvent(json_text.len);
-            return error.MalformedGatewaySseEvent;
+            return error.MalformedSseEvent;
         };
         traceParsedSseEvent(alloc, root, json_text.len);
         if (root != .object) continue;
@@ -6543,7 +6544,7 @@ fn consumeSseStreamTracedWithEarly(
     if (error_event_class) |class| {
         const finish = finishFromErrorEvents(class, finish_reason_holder);
         if (finish != finish_reason_holder) {
-            debug_trace.logf("stream", "sse error event decided finish class={s}", .{@tagName(class)});
+            debug_trace.logf("stream", "sse error event decided finish class={s}", .{fleet_profile.tagName(class)});
         }
         finish_reason_holder = finish;
     }
@@ -6656,7 +6657,7 @@ test "provider framing rejects a Gateway event nested past the depth limit" {
     const Noop = struct {
         fn chunk(_: *anyopaque, _: []const u8) void {}
     };
-    try std.testing.expectError(error.InvalidGatewaySseEvent, consumeSseStream(std.testing.allocator, &reader, undefined, Noop.chunk, null, &cancelled));
+    try std.testing.expectError(error.InvalidSseEvent, consumeSseStream(std.testing.allocator, &reader, undefined, Noop.chunk, null, &cancelled));
     debug_trace.shutdown();
     const trace = try readTraceFileForTest(alloc, path);
     defer alloc.free(trace);
@@ -6680,7 +6681,7 @@ test "provider framing rejects malformed Gateway JSON" {
         fn chunk(_: *anyopaque, _: []const u8) void {}
     };
     // Malformed, not too deep: the caller resends it like a dropped stream.
-    try std.testing.expectError(error.MalformedGatewaySseEvent, consumeSseStream(std.testing.allocator, &reader, undefined, Noop.chunk, null, &cancelled));
+    try std.testing.expectError(error.MalformedSseEvent, consumeSseStream(std.testing.allocator, &reader, undefined, Noop.chunk, null, &cancelled));
     debug_trace.shutdown();
     const trace = try readTraceFileForTest(alloc, path);
     defer alloc.free(trace);
@@ -7042,17 +7043,17 @@ fn fuzzGatewayEventClass(_: void, smith: *std.testing.Smith) !void {
 
     if (json_depth.exceeds(json_text)) {
         // Too deep to parse safely: no resend can fix it.
-        try std.testing.expectError(error.InvalidGatewaySseEvent, outcome);
+        try std.testing.expectError(error.InvalidSseEvent, outcome);
     } else if (std.json.parseFromSliceLeaky(std.json.Value, arena, json_text, .{})) |_| {
         // Readable JSON is never taken for a damaged event.
-        if (outcome) |_| {} else |err| try std.testing.expect(err != error.MalformedGatewaySseEvent);
+        if (outcome) |_| {} else |err| try std.testing.expect(err != error.MalformedSseEvent);
     } else |err| if (err == error.DuplicateField) {
         // Valid JSON fx refuses: resending would get the same event back.
-        try std.testing.expectError(error.InvalidGatewaySseEvent, outcome);
+        try std.testing.expectError(error.InvalidSseEvent, outcome);
     } else {
         // Damaged on the wire: resent as an unreadable reply.
-        try std.testing.expectError(error.MalformedGatewaySseEvent, outcome);
-        try std.testing.expect(networkFailureEvidence(error.MalformedGatewaySseEvent, .possibly_sent) != null);
+        try std.testing.expectError(error.MalformedSseEvent, outcome);
+        try std.testing.expect(networkFailureEvidence(error.MalformedSseEvent, .possibly_sent) != null);
     }
 }
 
@@ -7386,7 +7387,7 @@ test "consumeSseStream wipes the detail of an error event that quotes the key wh
         const Noop = struct {
             fn chunk(_: *anyopaque, _: []const u8) void {}
         };
-        try std.testing.expectError(error.MalformedGatewaySseEvent, consumeSseStream(scan.allocator(), &reader, undefined, Noop.chunk, null, &cancel_flag));
+        try std.testing.expectError(error.MalformedSseEvent, consumeSseStream(scan.allocator(), &reader, undefined, Noop.chunk, null, &cancel_flag));
         try scan.expectWiped();
     }
 }
@@ -7973,7 +7974,7 @@ test "consumeSseStream labels a provider error value too deep to render" {
     // An event nested past `json_depth.max_depth` is refused before it is read.
     const too_deep = try testDeepPayload(alloc, event_head, "{\"type\":\"error\",\"error\":", "{\"type\":\"error\"}", 20_000, event_tail);
     defer alloc.free(too_deep);
-    try std.testing.expectError(error.InvalidGatewaySseEvent, testStreamOutcome(too_deep));
+    try std.testing.expectError(error.InvalidSseEvent, testStreamOutcome(too_deep));
 }
 
 test "consumeSseStream still renders a shallow provider error value that names nothing" {
@@ -8888,11 +8889,11 @@ test "E2E gateway URL override accepts loopback HTTP only" {
         try selectE2eGatewayUrl("http://[::1]:43123/v1/models", "https://ai-gateway.vercel.sh/v1/models"),
     );
     try std.testing.expectError(
-        error.InvalidE2EGatewayUrl,
+        error.InvalidE2EProviderUrl,
         selectE2eGatewayUrl("https://ai-gateway.vercel.sh/v4/ai/language-model", "https://ai-gateway.vercel.sh/v4/ai/language-model"),
     );
     try std.testing.expectError(
-        error.InvalidE2EGatewayUrl,
+        error.InvalidE2EProviderUrl,
         selectE2eGatewayUrl("http://127.0.0.1:43123@ai-gateway.vercel.sh/v4/ai/language-model", "https://ai-gateway.vercel.sh/v4/ai/language-model"),
     );
 }
@@ -8902,7 +8903,7 @@ test "E2E gateway URL override refuses a bracketed host with text after it" {
     for ([_][]const u8{ "http://[::1]evil.test:43123/v1/models", "http://[::1]x:43123/v1/models", "http://[]:43123/v1/models" }) |url| {
         errdefer std.debug.print("failed case: {s}\n", .{url});
         try std.testing.expectError(
-            error.InvalidE2EGatewayUrl,
+            error.InvalidE2EProviderUrl,
             selectE2eGatewayUrl(url, "https://ai-gateway.vercel.sh/v1/models"),
         );
         try std.testing.expect(!isLoopbackHttpUrl(url));
@@ -13725,7 +13726,7 @@ test "FXC-4281: credits GET reads an answer at its size cap, refuses one past it
         const result = fetchGatewayGetResultCancellable(scan.allocator(), "credits-key", "/v1/credits", &cancel);
         try server.finish();
         if (body_len > credits_response_max_bytes) {
-            try std.testing.expectError(error.GatewayJsonResponseTooLarge, result);
+            try std.testing.expectError(error.JsonResponseTooLarge, result);
         } else {
             var fetched = try result;
             const fetched_len = fetched.body.len;
@@ -13761,7 +13762,7 @@ test "API key validator GET wipes its client's blocks and an error body that quo
         .{ .answer = echoing_unauthorized_answer, .status = .unauthorized },
     };
     for (cases) |case| {
-        errdefer std.debug.print("failed case: {s}\n", .{@tagName(case.status)});
+        errdefer std.debug.print("failed case: {s}\n", .{fleet_profile.tagName(case.status)});
         var scan: testing_allocator.ReleaseScan = .{ .needle = "SECRET_MARK" };
         var head: raw_answer_testing.AnswerServer.RequestHead = .{};
         var server = try raw_answer_testing.AnswerServer.startCapturing(std.testing.allocator, case.answer, &head);
@@ -14976,7 +14977,7 @@ test "a stream event that is not JSON is an unreadable reply, and a too-deep or 
         deinitGatewayCompletion(std.testing.allocator, &owned);
         break :blk error.TestExpectedStreamError;
     } else |err| err;
-    try std.testing.expectEqual(error.InvalidGatewaySseEvent, too_deep);
+    try std.testing.expectEqual(error.InvalidSseEvent, too_deep);
     try std.testing.expect(networkFailureEvidence(too_deep, .possibly_sent) == null);
 
     var duplicate_reader = std.Io.Reader.fixed("data: {\"type\":\"text-delta\",\"type\":\"finish\"}\n\n");
@@ -14985,15 +14986,15 @@ test "a stream event that is not JSON is an unreadable reply, and a too-deep or 
         deinitGatewayCompletion(std.testing.allocator, &owned);
         break :blk error.TestExpectedStreamError;
     } else |err| err;
-    try std.testing.expectEqual(error.InvalidGatewaySseEvent, duplicate);
+    try std.testing.expectEqual(error.InvalidSseEvent, duplicate);
     try std.testing.expect(networkFailureEvidence(duplicate, .possibly_sent) == null);
 }
 
 test "an unreadable stream event from any provider is an unreadable reply" {
     for ([_]anyerror{
-        error.MalformedGatewaySseEvent,
+        error.MalformedSseEvent,
         error.MalformedOpenAICodexSseEvent,
-        error.MalformedXaiGrokSseEvent,
+        error.MalformedSecondarySseEvent,
         error.MalformedChatCompletionsChunk,
         error.MalformedResponsesEvent,
         error.MalformedMessagesEvent,
@@ -16116,7 +16117,7 @@ test "consumeSseStreamTraced releases every owned resource cleanly on OOM and er
     var failing_reader = std.Io.Reader.fixed(failing_stream);
     var cancel_flag = std.atomic.Value(bool).init(false);
     try std.testing.expectError(
-        error.MalformedGatewaySseEvent,
+        error.MalformedSseEvent,
         consumeSseStreamTraced(
             std.testing.allocator,
             &failing_reader,

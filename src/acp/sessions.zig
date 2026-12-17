@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const io_mod = @import("../core/shared/io.zig");
@@ -1230,12 +1231,12 @@ fn traceAcpWorkspaceDiagnostics(diagnostics: []const project_config.WorkspaceDia
             "mcp",
             "ACP workspace MCP config skipped cause={s} server={s} field={s} variable={s}",
             .{
-                @tagName(diagnostic.cause),
+                fleet_profile.tagName(diagnostic.cause),
                 if (diagnostic.server_name) |name|
                     debug_trace.terminalPreview(name_buf[0..], name)
                 else
                     "none",
-                if (diagnostic.environment_field) |field| @tagName(field) else "none",
+                if (diagnostic.environment_field) |field| fleet_profile.tagName(field) else "none",
                 if (diagnostic.environment_variable) |name|
                     debug_trace.terminalPreview(variable_buf[0..], name)
                 else
@@ -2034,7 +2035,7 @@ fn sendUserHistoryTurn(
     // A turn a subagent's report or message started is not the user's
     // words, so it never replays as theirs; the agent's reply still does.
     if (user.author != .user) {
-        debug_trace.logf("acp", "history replay skipped non-user prompt author={s} bytes={d}", .{ @tagName(user.author), user.text.len });
+        debug_trace.logf("acp", "history replay skipped non-user prompt author={s} bytes={d}", .{ fleet_profile.tagName(user.author), user.text.len });
         return;
     }
     var message_id: acp_types.MessageIdBuffer = undefined;
@@ -2764,7 +2765,7 @@ pub fn writeModeConfigOption(
         try w.writeAll(",\"_meta\":{\"fx\":{\"permissionMode\":");
         // ACP clients may read this field, so it keeps the original names,
         // including `yolo` for full access, which settings no longer save.
-        try writeJsonStr(@tagName(mode.permission_mode), w);
+        try writeJsonStr(fleet_profile.tagName(mode.permission_mode), w);
         try w.writeAll("}}}");
     }
     try w.writeAll("]}");
@@ -2853,7 +2854,7 @@ pub fn ultrafastConfigState(state: *server.ServerState) ?bool {
 }
 
 pub fn writeUltrafastConfigOption(w: *std.Io.Writer, current: bool) !void {
-    try w.writeAll("{\"id\":\"ultrafast\",\"name\":\"Ultrafast Mode\",\"description\":\"Uses the model's ultrafast Gateway lane\",\"category\":\"model_config\",\"type\":\"select\",\"currentValue\":");
+    try w.writeAll(comptime fleet_profile.neutralizeText("{\"id\":\"ultrafast\",\"name\":\"Ultrafast Mode\",\"description\":\"Uses the model's ultrafast Gateway lane\",\"category\":\"model_config\",\"type\":\"select\",\"currentValue\":"));
     try writeJsonStr(if (current) "true" else "false", w);
     try w.writeAll(",\"options\":[{\"value\":\"false\",\"name\":\"off\"},{\"value\":\"true\",\"name\":\"on\"}]}");
 }

@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const collections = @import("../core/shared/collections.zig");
 const observation = @import("../core/agent/runtime/observation.zig");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
@@ -834,7 +835,7 @@ const AcpContext = struct {
         const title = noticeTitle(plain) orelse return;
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
-        try acp_types.writeNotice(&out.writer, @tagName(severity), title);
+        try acp_types.writeNotice(&out.writer, fleet_profile.tagName(severity), title);
         try self.sendUpdate(out.writer.buffered());
     }
 
@@ -2896,7 +2897,7 @@ pub fn handlePromptWithInputId(
         if (!ultrafastPromptAllowed(state, session)) {
             return .{ .rpc_error = .{
                 .code = ErrorCode.invalid_request,
-                .message = "Ultrafast mode requires a verified compatible Gateway model",
+                .message = comptime fleet_profile.neutralizeText("Ultrafast mode requires a verified compatible Gateway model"),
             } };
         }
     }
@@ -5886,7 +5887,7 @@ fn runReportTurns(
         job.unversioned_history_count = session.session_rt.unversionedHistoryEnd();
         // A report's turn is a new turn: it resumes nothing of the first one.
         job.resumed = .{};
-        debug_trace.eventf("mailbox", "acp_next_turn", .{}, "author={s} call_id={s}", .{ @tagName(next.author), call_id });
+        debug_trace.eventf("mailbox", "acp_next_turn", .{}, "author={s} call_id={s}", .{ fleet_profile.tagName(next.author), call_id });
         const report_turn = agent_runtime.processAgentPrompt(&session.session_rt.agent, deps, null, .{
             .view = state.lifecycle_view,
             .scope = .{
@@ -6025,7 +6026,7 @@ fn resumeRecord(saved: ?recovery_rules.Record, yielded: bool) ?recovery_rules.Re
     var probe: recovery_rules.State = .{};
     const plan = recovery_rules.step(&probe, .{ .start = .{ .resume_from = record, .continues = yielded } }, 0);
     if (plan.send != null) return record;
-    debug_trace.logf("session", "event=acp_resume_record_dropped reason=asks_user need={s}", .{if (probe.need) |need| @tagName(need) else "none"});
+    debug_trace.logf("session", "event=acp_resume_record_dropped reason=asks_user need={s}", .{if (probe.need) |need| fleet_profile.tagName(need) else "none"});
     return null;
 }
 
@@ -6227,7 +6228,7 @@ fn pushText(raw_ctx: *anyopaque, emission: agent_runtime.TextEmission) !void {
     // A reply comes in deltas, which can cut an escape or a link in two, so
     // it loses its escapes across them; fx's own text comes whole.
     const reply_plain: ?[]u8 = if (emission == .assistant_source) ctx.reply_text.strip(ctx.alloc, source) catch |err| {
-        debug_trace.logf("acp", "dropped {s} text for ACP: bytes={d}: {s}", .{ @tagName(emission), source.len, @errorName(err) });
+        debug_trace.logf("acp", "dropped {s} text for ACP: bytes={d}: {s}", .{ fleet_profile.tagName(emission), source.len, @errorName(err) });
         return;
     } else null;
     defer if (reply_plain) |plain| ctx.alloc.free(plain);
@@ -6245,7 +6246,7 @@ fn pushText(raw_ctx: *anyopaque, emission: agent_runtime.TextEmission) !void {
         else => false,
     };
     if (notice and ctx.state.client_notices) return ctx.sendNotice(.info, text) catch |err| {
-        debug_trace.logf("acp", "dropped {s} notice for ACP: bytes={d}: {s}", .{ @tagName(emission), text.len, @errorName(err) });
+        debug_trace.logf("acp", "dropped {s} notice for ACP: bytes={d}: {s}", .{ fleet_profile.tagName(emission), text.len, @errorName(err) });
     };
     const sent = if (notice)
         ctx.sendNoticeAsText(message_id, text)
@@ -6254,7 +6255,7 @@ fn pushText(raw_ctx: *anyopaque, emission: agent_runtime.TextEmission) !void {
         else => ctx.sendAgentText(message_id, text),
     };
     sent catch |err| {
-        debug_trace.logf("acp", "dropped {s} text for ACP: bytes={d}: {s}", .{ @tagName(emission), text.len, @errorName(err) });
+        debug_trace.logf("acp", "dropped {s} text for ACP: bytes={d}: {s}", .{ fleet_profile.tagName(emission), text.len, @errorName(err) });
     };
 }
 
@@ -7075,7 +7076,7 @@ fn testInputAnswer(scope: mcp_elicitation.Scope) mcp_elicitation.AnswerBinding {
 fn transitionName(transition: mcp_elicitation.Transition) []const u8 {
     return switch (transition) {
         .consume => "consume",
-        .reject => |reason| @tagName(reason),
+        .reject => |reason| fleet_profile.tagName(reason),
     };
 }
 
@@ -7216,7 +7217,7 @@ test "a libfx steer cuts short a step that is Working, Thinking, or Generating, 
         .{ .waiting_for_subagent, false },
     };
     for (cases) |case| {
-        errdefer std.debug.print("failed phase: {s}\n", .{@tagName(case[0])});
+        errdefer std.debug.print("failed phase: {s}\n", .{fleet_profile.tagName(case[0])});
         var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena_state.deinit();
         const alloc = arena_state.allocator();
@@ -7242,7 +7243,7 @@ test "a libfx steer waits for a step's tool call and cuts the step short once Wo
         .{ .generating, false },
     };
     for (cases) |case| {
-        errdefer std.debug.print("failed phase: {s}\n", .{@tagName(case[0])});
+        errdefer std.debug.print("failed phase: {s}\n", .{fleet_profile.tagName(case[0])});
         var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena_state.deinit();
         const alloc = arena_state.allocator();
@@ -7265,7 +7266,7 @@ test "a libfx steer waits for a step's tool call and cuts the step short once Wo
 // that waited, and the boundary that handed the turn off kept that cancel, so it stopped the Stop hooks after it.
 test "a libfx boundary that hands the turn off spends the cancel the tools phase's end asked for" {
     for ([_]worker_runtime.SteeringBoundaryKind{ .model, .finalizing }) |kind| {
-        errdefer std.debug.print("boundary: {s}\n", .{@tagName(kind)});
+        errdefer std.debug.print("boundary: {s}\n", .{fleet_profile.tagName(kind)});
         var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena_state.deinit();
         const alloc = arena_state.allocator();
@@ -8789,7 +8790,7 @@ test "fx's failure text starts a line of its own after open agent text" {
     for ([_]bool{ true, false }) |notices| {
         state.client_notices = notices;
         for (cases) |case| {
-            errdefer std.debug.print("failed case: {s} after \"{s}\", notices: {}\n", .{ @tagName(case.failure), case.before, notices });
+            errdefer std.debug.print("failed case: {s} after \"{s}\", notices: {}\n", .{ fleet_profile.tagName(case.failure), case.before, notices });
             capture.text.clearRetainingCapacity();
             var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
             if (case.before.len > 0) try pushText(@ptrCast(&ctx), .{ .assistant_source = case.before });

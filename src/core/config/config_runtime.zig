@@ -12,6 +12,7 @@ const io_mod = @import("../shared/io.zig");
 const host_target = @import("../hosts/target.zig");
 const net_proxy = if (build_options.libfx) struct {} else @import("../shared/net_proxy.zig");
 const gateway_base_url = @import("../shared/gateway_base_url.zig");
+const fleet_profile = @import("fleet_profile.zig");
 const provider_order = @import("../shared/provider_order.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const provider_catalog = @import("../auth/provider_catalog.zig");
@@ -586,8 +587,9 @@ pub fn modelEnvOverride() ?[]const u8 {
 
 pub const ModelSelectionError = error{
     CodexModelNotSelected,
-    GrokModelNotSelected,
+    SecondaryModelNotSelected,
     ConfiguredModelNotSelected,
+    FleetProviderUnavailable,
 };
 
 /// Chooses the provider and the model it persists as its preference. A saved
@@ -601,7 +603,13 @@ pub fn selectProviderModel(
     provider_override: ?model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError!model_provider.ProviderSelection {
-    const provider = provider_override orelse settings.provider orelse .gateway;
+    const provider = provider_override orelse settings.provider orelse blk: {
+        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
+        break :blk .gateway;
+    };
+    if (comptime fleet_profile.enabled) {
+        if (provider != .configured) return error.FleetProviderUnavailable;
+    }
     return .{ .provider = provider, .model = try settingsModelFor(default_model, &settings.models, provider, run_model) };
 }
 
@@ -618,6 +626,9 @@ pub fn settingsModelFor(
     provider: model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError![]const u8 {
+    if (comptime fleet_profile.enabled) {
+        if (provider != .configured) return error.FleetProviderUnavailable;
+    }
     return models.get(provider) orelse switch (provider) {
         .gateway => default_model,
         .google => run_model orelse google_gemini_models.default_model,
@@ -635,7 +646,7 @@ test "a run's model for a provider is its settings entry, else fx's default for 
     // A provider with no default of fx's own takes the run's model, or none.
     try std.testing.expectEqualStrings("run/model", try settingsModelFor("gateway/default", &models, .codex, "run/model"));
     try std.testing.expectError(error.CodexModelNotSelected, settingsModelFor("gateway/default", &models, .codex, null));
-    try std.testing.expectError(error.GrokModelNotSelected, settingsModelFor("gateway/default", &models, .grok, null));
+    try std.testing.expectError(error.SecondaryModelNotSelected, settingsModelFor("gateway/default", &models, .grok, null));
     // The settings' entry wins over both.
     try models.putCopy(alloc, .gateway, "settings/gateway");
     try models.putCopy(alloc, .codex, "settings-codex");
@@ -646,10 +657,13 @@ test "a run's model for a provider is its settings entry, else fx's default for 
 /// Why a run on `provider` has no model when nothing names one, or null when
 /// fx has a model of its own for it (`model_provider.hasDefaultModel`).
 fn modelNotSelectedError(provider: model_provider.ProviderId) ?ModelSelectionError {
+    if (comptime fleet_profile.enabled) {
+        if (provider != .configured) return error.FleetProviderUnavailable;
+    }
     if (model_provider.hasDefaultModel(provider)) return null;
     return switch (provider) {
         .codex => error.CodexModelNotSelected,
-        .grok => error.GrokModelNotSelected,
+        .grok => error.SecondaryModelNotSelected,
         .gateway, .google, .configured => error.ConfiguredModelNotSelected,
     };
 }
@@ -675,10 +689,18 @@ pub fn connectionAuthHome(alloc: Allocator, definition: ?*const configured_provi
 /// User-facing guidance for a `ModelSelectionError`, or null for any other error.
 pub fn modelNotSelectedMessage(err: anyerror) ?[]const u8 {
     const for_this_run = "or set a model for this run with --model or FX_MODEL";
+    if (comptime fleet_profile.enabled) {
+        return switch (err) {
+            error.ConfiguredModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
+            error.FleetProviderUnavailable => "this build profile admits only configured opencode-go, openrouter, and omlx connections; set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json",
+            else => "no model is selected for this provider; run fx provider to choose one, " ++ for_this_run,
+        };
+    }
     return switch (err) {
         error.CodexModelNotSelected => "no Codex model is selected; run `fx provider codex` to choose one, " ++ for_this_run,
-        error.GrokModelNotSelected => "no Grok model is selected; run `fx provider grok` to choose one, " ++ for_this_run,
+        error.SecondaryModelNotSelected => "no Grok model is selected; run `fx provider grok` to choose one, " ++ for_this_run,
         error.ConfiguredModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
+        error.FleetProviderUnavailable => "this build profile admits only configured opencode-go, openrouter, and omlx connections; set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json",
         else => null,
     };
 }
@@ -698,7 +720,15 @@ fn resolve_provider_selection(settings: *Settings, default_provider: DefaultProv
     if (providerEnvOverride()) |raw| {
         settings.provider = model_provider.parse(raw) orelse return error.InvalidProviderValue;
     }
-    if (settings.provider) |provider| settings.provider = try provider.bind(settings.providers orelse .{});
+    if (settings.provider) |provider| {
+        if (comptime fleet_profile.enabled) {
+            if (provider != .configured) return error.FleetProviderUnavailable;
+        }
+        settings.provider = try provider.bind(settings.providers orelse .{});
+    }
+    if (comptime fleet_profile.enabled) {
+        if (settings.provider) |provider| if (provider != .configured) return error.FleetProviderUnavailable;
+    }
 }
 
 /// Reads profile-global and enabled-mod connection definitions. Caller owns the registry.
@@ -722,12 +752,15 @@ pub fn loadConfiguredProviders(alloc: Allocator) !configured_provider.Registry {
         if (parsed.value != .object) return error.InvalidSettingsShape;
         if (parsed.value.object.get("providers")) |definitions| {
             settings_reg = try configured_provider.Registry.parse(alloc, definitions);
+            try settings_reg.?.requireFleetApproved();
         }
     }
     if (comptime build_options.libfx) return settings_reg orelse .{};
     const mods_root = try modsDirFromPaths(alloc, paths);
     defer if (mods_root) |path| alloc.free(path);
-    return (try mergeProfileAndModProviders(alloc, settings_reg, mods_root, null)) orelse .{};
+    const merged = (try mergeProfileAndModProviders(alloc, settings_reg, mods_root, null)) orelse configured_provider.Registry{};
+    try merged.requireFleetApproved();
+    return merged;
 }
 
 fn modsDirFromPaths(alloc: Allocator, paths: Paths) !?[]u8 {
@@ -949,6 +982,16 @@ pub fn switchConnectionNotice(err: anyerror) ?[]const u8 {
 /// settings again, so call it only on a failure. Caller owns the message.
 pub fn configuredProviderMessage(alloc: Allocator, err: anyerror) Allocator.Error!?[]u8 {
     if (sessionConnectionNotice(err)) |notice| return try alloc.dupe(u8, notice);
+    if (comptime fleet_profile.enabled) {
+        switch (err) {
+            error.FleetProviderUnavailable,
+            error.FleetConnectionNotApproved,
+            error.FleetProtocolNotApproved,
+            error.FleetEndpointNotApproved,
+            => if (configured_provider.failure_advice(err)) |advice| return try alloc.dupe(u8, advice),
+            else => {},
+        }
+    }
     if (configured_provider.failure_advice(err)) |advice| {
         var at: configured_provider.FailurePath = .{};
         const refusal = (try refusedProviderSetting(alloc, &at)) orelse return null;
@@ -1408,6 +1451,7 @@ pub fn loadMergedSettingsDetailedFor(
         const mods_root = if (home_dir) |home| try profile_paths.modsDir(alloc, home) else null;
         defer if (mods_root) |path| alloc.free(path);
         settings.providers = try mergeProfileAndModProviders(alloc, settings.providers, mods_root, &diagnostics);
+        if (settings.providers) |registry| try registry.requireFleetApproved();
     }
 
     const profile_provider = if (settings.provider) |named| named.bind(settings.providers orelse .{}) catch null else null;
@@ -1456,9 +1500,11 @@ pub fn loadMergedSettingsDetailedFor(
             errdefer alloc.free(text);
             try diagnostics.append(alloc, .{ .layer = .user, .cause = .unsupported_proxy, .message = text });
         }
-        if (try refusedGatewayBaseUrlWarning(alloc)) |text| {
-            errdefer alloc.free(text);
-            try diagnostics.append(alloc, .{ .layer = .user, .cause = .refused_gateway_base_url, .message = text });
+        if (comptime !fleet_profile.enabled) {
+            if (try refusedGatewayBaseUrlWarning(alloc)) |text| {
+                errdefer alloc.free(text);
+                try diagnostics.append(alloc, .{ .layer = .user, .cause = .refused_gateway_base_url, .message = text });
+            }
         }
     }
 
@@ -1707,7 +1753,7 @@ fn updateConfigSources(sources: *ConfigSources, settings: Settings, source: Conf
         error.TooManyModelPreferences => debug_trace.logf(
             "config",
             "dropping model provenance provider={s} source={s}: provenance table holds at most {d} provider names",
-            .{ entry.provider.label(), @tagName(source), model_preferences.max_preferences },
+            .{ entry.provider.label(), fleet_profile.tagName(source), model_preferences.max_preferences },
         ),
     };
     if (settings.provider != null) sources.provider = source;
@@ -1951,7 +1997,7 @@ pub fn valueAsRead(key: []const u8, raw: std.json.Value) ?std.json.Value {
         return if (model.len == 0) null else .{ .string = model };
     }
     if (eql(u8, key, "update_channel")) return .{ .string = (update_target.Channel.parse(text) orelse return null).label() };
-    if (tool_placement.toolOfKey(key) != null) return .{ .string = @tagName(tool_placement.Placement.parse(text) orelse return null) };
+    if (tool_placement.toolOfKey(key) != null) return .{ .string = fleet_profile.tagName(tool_placement.Placement.parse(text) orelse return null) };
     return raw;
 }
 
@@ -2241,6 +2287,7 @@ fn loadMergedSettingsFromPathsFor(alloc: Allocator, paths: Paths, default_provid
         const mods_root = try modsDirFromPaths(alloc, paths);
         defer if (mods_root) |path| alloc.free(path);
         settings.providers = try mergeProfileAndModProviders(alloc, settings.providers, mods_root, null);
+        if (settings.providers) |registry| try registry.requireFleetApproved();
     }
     try resolve_provider_selection(&settings, default_provider);
     return settings;
@@ -2698,7 +2745,10 @@ fn parseSettingsValueForLayer(
     errdefer settings.deinit(alloc);
 
     if (layer == .profile) {
-        if (root.object.get("providers")) |value| settings.providers = try configured_provider.Registry.parse(alloc, value);
+        if (root.object.get("providers")) |value| {
+            settings.providers = try configured_provider.Registry.parse(alloc, value);
+            try settings.providers.?.requireFleetApproved();
+        }
         if (root.object.get("shortcuts")) |value| try parseShortcutsSetting(alloc, &settings, value);
         // libfx has no profile and never turns on live steering
         // (`experiments.on`), so it leaves the Fast Talker settings out.
@@ -2759,16 +2809,20 @@ fn parseProfileOnlyFields(
             return error.InvalidProviderValue;
     }
 
-    if (root.object.get("codex_model")) |model_value| {
-        if (model_value != .string) return error.InvalidCodexModelType;
-        settings_store.validateModel(model_value.string) catch return error.InvalidCodexModelValue;
-        try settings.models.putCopy(alloc, .codex, model_value.string);
+    if (comptime !fleet_profile.enabled) {
+        if (root.object.get("codex_model")) |model_value| {
+            if (model_value != .string) return error.InvalidCodexModelType;
+            settings_store.validateModel(model_value.string) catch return error.InvalidCodexModelValue;
+            try settings.models.putCopy(alloc, .codex, model_value.string);
+        }
     }
 
-    if (root.object.get("grok_model")) |model_value| {
-        if (model_value != .string) return error.InvalidGrokModelType;
-        settings_store.validateModel(model_value.string) catch return error.InvalidGrokModelValue;
-        try settings.models.putCopy(alloc, .grok, model_value.string);
+    if (comptime !fleet_profile.enabled) {
+        if (root.object.get("grok_model")) |model_value| {
+            if (model_value != .string) return error.InvalidSecondaryModelType;
+            settings_store.validateModel(model_value.string) catch return error.InvalidSecondaryModelValue;
+            try settings.models.putCopy(alloc, .grok, model_value.string);
+        }
     }
 
     if (root.object.get("models")) |models_value| {
@@ -6582,7 +6636,7 @@ test "modelNotSelectedMessage names the provider and both ways to recover" {
     const codex = modelNotSelectedMessage(error.CodexModelNotSelected).?;
     try std.testing.expect(std.mem.find(u8, codex, "`fx provider codex`") != null);
     try std.testing.expect(std.mem.find(u8, codex, "--model or FX_MODEL") != null);
-    try std.testing.expect(std.mem.find(u8, modelNotSelectedMessage(error.GrokModelNotSelected).?, "`fx provider grok`") != null);
+    try std.testing.expect(std.mem.find(u8, modelNotSelectedMessage(error.SecondaryModelNotSelected).?, "`fx provider grok`") != null);
     const configured = modelNotSelectedMessage(error.ConfiguredModelNotSelected).?;
     try std.testing.expect(std.mem.find(u8, configured, "\"models\" in ~/.fx/settings.json") != null);
     try std.testing.expect(std.mem.find(u8, configured, "/model") == null);
@@ -7030,10 +7084,12 @@ test "the settings list gives the types, values, and bounds the settings parser 
         const layer: SettingsLayer = if (key.where == .project_safe) .project else .profile;
         // A bad `gateway_endpoint` fails only itself: the Gateway credential
         // says why, and the rest of the profile still loads.
-        if (std.mem.eql(u8, key.name, "gateway_endpoint")) {
-            try expectSettingForTest(layer, key.name, "\"wrong\"", true);
-            try expectSettingForTest(layer, key.name, "{}", true);
-            continue;
+        if (comptime !fleet_profile.enabled) {
+            if (std.mem.eql(u8, key.name, "gateway_endpoint")) {
+                try expectSettingForTest(layer, key.name, "\"wrong\"", true);
+                try expectSettingForTest(layer, key.name, "{}", true);
+                continue;
+            }
         }
         // A bad `fast_talker` value fails only itself: `fast_talker.parse`
         // keeps it as a problem for fx doctor, and the rest still loads.
@@ -7123,15 +7179,15 @@ test "the settings list names every value the settings enums accept" {
     for (std.meta.tags(types.PermissionMode)) |mode| try std.testing.expect(listed.has("permission_mode", mode.label()));
     for (std.meta.tags(update_target.Channel)) |channel| try std.testing.expect(listed.has("update_channel", channel.label()));
     for (std.meta.tags(types.ToolChoice)) |choice| {
-        if (types.ToolChoice.parse(@tagName(choice)) != null) try std.testing.expect(listed.has("first_call_tool_choice", @tagName(choice)));
+        if (types.ToolChoice.parse(fleet_profile.tagName(choice)) != null) try std.testing.expect(listed.has("first_call_tool_choice", fleet_profile.tagName(choice)));
     }
     for (std.meta.tags(types.CredentialSource)) |source| {
-        if (types.parseCredentialSource(@tagName(source)) != null) try std.testing.expect(listed.has("credential_source", @tagName(source)));
+        if (types.parseCredentialSource(fleet_profile.tagName(source)) != null) try std.testing.expect(listed.has("credential_source", fleet_profile.tagName(source)));
     }
     // Each placement is listed in its new word and its older one, which a
     // settings file may keep forever.
     for (std.meta.tags(tool_placement.Placement)) |placement| {
-        try std.testing.expect(listed.has("tool_placement", @tagName(placement)));
+        try std.testing.expect(listed.has("tool_placement", fleet_profile.tagName(placement)));
         try std.testing.expect(listed.has("tool_placement", placement.olderWord()));
     }
     try std.testing.expectEqual(2 * std.meta.tags(tool_placement.Placement).len, settings_keys.find("tool_placement").?.values().len);
@@ -7765,4 +7821,30 @@ test "a mods folder fx can't read says why in words, not by its error's name" {
     defer if (registry) |*reg| reg.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 1), diagnostics.items.len);
     try std.testing.expectEqualStrings("mods folder could not be read: a part of the path is not a folder.", diagnostics.items[0].message.?);
+}
+
+
+test "fleet profile refuses an unset or built-in provider and admits a configured connection" {
+    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var settings: Settings = .{};
+    defer settings.deinit(alloc);
+    try std.testing.expectError(error.FleetProviderUnavailable, selectProviderModel("gateway/default", &settings, null, null));
+    for ([_]model_provider.ProviderId{ .gateway, .codex, .grok, .google }) |retired| {
+        try std.testing.expectError(error.FleetProviderUnavailable, selectProviderModel("gateway/default", &settings, retired, "override/model"));
+        try std.testing.expectError(error.FleetProviderUnavailable, settingsModelFor("gateway/default", &settings.models, retired, null));
+    }
+    for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |name| {
+        const json = try alloc.print("{{\"provider\":\"{s}\"}}", .{name});
+        defer alloc.free(json);
+        var configured = try parseSettingsJson(alloc, json);
+        defer configured.deinit(alloc);
+        try std.testing.expectError(error.FleetProviderUnavailable, resolve_provider_selection(&configured, .resolve));
+    }
+    const openrouter = model_provider.parse("openrouter").?;
+    try settings.models.putCopy(alloc, openrouter, "zdr/model");
+    settings.provider = openrouter;
+    const selection = try selectProviderModel("gateway/default", &settings, null, null);
+    try std.testing.expectEqualStrings("zdr/model", selection.model);
+    try std.testing.expectEqualStrings("openrouter", selection.provider.label());
 }

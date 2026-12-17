@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const secret = @import("../core/auth/secret.zig");
@@ -22,7 +23,7 @@ const vercel_model_policy = @import("vercel_model_policy.zig");
 
 const Allocator = std.mem.Allocator;
 
-const default_base_url = "https://generativelanguage.googleapis.com";
+const default_base_url = if (fleet_profile.enabled) "" else "https://generativelanguage.googleapis.com";
 const api_key_path = "/v1beta/interactions";
 const plan_path = "/v1beta/interactions:createPerUserQuota";
 const models_path = "/v1beta/models";
@@ -123,10 +124,10 @@ fn writeUnsupportedThinkingLevelMessage(
     try writer.print("{s} does not support reasoning effort \"{s}\"", .{ model_id, effort.label() });
     var count: usize = 0;
     for (std.meta.tags(gemini_interactions_protocol.ThinkingLevel)) |level| {
-        const parsed = types.ReasoningEffort.parse(@tagName(level)) orelse continue;
+        const parsed = types.ReasoningEffort.parse(fleet_profile.tagName(level)) orelse continue;
         if (google_gemini_models.thinkingLevel(model_id, parsed) == null) continue;
         try writer.writeAll(if (count == 0) "; supported levels: " else ", ");
-        try writer.writeAll(@tagName(level));
+        try writer.writeAll(fleet_profile.tagName(level));
         count += 1;
     }
     if (count == 0) {
@@ -628,18 +629,18 @@ fn failureWhileAllowancePaused(
     const now_ms = io_mod.milliTimestamp();
     const pause = google_plan_pause.current();
     const sender: google_plan_pause.Sender = if (request.starts_user_turn) .person else .automatic;
-    const agent = if (request.agent_trace) |trace| @tagName(trace.kind) else "none";
+    const agent = if (request.agent_trace) |trace| fleet_profile.tagName(trace.kind) else "none";
     const reset_s = google_plan_pause.secondsUntilReset(pause, now_ms);
     switch (google_plan_pause.decide(pause, sender, now_ms)) {
         .send => {
             if (pause.paused and sender == .person) {
-                debug_trace.logf("gateway", "google_plan_request_sent_while_paused reason=person_retry purpose={s} agent={s} reset_in_s={?d}", .{ @tagName(request.purpose), agent, reset_s });
+                debug_trace.logf("gateway", "google_plan_request_sent_while_paused reason=person_retry purpose={s} agent={s} reset_in_s={?d}", .{ fleet_profile.tagName(request.purpose), agent, reset_s });
             }
             return null;
         },
         .skip => {},
     }
-    debug_trace.logf("gateway", "google_plan_request_skipped reason=monthly_allowance_paused purpose={s} agent={s} reset_in_s={?d}", .{ @tagName(request.purpose), agent, reset_s });
+    debug_trace.logf("gateway", "google_plan_request_skipped reason=monthly_allowance_paused purpose={s} agent={s} reset_in_s={?d}", .{ fleet_profile.tagName(request.purpose), agent, reset_s });
     const message = try formatAllowanceLimitMessage(alloc, .plan, null, reset_s, false);
     errdefer secret.zeroAndFree(alloc, message);
     const interactive_message = try formatAllowanceLimitMessage(alloc, .plan, null, reset_s, true);
@@ -1694,7 +1695,7 @@ test "Google Gemini classifyHttpFailure covers every gemini_errors Classificatio
     };
 
     for (cases) |case| {
-        errdefer std.debug.print("failed case: {s} route, {s}, {s}\n", .{ @tagName(case.route), @tagName(case.status), case.body });
+        errdefer std.debug.print("failed case: {s} route, {s}, {s}\n", .{ fleet_profile.tagName(case.route), fleet_profile.tagName(case.status), case.body });
         const plan = try classifyHttpFailure(alloc, case.route, case.status, case.body, case.retry_after, case.secret_value);
         defer alloc.free(plan.message);
         defer if (plan.interactive_message) |msg| alloc.free(msg);
@@ -2163,7 +2164,7 @@ test "Google Gemini routeForCredential maps only valid Google sources and fails 
         .grok_subscription,
         .configured,
     }) |source| {
-        errdefer std.debug.print("failed case: {s}\n", .{if (source) |s| @tagName(s) else "null"});
+        errdefer std.debug.print("failed case: {s}\n", .{if (source) |s| fleet_profile.tagName(s) else "null"});
         try std.testing.expectEqual(@as(?Route, null), routeForCredential(source));
     }
 }
@@ -2171,7 +2172,7 @@ test "Google Gemini routeForCredential maps only valid Google sources and fails 
 test "Google Gemini unknown credential source fails closed before admission in stream and streamPrepared" {
     var state: TestRequestState = .{};
     for ([_]types.CredentialSource{ .grok_subscription, .ai_gateway_api_key, .fx_login, .configured }) |source| {
-        errdefer std.debug.print("failed case: {s}\n", .{@tagName(source)});
+        errdefer std.debug.print("failed case: {s}\n", .{fleet_profile.tagName(source)});
         const request = state.request("secret-token", source);
         try std.testing.expectError(error.GeminiCredentialRequired, agent_stream_provider.stream(std.testing.allocator, request));
         try std.testing.expectError(error.GeminiCredentialRequired, streamPrepared(std.testing.allocator, request, "{}"));
@@ -2225,7 +2226,7 @@ test "after the plan's monthly allowance 429, every request fx sends on its own 
     const Purpose = @FieldType(stream_provider.ModelRequest, "purpose");
     for ([_]Purpose{ .agent, .title, .compaction, .permission_review, .vision, .auxiliary }) |purpose| {
         for ([_]?stream_provider.AgentTrace{ null, .{ .kind = .main }, .{ .kind = .subagent } }) |agent_trace| {
-            errdefer std.debug.print("failed case: purpose={s} agent={s}\n", .{ @tagName(purpose), if (agent_trace) |trace| @tagName(trace.kind) else "none" });
+            errdefer std.debug.print("failed case: purpose={s} agent={s}\n", .{ fleet_profile.tagName(purpose), if (agent_trace) |trace| fleet_profile.tagName(trace.kind) else "none" });
             var state: TestRequestState = .{};
             var request = state.request("ya29.plan-access-token", .google_subscription);
             request.purpose = purpose;
@@ -2287,7 +2288,7 @@ test "the plan's 503 and 504 carry Google's 2 s and 4 s waits, and every other f
         .{ .route = .api_key, .status = .gateway_timeout, .waits = null },
     };
     for (cases) |case| {
-        errdefer std.debug.print("failed case: route={s} status={d}\n", .{ @tagName(case.route), @backingInt(case.status) });
+        errdefer std.debug.print("failed case: route={s} status={d}\n", .{ fleet_profile.tagName(case.route), @backingInt(case.status) });
         const plan = try classifyHttpFailure(alloc, case.route, case.status, unavailable_body, "30", null);
         defer alloc.free(plan.message);
         try std.testing.expectEqual(case.waits == null, plan.resend_waits_ms == null);

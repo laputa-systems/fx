@@ -132,20 +132,20 @@ fn factsOf(mode: anytype, nlink: anytype, uid: anytype, size: anytype) Facts {
 
 /// The checks of one descriptor after `openat` succeeded. Pure.
 pub fn check(facts: Facts, effective_uid: u32, acl: Acl) LoadError!void {
-    if (facts.kind != .regular) return error.GatewayEndpointKeyFileNotRegular;
-    if (facts.nlink != 1) return error.GatewayEndpointKeyFileLinked;
-    if (facts.uid != effective_uid) return error.GatewayEndpointKeyFileNotOwned;
-    if (facts.mode & 0o077 != 0) return error.GatewayEndpointKeyFileInsecure;
+    if (facts.kind != .regular) return error.EndpointKeyFileNotRegular;
+    if (facts.nlink != 1) return error.EndpointKeyFileLinked;
+    if (facts.uid != effective_uid) return error.EndpointKeyFileNotOwned;
+    if (facts.mode & 0o077 != 0) return error.EndpointKeyFileInsecure;
     switch (acl) {
         .none => {},
-        .present => return error.GatewayEndpointKeyFileInsecure,
-        .unreadable => return error.GatewayEndpointKeyFileUnreadable,
+        .present => return error.EndpointKeyFileInsecure,
+        .unreadable => return error.EndpointKeyFileUnreadable,
     }
-    if (facts.size > max_key_bytes) return error.GatewayEndpointKeyFileTooLarge;
+    if (facts.size > max_key_bytes) return error.EndpointKeyFileTooLarge;
 }
 
 fn checkDescriptor(fd: std.c.fd_t, probe: Probe) LoadError!void {
-    const observed = stat(fd) orelse return error.GatewayEndpointKeyFileUnreadable;
+    const observed = stat(fd) orelse return error.EndpointKeyFileUnreadable;
     const uid = probe.effective_uid();
     // The checks before the ACL first, so the ACL call runs only for a file
     // that passed the mode check; then the ACL, then the size.
@@ -161,15 +161,15 @@ fn checkDescriptor(fd: std.c.fd_t, probe: Probe) LoadError!void {
 /// that needs no read. The caller closes the descriptor.
 fn openChecked(folder: Folder, name: []const u8, probe: Probe) LoadError!std.c.fd_t {
     var name_buf: [gateway_endpoint.max_key_file_name_bytes + 1]u8 = undefined;
-    if (name.len >= name_buf.len) return error.GatewayEndpointKeyFileNameInvalid;
+    if (name.len >= name_buf.len) return error.EndpointKeyFileNameInvalid;
     @memcpy(name_buf[0..name.len], name);
     name_buf[name.len] = 0;
     const fd = std.c.openat(folder.fd, name_buf[0..name.len :0], .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true }, @as(c_uint, 0));
     if (fd < 0) return switch (std.c.errno(fd)) {
-        .NOENT => error.GatewayEndpointKeyFileMissing,
+        .NOENT => error.EndpointKeyFileMissing,
         // A link in the last part, or a socket or device that this open refuses.
-        .LOOP, .NXIO, .OPNOTSUPP, .ISDIR => error.GatewayEndpointKeyFileNotRegular,
-        else => error.GatewayEndpointKeyFileUnreadable,
+        .LOOP, .NXIO, .OPNOTSUPP, .ISDIR => error.EndpointKeyFileNotRegular,
+        else => error.EndpointKeyFileUnreadable,
     };
     checkDescriptor(fd, probe) catch |err| {
         _ = std.c.close(fd);
@@ -181,7 +181,7 @@ fn openChecked(folder: Folder, name: []const u8, probe: Probe) LoadError!std.c.f
 pub fn load(alloc: Allocator, folder: Folder, name: []const u8, probe: Probe) (Allocator.Error || LoadError)![]u8 {
     const fd = try openChecked(folder, name, probe);
     defer _ = std.c.close(fd);
-    if (!clearNonblocking(fd)) return error.GatewayEndpointKeyFileUnreadable;
+    if (!clearNonblocking(fd)) return error.EndpointKeyFileUnreadable;
 
     var buf: [max_key_bytes + 1]u8 = undefined;
     defer std.crypto.secureZero(u8, &buf);
@@ -190,12 +190,12 @@ pub fn load(alloc: Allocator, folder: Folder, name: []const u8, probe: Probe) (A
         const n = std.c.read(fd, buf[len..].ptr, buf.len - len);
         if (n < 0) switch (std.c.errno(n)) {
             .INTR => continue,
-            else => return error.GatewayEndpointKeyFileUnreadable,
+            else => return error.EndpointKeyFileUnreadable,
         };
         if (n == 0) break;
         len += @intCast(n);
     }
-    if (len > max_key_bytes) return error.GatewayEndpointKeyFileTooLarge;
+    if (len > max_key_bytes) return error.EndpointKeyFileTooLarge;
     const key = try gateway_endpoint.validateKey(buf[0..len]);
     return alloc.dupe(u8, key);
 }
@@ -287,20 +287,20 @@ test "a key file others can read, link to or replace is refused with its own err
     defer folder.deinit();
     for ([_]std.c.mode_t{ 0o640, 0o604, 0o644 }) |mode| {
         try folder.write("open.key", "vck_test", mode);
-        try testing.expectError(error.GatewayEndpointKeyFileInsecure, folder.load("open.key", plain));
+        try testing.expectError(error.EndpointKeyFileInsecure, folder.load("open.key", plain));
         try folder.tmp.dir.deleteFile(testing.io, "open.key");
     }
-    try testing.expectError(error.GatewayEndpointKeyFileMissing, folder.load("missing.key", plain));
+    try testing.expectError(error.EndpointKeyFileMissing, folder.load("missing.key", plain));
 
     try folder.write("target.key", "vck_test", 0o600);
     try folder.tmp.dir.symLink(testing.io, "target.key", "link.key", .{});
-    try testing.expectError(error.GatewayEndpointKeyFileNotRegular, folder.load("link.key", plain));
+    try testing.expectError(error.EndpointKeyFileNotRegular, folder.load("link.key", plain));
 
     try folder.tmp.dir.createDir(testing.io, "folder.key", .fromMode(0o700));
-    try testing.expectError(error.GatewayEndpointKeyFileNotRegular, folder.load("folder.key", plain));
+    try testing.expectError(error.EndpointKeyFileNotRegular, folder.load("folder.key", plain));
 
     try folder.tmp.dir.hardLink("target.key", folder.tmp.dir, "hard.key", testing.io, .{});
-    try testing.expectError(error.GatewayEndpointKeyFileLinked, folder.load("hard.key", plain));
+    try testing.expectError(error.EndpointKeyFileLinked, folder.load("hard.key", plain));
 }
 
 extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
@@ -313,7 +313,7 @@ test "a FIFO named as the key file is refused at once" {
     const path = try std.mem.concatWithSentinel(testing.allocator, u8, &.{ dir, "/pipe.key" }, 0);
     defer testing.allocator.free(path);
     if (mkfifo(path, 0o600) != 0) return error.SkipZigTest;
-    try testing.expectError(error.GatewayEndpointKeyFileNotRegular, folder.load("pipe.key", plain));
+    try testing.expectError(error.EndpointKeyFileNotRegular, folder.load("pipe.key", plain));
 }
 
 test "a key file holds at most 8192 bytes and one key" {
@@ -327,20 +327,20 @@ test "a key file holds at most 8192 bytes and one key" {
 
     var over: [max_key_bytes + 1]u8 = @splat('k');
     try folder.write("over.key", &over, 0o600);
-    try testing.expectError(error.GatewayEndpointKeyFileTooLarge, folder.load("over.key", plain));
+    try testing.expectError(error.EndpointKeyFileTooLarge, folder.load("over.key", plain));
     try folder.write("empty.key", "", 0o600);
-    try testing.expectError(error.GatewayEndpointKeyFileEmpty, folder.load("empty.key", plain));
+    try testing.expectError(error.EndpointKeyFileEmpty, folder.load("empty.key", plain));
     try folder.write("two.key", "vck_a\nvck_b", 0o600);
-    try testing.expectError(error.GatewayEndpointKeyFileMalformed, folder.load("two.key", plain));
+    try testing.expectError(error.EndpointKeyFileMalformed, folder.load("two.key", plain));
 }
 
 test "the owner and the ACL call decide through the probe" {
     var folder = try TestFolder.init();
     defer folder.deinit();
     try folder.write("a.key", "vck_test", 0o600);
-    try testing.expectError(error.GatewayEndpointKeyFileNotOwned, folder.load("a.key", .{ .effective_uid = otherUser, .acl = noAcl }));
-    try testing.expectError(error.GatewayEndpointKeyFileInsecure, folder.load("a.key", .{ .acl = aclPresent }));
-    try testing.expectError(error.GatewayEndpointKeyFileUnreadable, folder.load("a.key", .{ .acl = aclUnreadable }));
+    try testing.expectError(error.EndpointKeyFileNotOwned, folder.load("a.key", .{ .effective_uid = otherUser, .acl = noAcl }));
+    try testing.expectError(error.EndpointKeyFileInsecure, folder.load("a.key", .{ .acl = aclPresent }));
+    try testing.expectError(error.EndpointKeyFileUnreadable, folder.load("a.key", .{ .acl = aclUnreadable }));
 }
 
 test "the checks run in order and the first failure decides" {
@@ -349,19 +349,19 @@ test "the checks run in order and the first failure decides" {
     var facts = base;
     facts.kind = .other;
     facts.nlink = 2;
-    try testing.expectError(error.GatewayEndpointKeyFileNotRegular, check(facts, 7, .present));
+    try testing.expectError(error.EndpointKeyFileNotRegular, check(facts, 7, .present));
     facts = base;
     facts.nlink = 2;
     facts.mode = 0o100644;
-    try testing.expectError(error.GatewayEndpointKeyFileLinked, check(facts, 7, .none));
+    try testing.expectError(error.EndpointKeyFileLinked, check(facts, 7, .none));
     facts = base;
     facts.mode = 0o100644;
-    try testing.expectError(error.GatewayEndpointKeyFileNotOwned, check(facts, 8, .none));
-    try testing.expectError(error.GatewayEndpointKeyFileInsecure, check(facts, 7, .unreadable));
+    try testing.expectError(error.EndpointKeyFileNotOwned, check(facts, 8, .none));
+    try testing.expectError(error.EndpointKeyFileInsecure, check(facts, 7, .unreadable));
     facts = base;
     facts.size = max_key_bytes + 1;
-    try testing.expectError(error.GatewayEndpointKeyFileUnreadable, check(facts, 7, .unreadable));
-    try testing.expectError(error.GatewayEndpointKeyFileTooLarge, check(facts, 7, .none));
+    try testing.expectError(error.EndpointKeyFileUnreadable, check(facts, 7, .unreadable));
+    try testing.expectError(error.EndpointKeyFileTooLarge, check(facts, 7, .none));
 }
 
 /// Gives everyone read access to `path` through an ACL entry, as `chmod +a`
@@ -386,7 +386,7 @@ test "the real ACL call accepts a plain key file and refuses one others can read
     const path = try std.mem.concat(testing.allocator, u8, &.{ dir, "/a.key" });
     defer testing.allocator.free(path);
     try testing.expect(try addReadAcl(path));
-    try testing.expectError(error.GatewayEndpointKeyFileInsecure, folder.load("a.key", .{}));
+    try testing.expectError(error.EndpointKeyFileInsecure, folder.load("a.key", .{}));
 }
 
 test "an ACL on a key file decides before its size" {
@@ -395,6 +395,6 @@ test "an ACL on a key file decides before its size" {
     defer folder.deinit();
     var over: [max_key_bytes + 1]u8 = @splat('k');
     try folder.write("big.key", &over, 0o600);
-    try testing.expectError(error.GatewayEndpointKeyFileInsecure, folder.load("big.key", .{ .acl = aclPresent }));
-    try testing.expectError(error.GatewayEndpointKeyFileTooLarge, folder.load("big.key", plain));
+    try testing.expectError(error.EndpointKeyFileInsecure, folder.load("big.key", .{ .acl = aclPresent }));
+    try testing.expectError(error.EndpointKeyFileTooLarge, folder.load("big.key", plain));
 }

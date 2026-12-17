@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const js_host_auth = @import("../auth/js_host_auth.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const diagnostics = @import("../workspace/diagnostics.zig");
@@ -41,7 +42,7 @@ pub const Config = struct {
     gateway_team: ?[]const u8 = null,
     worker_model: []const u8 = "",
     gateway_retry_count: usize = 3,
-    gateway_chat_url: []const u8 = "https://ai-gateway.vercel.sh/v4/ai/language-model",
+    gateway_chat_url: []const u8 = if (fleet_profile.enabled) "" else "https://ai-gateway.vercel.sh/v4/ai/language-model",
 };
 
 pub const Inputs = web_search_provider.Inputs;
@@ -72,7 +73,7 @@ pub const Rejected = enum {
     gateway_chat_url,
 
     fn name(self: Rejected) []const u8 {
-        return @tagName(self);
+        return fleet_profile.tagName(self);
     }
 };
 
@@ -425,7 +426,7 @@ fn shouldRecordFailedNetworkCall(err: anyerror) bool {
     return switch (err) {
         error.Cancelled,
         error.ConflictingDomainFilters,
-        error.MissingGatewaySearchConfiguration,
+        error.MissingSearchConfiguration,
         error.MissingWebSearchProvider,
         error.OutOfMemory,
         => false,

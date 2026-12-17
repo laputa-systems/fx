@@ -1,5 +1,6 @@
 const std = @import("std");
 const display_width = @import("../../core/shared/display_width.zig");
+const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const list_window = @import("../../core/shared/list_window.zig");
 const model_cache_runtime = @import("../../core/app/model_cache_runtime.zig");
 const model_capabilities = @import("../../core/config/model_capabilities.zig");
@@ -126,6 +127,7 @@ const ModelMenuLayout = struct {
 /// typed, since a search ranks models by match, and only when other models
 /// follow them.
 fn tokenPassLeadCount(projection: ModelMenuProjection, match_count: usize) ?usize {
+    if (comptime fleet_profile.enabled) return null;
     if (!projection.token_pass or projection.query.len > 0) return null;
     var count: usize = 0;
     while (count < match_count) : (count += 1) {
@@ -222,7 +224,7 @@ pub inline fn composeModelMenuRow(
     const item_row: u16, const display_index: usize = if (layout.token_pass_rows) |token_pass_rows| blk: {
         const line = groupedFirstLine(window_start, token_pass_rows, layout.match_count, layout.body_rows) + body_offset;
         switch (groupedLine(line, token_pass_rows)) {
-            .token_pass_heading => return composeGroupHeading(alloc, "Token Pass", width),
+            .token_pass_heading => return composeGroupHeading(alloc, if (comptime fleet_profile.enabled) "Models" else "Token Pass", width),
             .gap => return row,
             .others_heading => return composeGroupHeading(alloc, "All Models", width),
             .item => |index| break :blk .{ 0, index },
@@ -289,7 +291,7 @@ fn providerTabLabel(index: usize) []const u8 {
         .all => "All",
         .anthropic => "Anthropic",
         .openai => "OpenAI",
-        .xai => "xAI",
+        .xai => if (comptime fleet_profile.enabled) "Other" else "xAI",
         .zai => "Z.AI",
         .others => "Others",
     };
@@ -520,7 +522,7 @@ fn composeTitleRow(
 // offers shows as the footer's mark, so the row reads as one model, not a fast variant.
 const fast_fact = "Fast";
 // Listed first, so a narrow row cuts the other facts and keeps this one.
-const token_pass_fact = "Token Pass";
+const token_pass_fact = if (fleet_profile.enabled) "" else "Token Pass";
 
 fn composeStateRow(alloc: Allocator, projection: ModelMenuProjection, width: u16) !std.ArrayList(u8) {
     const text = switch (projection.load_state) {
@@ -532,6 +534,13 @@ fn composeStateRow(alloc: Allocator, projection: ModelMenuProjection, width: u16
 }
 
 fn loadedCatalogStatusText(state: model_cache_runtime.ModelMenuCatalogState) ?[]const u8 {
+    if (comptime fleet_profile.enabled) {
+        if (retryableFailureText(state.failure)) |text| return text;
+        if (state.from_profile_settings) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
+        if (state.private_models_hidden) return null;
+        if (state.access_level == .authenticated) return "Provider catalog: models from profile settings.";
+        return null;
+    }
     if (retryableFailureText(state.failure)) |text| return text;
     if (state.from_profile_settings) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
     if (state.private_models_hidden) {
@@ -568,6 +577,11 @@ fn loadedCatalogStatusText(state: model_cache_runtime.ModelMenuCatalogState) ?[]
 fn retryableFailureText(failure: ?model_cache_runtime.ModelMenuCatalogState.Failure) ?[]const u8 {
     const value = failure orelse return null;
     if (!value.retryable) return null;
+    if (comptime fleet_profile.enabled) return switch (value.category) {
+        .rate_limited => "The provider rate limited model discovery; fx retries automatically.",
+        .transport, .gateway_unavailable => "Could not reach the model provider; fx retries automatically.",
+        else => "Could not refresh model catalog; fx retries automatically.",
+    };
     return switch (value.category) {
         .rate_limited => "AI Gateway rate limited model discovery; fx retries automatically.",
         .transport, .gateway_unavailable => "Could not reach AI Gateway; fx retries automatically.",

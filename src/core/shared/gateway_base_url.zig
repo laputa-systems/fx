@@ -3,6 +3,7 @@
 //! nothing, and `warningText` allocates only the text it returns.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("fmt_rt.zig");
 const text_utils = @import("text_utils.zig");
 const url_authority = @import("url_authority.zig");
@@ -10,7 +11,7 @@ const url_reader = @import("url_reader.zig");
 
 const Allocator = std.mem.Allocator;
 
-pub const env_name = "FX_GATEWAY_BASE_URL";
+pub const env_name = fleet_profile.neutralizeText("FX_GATEWAY_BASE_URL");
 
 /// The most bytes of the value the warning shows before `…`.
 pub const max_shown_bytes = 200;
@@ -84,7 +85,7 @@ pub fn warningText(alloc: Allocator, value: []const u8, refusal: Refusal) error{
     const ellipsis: []const u8 = if (cut < shown.len) "…" else "";
     return fmt_rt.allocPrint(
         alloc,
-        "{s}={s}{s} is ignored: {s}. fx uses the default gateway; this variable takes only a loopback http:// address with a port, such as http://127.0.0.1:8080.",
+        comptime fleet_profile.neutralizeText("{s}={s}{s} is ignored: {s}. fx uses the default gateway; this variable takes only a loopback http:// address with a port, such as http://127.0.0.1:8080."),
         .{ env_name, shown[0..cut], ellipsis, refusal.reason() },
     );
 }

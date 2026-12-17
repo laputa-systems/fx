@@ -10,6 +10,7 @@
 //! when the conversation closes first.
 
 const std = @import("std");
+const fleet_profile = @import("../../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const cache_warming = @import("cache_warming.zig");
 const gateway_step = @import("gateway_step.zig");
@@ -283,7 +284,7 @@ pub const Warmer = struct {
         self.plan = cache_warming.step(&self.state, self.timing, event);
         switch (self.plan) {
             .stopped => |reason| {
-                if (reason != .disarmed) debug_trace.logf("cache_warming", "event=stopped reason={s} pings={d}", .{ @tagName(reason), self.state.pings });
+                if (reason != .disarmed) debug_trace.logf("cache_warming", "event=stopped reason={s} pings={d}", .{ fleet_profile.tagName(reason), self.state.pings });
             },
             else => {},
         }
@@ -348,7 +349,7 @@ pub const Warmer = struct {
         }
         const now_ms = io_mod.milliTimestamp();
         debug_trace.logf("cache_warming", "event=ping_answered outcome={s} read={d} write={d} output={d} ms={d} err={s}", .{
-            @tagName(answer.outcome),
+            fleet_profile.tagName(answer.outcome),
             if (answer.usage) |usage| usage.cache_read_tokens orelse 0 else 0,
             if (answer.usage) |usage| usage.cache_write_tokens orelse 0 else 0,
             if (answer.usage) |usage| usage.output_tokens orelse 0 else 0,
@@ -391,7 +392,7 @@ pub const Warmer = struct {
             .commit => cache_warming.resend(&self.state, self.timing, generation, now_ms),
         };
         if (skip) |reason| {
-            debug_trace.logf("cache_warming", "event=resend_skipped reason={s} generation={d}", .{ @tagName(reason), generation });
+            debug_trace.logf("cache_warming", "event=resend_skipped reason={s} generation={d}", .{ fleet_profile.tagName(reason), generation });
             return false;
         }
         if (mode == .commit) debug_trace.logf("cache_warming", "event=resend generation={d}", .{generation});
@@ -586,7 +587,7 @@ fn sendPing(snapshot: *const Snapshot, cancel: *std.atomic.Value(bool)) Answer {
     }) catch |err| return .{ .outcome = .failed, .err = @errorName(err) };
     defer result.deinit(alloc);
     return switch (result) {
-        .failed => |failure| .{ .outcome = .failed, .err = @tagName(failure.kind), .unauthorized = failure.kind == .unauthorized },
+        .failed => |failure| .{ .outcome = .failed, .err = fleet_profile.tagName(failure.kind), .unauthorized = failure.kind == .unauthorized },
         .completed => |completed| .{ .outcome = outcomeOf(completed.completion.usage), .usage = completed.completion.usage },
     };
 }

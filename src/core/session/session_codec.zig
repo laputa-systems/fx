@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const image_attachments = @import("../images/image_attachments.zig");
 const image_data = @import("../images/image_data.zig");
@@ -322,7 +323,7 @@ pub fn runChoices(values: RunValues) RunChoices {
     if (flagValue([]const u8, values.model)) |model| {
         if (values.provider) |provider| {
             if (!provider.source.outlivesRun()) {
-                debug_trace.logf("session", "run choice dropped model reason=provider_from_{s}", .{@tagName(provider.source)});
+                debug_trace.logf("session", "run choice dropped model reason=provider_from_{s}", .{fleet_profile.tagName(provider.source)});
                 choices.model_not_kept = .{ .model = model, .provider = provider.value, .why = if (provider.source == .env) .provider_from_env else .provider_from_profile };
             } else if (values.model_served == false) {
                 debug_trace.logf("session", "run choice dropped model reason=not_served provider={s}", .{provider.value.label()});
@@ -486,7 +487,7 @@ test "a flagged model is kept only with the provider it ran on, for every source
         // here: the case has no durable model for it.
         const expected: ?ProviderModel = if (case.kept) .{ .provider = remote, .model = "remote-model" } else null;
         expectPair(expected, choices.pair) catch |err| {
-            std.debug.print("provider source {?s}, model source {s}\n", .{ if (case.provider) |s| @tagName(s) else null, @tagName(case.model) });
+            std.debug.print("provider source {?s}, model source {s}\n", .{ if (case.provider) |s| fleet_profile.tagName(s) else null, fleet_profile.tagName(case.model) });
             return err;
         };
         // A flagged model the session does not keep is always told.
@@ -1751,7 +1752,7 @@ noinline fn writeHistoryTurnTo(writer: *std.Io.Writer, turn: session.HistoryTurn
             }
             try writer.writeByte(']');
             try writer.writeAll(",\"terminal_reason\":");
-            try writeJsonString(writer, @tagName(entry.terminal_reason));
+            try writeJsonString(writer, fleet_profile.tagName(entry.terminal_reason));
             if (entry.steering_handoff) try writer.writeAll(",\"steering_handoff\":true");
             if (entry.cancellation_origin == .compaction) {
                 try writer.writeAll(",\"cancellation_origin\":\"compaction\"");
@@ -1952,7 +1953,7 @@ pub fn parseHistoryTurnWithImages(
         const steering_handoff = object.get("steering_handoff") != null and try requireBool(object, "steering_handoff");
         if (steering_handoff and (terminal_reason != .cancelled or tool_call != null)) return error.InvalidSessionFormat;
         const cancellation_origin: types.CancellationOrigin = if (has_cancellation_origin)
-            std.meta.stringToEnum(types.CancellationOrigin, try requireString(object, "cancellation_origin")) orelse
+            fleet_profile.stringToEnum(types.CancellationOrigin, try requireString(object, "cancellation_origin")) orelse
                 return error.InvalidSessionFormat
         else
             .turn;
@@ -2129,13 +2130,13 @@ fn writePermissionState(
     for (state.rules.items, 0..) |rule, index| {
         if (index > 0) try writer.writeByte(',');
         try writer.print("{{\"id\":{d},\"kind\":", .{rule.id.value});
-        try writeJsonString(writer, @tagName(rule.key.kind));
+        try writeJsonString(writer, fleet_profile.tagName(rule.key.kind));
         try writer.writeAll(",\"canonical\":");
         try writeDurableBytes(writer, rule.key.canonical);
         try writer.writeAll(",\"display_identity\":");
         try writeDurableBytes(writer, rule.display_identity);
         try writer.writeAll(",\"decision\":");
-        try writeJsonString(writer, @tagName(rule.decision));
+        try writeJsonString(writer, fleet_profile.tagName(rule.decision));
         try writer.print(",\"generation\":{d}}}", .{rule.generation});
     }
     try writer.writeAll("]}");
@@ -2179,7 +2180,7 @@ fn parsePermissionState(
             "decision",
             "generation",
         });
-        const kind = std.meta.stringToEnum(
+        const kind = fleet_profile.stringToEnum(
             session_permission_state.RuleKey.Kind,
             try requireString(rule_object, "kind"),
         ) orelse return error.InvalidDurableField;
@@ -2199,7 +2200,7 @@ fn parsePermissionState(
             "display_identity",
         );
         errdefer alloc.free(display_identity);
-        const decision = std.meta.stringToEnum(
+        const decision = fleet_profile.stringToEnum(
             session_permission_state.Decision,
             try requireString(rule_object, "decision"),
         ) orelse return error.InvalidDurableField;
@@ -2274,18 +2275,18 @@ noinline fn writeRecoveryCheckpointFrom(writer: *std.Io.Writer, checkpoint: Reco
     try writer.writeAll(",\"execution\":");
     try writeExecutionMemoryJsonFrom(writer, checkpoint.execution, .durable, delta orelse .{}, image_mode == .names);
     try writer.writeAll(",\"cause\":");
-    try writeJsonString(writer, @tagName(checkpoint.cause));
+    try writeJsonString(writer, fleet_profile.tagName(checkpoint.cause));
     try writer.writeAll(",\"action\":");
-    try writeJsonString(writer, @tagName(checkpoint.action));
+    try writeJsonString(writer, fleet_profile.tagName(checkpoint.action));
     try writer.writeAll(",\"tool_state\":");
-    try writeJsonString(writer, @tagName(checkpoint.tool_state));
+    try writeJsonString(writer, fleet_profile.tagName(checkpoint.tool_state));
     try writer.writeAll(",\"authority\":{\"provider\":");
     try text_utils.writeJsonCompact(checkpoint.authority.provider, writer);
     try writer.writeAll(",\"model\":");
     try writeDurableBytes(writer, checkpoint.authority.model);
     try writer.writeAll(",\"credential_source\":");
     if (checkpoint.authority.credential_source) |source| {
-        try writeJsonString(writer, @tagName(source));
+        try writeJsonString(writer, fleet_profile.tagName(source));
     } else {
         try writer.writeAll("null");
     }
@@ -2593,9 +2594,9 @@ pub fn parseRecoveryCheckpointWithImages(alloc: Allocator, value: std.json.Value
         .execution = execution,
         .cause = recoveryCauseFromText(try requireString(object, "cause")) orelse
             return error.InvalidDurableField,
-        .action = std.meta.stringToEnum(types.ModelRecoveryAction, try requireString(object, "action")) orelse
+        .action = fleet_profile.stringToEnum(types.ModelRecoveryAction, try requireString(object, "action")) orelse
             return error.InvalidDurableField,
-        .tool_state = std.meta.stringToEnum(RecoveryToolState, try requireString(object, "tool_state")) orelse
+        .tool_state = fleet_profile.stringToEnum(RecoveryToolState, try requireString(object, "tool_state")) orelse
             return error.InvalidDurableField,
         .authority = authority,
         .requested_fast_mode = try requireBool(object, "requested_fast_mode"),
@@ -2613,7 +2614,7 @@ pub fn parseRecoveryCheckpointWithImages(alloc: Allocator, value: std.json.Value
 /// lost connection, so it loads as one.
 fn recoveryCauseFromText(text: []const u8) ?types.ModelRecoveryCause {
     if (std.mem.eql(u8, text, "system_resumed")) return .connectivity_lost;
-    return std.meta.stringToEnum(types.ModelRecoveryCause, text);
+    return fleet_profile.stringToEnum(types.ModelRecoveryCause, text);
 }
 
 test "legacy route checkpoints retain history without resumable authority" {
@@ -2675,10 +2676,10 @@ fn validate_legacy_recovery_route(value: std.json.Value, version: u64) !void {
         4 => try exactObject(value, &.{ "version", "connection_id", "adapter_kind", "endpoint", "protocol", "credential_ref", "permission_review_model_id", "vision_model_id", "subagent_model_id" }),
         else => return error.InvalidDurableField,
     };
-    if (!std.mem.eql(u8, try requireString(object, "connection_id"), "vercel") or
-        !std.mem.eql(u8, try requireString(object, "adapter_kind"), "vercel_ai_gateway")) return error.InvalidDurableField;
+    if (!fleet_profile.matchesRetiredCode("vercel", try requireString(object, "connection_id")) or
+        !fleet_profile.matchesRetiredCode("vercel_ai_gateway", try requireString(object, "adapter_kind"))) return error.InvalidDurableField;
     if (version == 4 and (try requireU64(object, "version") != 1 or
-        !std.mem.eql(u8, try requireString(object, "protocol"), "vercel_ai_gateway"))) return error.InvalidDurableField;
+        !fleet_profile.matchesRetiredCode("vercel_ai_gateway", try requireString(object, "protocol")))) return error.InvalidDurableField;
     var fields = object.iterator();
     while (fields.next()) |field| {
         if (std.mem.eql(u8, field.key_ptr.*, "version")) continue;
@@ -3149,7 +3150,7 @@ noinline fn writeExecutionToolResult(
     try writer.writeAll(",\"tool_name\":");
     try writeExecutionBytes(writer, result.tool_name, format);
     try writer.writeAll(",\"status\":");
-    try writeJsonString(writer, @tagName(result.status));
+    try writeJsonString(writer, fleet_profile.tagName(result.status));
     try writer.writeAll(",\"output\":");
     try writeExecutionBytes(writer, result.output, format);
     if (format == .durable or result.output_handle != null) {
@@ -3302,7 +3303,7 @@ fn writeOptionalTerminalActionPresentation(
         },
         .failed => |failed| {
             try writer.writeAll("{\"kind\":\"failed\",\"code\":");
-            try writeJsonString(writer, @tagName(failed));
+            try writeJsonString(writer, fleet_profile.tagName(failed));
             try writer.writeByte('}');
         },
     }
@@ -3315,7 +3316,7 @@ fn writeTerminalReturnPresentation(
     switch (outcome) {
         .started, .condition_met, .safety_ceiling, .cancelled => {
             try writer.writeAll("{\"kind\":");
-            try writeJsonString(writer, @tagName(outcome));
+            try writeJsonString(writer, fleet_profile.tagName(outcome));
             try writer.writeAll(",\"value\":null}");
         },
         .exited => |code| try writer.print(
@@ -3340,7 +3341,7 @@ fn writeExecutionFilePresentation(
     try writer.writeAll("{\"path\":");
     try writeExecutionBytes(writer, presentation.path, format);
     try writer.writeAll(",\"kind\":");
-    try writeJsonString(writer, @tagName(presentation.kind));
+    try writeJsonString(writer, fleet_profile.tagName(presentation.kind));
     try writer.writeAll(",\"lines\":");
     try writeExecutionFilePresentationLines(writer, presentation.lines, format);
     try writer.print(
@@ -3388,7 +3389,7 @@ fn writeExecutionFilePresentationLines(
     for (lines, 0..) |line, i| {
         if (i > 0) try writer.writeByte(',');
         try writer.writeAll("{\"kind\":");
-        try writeJsonString(writer, @tagName(line.kind));
+        try writeJsonString(writer, fleet_profile.tagName(line.kind));
         try writer.writeAll(",\"old_line\":");
         try writeOptionalU32(writer, line.old_line);
         try writer.writeAll(",\"new_line\":");
@@ -3414,9 +3415,9 @@ fn writeExecutionFileEvidence(
     try writer.writeAll(",\"tool_name\":");
     try writeExecutionBytes(writer, file.tool_name, format);
     try writer.writeAll(",\"action\":");
-    try writeJsonString(writer, @tagName(file.action));
+    try writeJsonString(writer, fleet_profile.tagName(file.action));
     try writer.writeAll(",\"status\":");
-    try writeJsonString(writer, @tagName(file.status));
+    try writeJsonString(writer, fleet_profile.tagName(file.status));
     try writer.print(",\"model_view_covers_full_file\":{s},\"stale\":{s}", .{
         if (file.model_view_covers_full_file) "true" else "false",
         if (file.stale) "true" else "false",
@@ -4192,7 +4193,7 @@ fn parseToolResultWith(
         else => return error.InvalidSessionFormat,
     };
     const object = result_shape.object;
-    const status = std.meta.stringToEnum(
+    const status = fleet_profile.stringToEnum(
         session.PersistedToolStatus,
         try requireString(object, "status"),
     ) orelse return error.InvalidSessionFormat;
@@ -4646,7 +4647,7 @@ fn parseOptionalTerminalActionPresentation(
     }
     if (std.mem.eql(u8, kind, "failed")) {
         _ = try exactObject(value, &.{ "kind", "code" });
-        const code = std.meta.stringToEnum(
+        const code = fleet_profile.stringToEnum(
             types.TerminalFailurePresentation,
             try requireString(object, "code"),
         ) orelse return error.InvalidSessionFormat;
@@ -4749,7 +4750,7 @@ fn parseCommittedFilePresentation(
     errdefer if (review_lines) |rows| freeCommittedFilePresentationLines(alloc, rows);
     const presentation = types.CommittedFilePresentation{
         .path = path,
-        .kind = std.meta.stringToEnum(
+        .kind = fleet_profile.stringToEnum(
             types.CommittedFilePresentationKind,
             try requireString(object, "kind"),
         ) orelse return error.InvalidSessionFormat,
@@ -4786,7 +4787,7 @@ fn parseCommittedFilePresentationLines(
         const text = try parseRequiredDurableBytes(alloc, object, "text");
         errdefer mem_utils.free(alloc, text);
         lines[index] = .{
-            .kind = std.meta.stringToEnum(
+            .kind = fleet_profile.stringToEnum(
                 types.CommittedFilePresentationLineKind,
                 try requireString(object, "kind"),
             ) orelse return error.InvalidSessionFormat,
@@ -4872,11 +4873,11 @@ fn parseFile(alloc: Allocator, value: std.json.Value) !session.FileEvidence {
         .new_path = new_path,
         .tool_call_id = tool_call_id,
         .tool_name = tool_name,
-        .action = std.meta.stringToEnum(
+        .action = fleet_profile.stringToEnum(
             session.FileEvidenceAction,
             try requireString(object, "action"),
         ) orelse return error.InvalidSessionFormat,
-        .status = std.meta.stringToEnum(
+        .status = fleet_profile.stringToEnum(
             session.PersistedToolStatus,
             try requireString(object, "status"),
         ) orelse return error.InvalidSessionFormat,

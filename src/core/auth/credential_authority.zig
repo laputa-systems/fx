@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const types = @import("../shared/types.zig");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -19,7 +20,7 @@ pub fn derive(
 ) ?Identity {
     var hash = Sha256.init(.{});
     hash.update("fx-credential-authority-v1\x00");
-    hash.update(@tagName(source));
+    hash.update(fleet_profile.tagName(source));
     switch (source) {
         .vercel_oidc_token,
         .ai_gateway_api_key,

@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const display_width = @import("../shared/display_width.zig");
 const fuzzy_match = @import("../shared/fuzzy_match.zig");
 const list_window = @import("../shared/list_window.zig");
@@ -12,6 +13,22 @@ const mod_registry = @import("../mods/registry.zig");
 pub const old_spelling_removal = "0.0.24";
 
 const Allocator = std.mem.Allocator;
+
+pub fn fleetExcludedTopLevel(kind: TopLevelKind) bool {
+    if (comptime !fleet_profile.enabled) return false;
+    return switch (kind) {
+        .login, .logout, .teams, .credits, .usage, .upgrade => true,
+        else => false,
+    };
+}
+
+pub fn fleetExcludedSlash(kind: SlashKind) bool {
+    if (comptime !fleet_profile.enabled) return false;
+    return switch (kind) {
+        .login, .logout, .usage, .feedback, .credits, .sandbox, .ultrafast => true,
+        else => false,
+    };
+}
 
 pub const TopLevelKind = enum {
     help,
@@ -718,10 +735,12 @@ pub fn packCatalog(
         };
 
         var specs_arr: [spec.specs.len]PackedTopLevelSpec = undefined;
-        for (spec.specs, 0..) |item, i| {
+        var specs_len: usize = 0;
+        for (spec.specs) |item| {
+            if (fleetExcludedTopLevel(item.kind)) continue;
             const opt_range = helper.internOptionList(&blob_buf, &blob_len, &opt_buf, &opt_len, item.options);
             const sub_range = helper.internSubcommands(&blob_buf, &blob_len, &opt_buf, &opt_len, &sub_buf, &sub_len, item.subcommands);
-            specs_arr[i] = .{
+            specs_arr[specs_len] = .{
                 .token = internBytes(&blob_buf, &blob_len, item.token),
                 .aliases = internWordSlice(&blob_buf, &blob_len, item.aliases),
                 .usage = internBytes(&blob_buf, &blob_len, item.usage),
@@ -735,13 +754,16 @@ pub fn packCatalog(
                 .kind = item.kind,
                 .hidden_from_top_level_help = item.hidden_from_top_level_help,
             };
+            specs_len += 1;
         }
 
         var hg_arr: [spec.help_groups.len]PackedHelpGroup = undefined;
-        for (spec.help_groups, 0..) |group, i| {
+        var hg_len: usize = 0;
+        for (spec.help_groups) |group| {
             const start = he_len;
-            if (group.entries.len > std.math.maxInt(u8)) @compileError("help group exceeds u8");
             for (group.entries) |entry| {
+                if (entry.kind) |kind| if (fleetExcludedTopLevel(kind)) continue;
+                if (he_len - start >= std.math.maxInt(u8)) @compileError("help group exceeds u8");
                 he_buf[he_len] = .{
                     .usage = internBytes(&blob_buf, &blob_len, entry.usage),
                     .summary = internOptionalBytes(&blob_buf, &blob_len, entry.summary),
@@ -749,7 +771,23 @@ pub fn packCatalog(
                 };
                 he_len += 1;
             }
-            hg_arr[i] = .{ .entries_start = @intCast(start), .entries_len = @intCast(group.entries.len) };
+            if (he_len == start) continue;
+            hg_arr[hg_len] = .{ .entries_start = @intCast(start), .entries_len = @intCast(he_len - start) };
+            hg_len += 1;
+        }
+
+        var resources_len: usize = 0;
+        var resources_arr: [spec.resources.len]PackedResource = undefined;
+        for (spec.resources) |r| {
+            if (fleet_profile.enabled) {
+                if (std.mem.find(u8, r.value, "feedback") != null) continue;
+            }
+            resources_arr[resources_len] = .{
+                .label = internBytes(&blob_buf, &blob_len, r.label),
+                .value = internBytes(&blob_buf, &blob_len, r.value),
+                .link = r.link,
+            };
+            resources_len += 1;
         }
 
         var flags_arr: [spec.flags.len]PackedFlag = undefined;
@@ -768,15 +806,6 @@ pub fn packCatalog(
             };
         }
 
-        var resources_arr: [spec.resources.len]PackedResource = undefined;
-        for (spec.resources, 0..) |r, i| {
-            resources_arr[i] = .{
-                .label = internBytes(&blob_buf, &blob_len, r.label),
-                .value = internBytes(&blob_buf, &blob_len, r.value),
-                .link = r.link,
-            };
-        }
-
         const desc_span = internBytes(&blob_buf, &blob_len, spec.description);
         const hint_span = internBytes(&blob_buf, &blob_len, spec.interactive_hint);
         const notes_span = internLineSlice(&blob_buf, &blob_len, spec.notes);
@@ -791,11 +820,11 @@ pub fn packCatalog(
         const final_opts = opt_buf[0..opt_len].*;
         const final_subs = sub_buf[0..sub_len].*;
         const final_he = he_buf[0..he_len].*;
-        const final_specs = specs_arr;
-        const final_hg = hg_arr;
+        const final_specs = specs_arr[0..specs_len].*;
+        const final_hg = hg_arr[0..hg_len].*;
         const final_flags = flags_arr;
         const final_examples = examples_arr;
-        const final_resources = resources_arr;
+        const final_resources = resources_arr[0..resources_len].*;
         const final_extra = extra_ranges;
         break :blk struct {
             const blob = final_blob;
@@ -937,8 +966,10 @@ pub const SlashRegistry = struct {
             var buf: [cap]u8 = undefined;
             var used: usize = 0;
             var items: [specs.len]PackedSlashSpec = undefined;
-            for (specs, 0..) |spec, i| {
-                items[i] = .{
+            var count: usize = 0;
+            for (specs) |spec| {
+                if (fleetExcludedSlash(spec.kind)) continue;
+                items[count] = .{
                     .command = internBytes(&buf, &used, spec.command),
                     .aliases = internWordSlice(&buf, &used, spec.aliases),
                     .help_entry = internOptionalBytes(&buf, &used, spec.help_entry),
@@ -952,9 +983,10 @@ pub const SlashRegistry = struct {
                     .accepts_payload = spec.accepts_payload,
                     .requires_prompt_credential = spec.requires_prompt_credential,
                 };
+                count += 1;
             }
             const final_blob = buf[0..used].*;
-            const final_items = items;
+            const final_items = items[0..count].*;
             break :blk struct {
                 const blob = final_blob;
                 const list = final_items;
@@ -2093,7 +2125,7 @@ fn scopedAllowlistArgCompletionState(
     scope: AllowlistCompletionScope,
     query: []const u8,
 ) AllowlistArgCompletionState {
-    const scope_label = @tagName(scope);
+    const scope_label = fleet_profile.tagName(scope);
     const split = splitAllowlistArgQuery(query);
     if (!split.has_rest) {
         return switch (scope) {

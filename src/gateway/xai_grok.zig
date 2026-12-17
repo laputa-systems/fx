@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const image_attachments = @import("../core/images/image_attachments.zig");
@@ -58,9 +59,9 @@ test "Grok replies bind no reasoning, but the kept replies of Claude 4.6 and GPT
 
 /// Rejects a model id that could not travel in a request header.
 pub fn validateModel(model: []const u8) !void {
-    if (model.len == 0 or model.len > durable_model.max_bytes) return error.InvalidXaiGrokModel;
+    if (model.len == 0 or model.len > durable_model.max_bytes) return error.InvalidSecondaryModel;
     for (model) |byte| {
-        if (byte <= 0x20 or byte == 0x7f) return error.InvalidXaiGrokModel;
+        if (byte <= 0x20 or byte == 0x7f) return error.InvalidSecondaryModel;
     }
 }
 
@@ -68,7 +69,7 @@ test "validateModel accepts a model id up to the durable model bound and refuses
     const accepted: [1024]u8 = @splat('m');
     try validateModel(&accepted);
     const refused: [1025]u8 = @splat('m');
-    try std.testing.expectError(error.InvalidXaiGrokModel, validateModel(&refused));
+    try std.testing.expectError(error.InvalidSecondaryModel, validateModel(&refused));
 }
 
 pub fn buildRequest(
@@ -161,10 +162,10 @@ fn writeResponsesInput(
         .tool_arguments_bytes = max_tool_arguments_bytes,
         .provider_state_bytes = max_provider_state_bytes,
     }, budget) catch |err| switch (err) {
-        error.ProviderStateTooLarge => error.XaiGrokProviderStateTooLarge,
-        error.InvalidProviderState => error.InvalidXaiGrokProviderState,
-        error.ToolCallLimitExceeded => error.XaiGrokToolCallLimitExceeded,
-        error.ToolArgumentsTooLarge => error.XaiGrokToolArgumentsTooLarge,
+        error.ProviderStateTooLarge => error.SecondaryProviderStateTooLarge,
+        error.InvalidProviderState => error.InvalidSecondaryProviderState,
+        error.ToolCallLimitExceeded => error.SecondaryToolCallLimitExceeded,
+        error.ToolArgumentsTooLarge => error.SecondaryToolArgumentsTooLarge,
         else => err,
     };
 }
@@ -176,13 +177,13 @@ fn streamCompletion(
 ) !stream_provider.Result {
     if (request.cancel_flag.load(.seq_cst)) return stream_provider.failResult(error.Cancelled);
     if (!acceptsCredential(request.credential)) {
-        return stream_provider.failResult(error.GrokSubscriptionCredentialRequired);
+        return stream_provider.failResult(error.SecondarySubscriptionCredentialRequired);
     }
     if (request.credential.credentialSource() != .host_managed) {
         const account_id = request.credential.accountId() orelse
-            return stream_provider.failResult(error.GrokSubscriptionAccountRequired);
+            return stream_provider.failResult(error.SecondarySubscriptionAccountRequired);
         if (!grok_session.validAccountId(account_id)) {
-            return stream_provider.failResult(error.InvalidGrokSubscriptionAccount);
+            return stream_provider.failResult(error.InvalidSecondarySubscriptionAccount);
         }
     }
     try validateModel(request.model);
@@ -217,9 +218,9 @@ fn acceptsCredential(lease: stream_provider.CredentialLease) bool {
 
 /// The Responses endpoint, or a loopback test endpoint from the environment.
 /// Borrowed; static or environment-owned.
-pub fn responsesEndpoint() error{InvalidE2EXaiGrokEndpoint}![]const u8 {
+pub fn responsesEndpoint() error{InvalidE2ESecondaryTransportEndpoint}![]const u8 {
     const override = io_mod.getenv(e2e_endpoint_env) orelse return endpoint;
-    if (!gateway_client.isLoopbackHttpUrl(override)) return error.InvalidE2EXaiGrokEndpoint;
+    if (!gateway_client.isLoopbackHttpUrl(override)) return error.InvalidE2ESecondaryTransportEndpoint;
     return override;
 }
 
@@ -507,14 +508,14 @@ fn consumeSseCallbacks(
 
 fn mapReducerError(err: anyerror) anyerror {
     return switch (err) {
-        error.EventTooLarge => error.XaiGrokSseEventTooLarge,
-        error.StreamTooLarge => error.XaiGrokResourceLimitExceeded,
-        error.InvalidEvent => error.InvalidXaiGrokSseEvent,
-        error.MalformedEvent => error.MalformedXaiGrokSseEvent,
-        error.StreamIncomplete => error.XaiGrokStreamIncomplete,
-        error.ToolCallLimitExceeded => error.XaiGrokToolCallLimitExceeded,
-        error.ToolArgumentsTooLarge => error.XaiGrokToolArgumentsTooLarge,
-        error.ResourceLimitExceeded => error.XaiGrokResourceLimitExceeded,
+        error.EventTooLarge => error.SecondarySseEventTooLarge,
+        error.StreamTooLarge => error.SecondaryResourceLimitExceeded,
+        error.InvalidEvent => error.InvalidSecondarySseEvent,
+        error.MalformedEvent => error.MalformedSecondarySseEvent,
+        error.StreamIncomplete => error.SecondaryStreamIncomplete,
+        error.ToolCallLimitExceeded => error.SecondaryToolCallLimitExceeded,
+        error.ToolArgumentsTooLarge => error.SecondaryToolArgumentsTooLarge,
+        error.ResourceLimitExceeded => error.SecondaryResourceLimitExceeded,
         else => err,
     };
 }
@@ -611,7 +612,7 @@ test "xAI Grok rejects wrong-origin and invalid-account credentials before netwo
     var evidence: stream_provider.AttemptEvidence = .{};
     var callback_context: u8 = 0;
     try std.testing.expectError(
-        error.GrokSubscriptionCredentialRequired,
+        error.SecondarySubscriptionCredentialRequired,
         agent_stream_provider.stream(std.testing.allocator, testModelRequest(
             "gateway-key",
             .ai_gateway_api_key,
@@ -624,7 +625,7 @@ test "xAI Grok rejects wrong-origin and invalid-account credentials before netwo
     );
     try std.testing.expectEqual(stream_provider.DeliveryCertainty.State.definitely_unsent, delivery.load());
     try std.testing.expectError(
-        error.GrokSubscriptionAccountRequired,
+        error.SecondarySubscriptionAccountRequired,
         agent_stream_provider.stream(std.testing.allocator, testModelRequest(
             "grok-token",
             .grok_subscription,
@@ -636,7 +637,7 @@ test "xAI Grok rejects wrong-origin and invalid-account credentials before netwo
         )),
     );
     try std.testing.expectError(
-        error.InvalidGrokSubscriptionAccount,
+        error.InvalidSecondarySubscriptionAccount,
         agent_stream_provider.stream(std.testing.allocator, testModelRequest(
             "grok-token",
             .grok_subscription,
@@ -853,7 +854,7 @@ test "xAI Grok reasoning start: an encrypted reasoning item with no summary says
         failed: bool = false,
         fn emit(raw: *anyopaque, event: stream_provider.Event) void {
             const self: *@This() = @ptrCast(@alignCast(raw));
-            self.names.print(std.testing.allocator, "{s};", .{@tagName(event)}) catch {
+            self.names.print(std.testing.allocator, "{s};", .{fleet_profile.tagName(event)}) catch {
                 self.failed = true;
             };
         }
@@ -1337,7 +1338,7 @@ test "xAI Grok SSE reducer enforces event and ignored-wire aggregate bounds" {
 
     const excess_events = try buildEventCountSse(std.testing.allocator, max_sse_events + 1);
     defer std.testing.allocator.free(excess_events);
-    try expectTestSseError(error.XaiGrokResourceLimitExceeded, excess_events);
+    try expectTestSseError(error.SecondaryResourceLimitExceeded, excess_events);
 
     const exact_aggregate = try buildIgnoredAggregateSse(std.testing.allocator, max_sse_aggregate_bytes);
     defer std.testing.allocator.free(exact_aggregate);
@@ -1348,7 +1349,7 @@ test "xAI Grok SSE reducer enforces event and ignored-wire aggregate bounds" {
     const excess_aggregate = try buildIgnoredAggregateSse(std.testing.allocator, max_sse_aggregate_bytes + 1);
     defer std.testing.allocator.free(excess_aggregate);
     try std.testing.expectEqual(max_sse_aggregate_bytes + 1, excess_aggregate.len);
-    try expectTestSseError(error.XaiGrokResourceLimitExceeded, excess_aggregate);
+    try expectTestSseError(error.SecondaryResourceLimitExceeded, excess_aggregate);
 }
 
 test "xAI Grok SSE reducer cleans up bounded tool arguments and provider state" {
@@ -1361,7 +1362,7 @@ test "xAI Grok SSE reducer cleans up bounded tool arguments and provider state" 
 
     const excess_arguments = try buildToolArgumentsSse(std.testing.allocator, max_tool_arguments_bytes + 1);
     defer std.testing.allocator.free(excess_arguments);
-    try expectTestSseError(error.XaiGrokToolArgumentsTooLarge, excess_arguments);
+    try expectTestSseError(error.SecondaryToolArgumentsTooLarge, excess_arguments);
 
     const exact_state = try buildProviderStateSse(std.testing.allocator, max_provider_state_bytes);
     defer std.testing.allocator.free(exact_state);
@@ -1371,15 +1372,15 @@ test "xAI Grok SSE reducer cleans up bounded tool arguments and provider state" 
 
     const excess_state = try buildProviderStateSse(std.testing.allocator, max_provider_state_bytes + 1);
     defer std.testing.allocator.free(excess_state);
-    try expectTestSseError(error.XaiGrokResourceLimitExceeded, excess_state);
+    try expectTestSseError(error.SecondaryResourceLimitExceeded, excess_state);
 }
 
 test "an xAI event that is not JSON resends, and a duplicate key still ends the turn" {
     const partial = "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"partial\"}\n\n";
-    try expectTestSseError(error.MalformedXaiGrokSseEvent, partial ++ "data: {not-json}\n\n");
-    try std.testing.expect(gateway_client.networkFailureEvidence(error.MalformedXaiGrokSseEvent, .possibly_sent) != null);
-    try expectTestSseError(error.InvalidXaiGrokSseEvent, partial ++ "data: {\"type\":\"a\",\"type\":\"b\"}\n\n");
-    try std.testing.expect(gateway_client.networkFailureEvidence(error.InvalidXaiGrokSseEvent, .possibly_sent) == null);
+    try expectTestSseError(error.MalformedSecondarySseEvent, partial ++ "data: {not-json}\n\n");
+    try std.testing.expect(gateway_client.networkFailureEvidence(error.MalformedSecondarySseEvent, .possibly_sent) != null);
+    try expectTestSseError(error.InvalidSecondarySseEvent, partial ++ "data: {\"type\":\"a\",\"type\":\"b\"}\n\n");
+    try std.testing.expect(gateway_client.networkFailureEvidence(error.InvalidSecondarySseEvent, .possibly_sent) == null);
 }
 
 test "eb03: ChatMessage.input_id leaves Grok request body byte-identical" {

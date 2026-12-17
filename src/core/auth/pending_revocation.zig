@@ -38,6 +38,7 @@
 //! the request, no longer holds it back.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -65,6 +66,12 @@ pub const Source = enum {
     mcp,
 
     fn files(self: Source) Files {
+        if (comptime fleet_profile.enabled) {
+            return switch (self) {
+                .mcp => .{ .record = "mcp-revocations.json", .lock = "mcp-revocations.lock", .label = "MCP kept sign-outs", .keychain_marker = "mcp-revocations.keychain" },
+                else => .{ .record = "revocations.json", .lock = "revocations.lock", .label = "kept sign-outs" },
+            };
+        }
         return switch (self) {
             .codex => .{ .record = "chatgpt-revocations.json", .lock = "chatgpt-revocations.lock", .label = "Codex kept sign-outs" },
             .grok => .{ .record = "grok-revocations.json", .lock = "grok-revocations.lock", .label = "Grok kept sign-outs" },
@@ -553,14 +560,19 @@ pub const Place = struct {
     parent: ?std.Io.Dir = null,
 
     pub fn selectUsesKeychain(source: Source, os_tag: std.Target.Os.Tag, disable_switch: ?[]const u8) bool {
-        return switch (source) {
+        if (comptime fleet_profile.enabled) return false;
+        if (comptime !fleet_profile.enabled) return switch (source) {
             .fx_login => oauth_session.selectStoresInKeychain(os_tag, disable_switch),
             .google => google_session.selectStoresInKeychain(os_tag, disable_switch),
             .codex, .grok, .mcp => false,
         };
+        unreachable;
     }
 
     fn keychainBackendFor(source: Source) ?KeychainBackend {
+        if (comptime fleet_profile.enabled) {
+            return if (source == .mcp) mcp_keychain_backend else null;
+        }
         return switch (source) {
             .fx_login => native_keychain_backend,
             .google => google_keychain_backend,
@@ -577,6 +589,7 @@ pub const Place = struct {
     }
 
     pub fn of(source: Source) Place {
+        if (comptime fleet_profile.enabled) return ofWithLoginInKeychain(source, false);
         // libfx hosts keep logins themselves; the Keychain code is macOS-only.
         if (comptime host_target.is_wasm) return .{ .source = source };
         const login_in_keychain = switch (source) {

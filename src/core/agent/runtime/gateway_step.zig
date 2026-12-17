@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../../config/fleet_profile.zig");
 const agent_stream_provider = @import("../stream_provider.zig");
 const model_capabilities = @import("../../config/model_capabilities.zig");
 const image_route = @import("../../images/image_route.zig");
@@ -116,7 +117,7 @@ pub fn streamModelCompletion(
     }
     if (observed) |call| call.emit(.{ .model_end = switch (result) {
         .completed => |value| .{ .id = call.id, .completion = value.completion, .cancelled = request.cancel_flag.load(.seq_cst) },
-        .failed => |value| .{ .id = call.id, .error_name = @tagName(value.kind), .cancelled = request.cancel_flag.load(.seq_cst) },
+        .failed => |value| .{ .id = call.id, .error_name = fleet_profile.tagName(value.kind), .cancelled = request.cancel_flag.load(.seq_cst) },
     } });
 
     recordProviderResultMetric(request.model, provider.trace_name, started_at_ms, result, request.trace_ctx, request.credential.secret(), request.provider_options.reasoning, observed_events.first_output_at_ms);

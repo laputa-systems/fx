@@ -113,13 +113,14 @@ const statusline_identity = @import("core/workspace/statusline_identity.zig");
 const agent_steps = @import("core/config/agent_steps.zig");
 const config_runtime = @import("core/config/config_runtime.zig");
 const model_provider = @import("core/config/model_provider.zig");
+const fleet_profile = @import("core/config/fleet_profile.zig");
 const js_host_prompt_history = @import("core/session/js_host_prompt_history.zig");
 const model_capabilities = @import("core/config/model_capabilities.zig");
 const prompt_policy = @import("core/config/prompt_policy.zig");
 const builtin_commands = @import("builtins/commands.zig");
 const command_specs = @import("core/slash_commands/command_specs.zig");
 const builtin_context = @import("builtins/context.zig");
-const builtin_gateway = @import("builtins/gateway.zig");
+const builtin_gateway = @import("builtins/provider_host.zig");
 const builtin_providers = @import("builtins/providers.zig");
 const gateway_provider = @import("core/gateway/gateway_provider.zig");
 const provider_set = @import("core/gateway/provider_set.zig");
@@ -768,7 +769,7 @@ const App = struct {
     agent_step_limit: usize = default_max_agent_steps,
     web_fetch_runtime: web_fetch_runtime.Runtime = web_fetch_runtime.Runtime.init(.{}),
     web_search_runtime: web_search_runtime.Runtime = web_search_runtime.Runtime.init(.{
-        .provider = if (host_profile.web_search) builtin_providers.native.gateway.fx_search else null,
+        .provider = if (fleet_profile.enabled) null else if (host_profile.web_search) builtin_providers.native.gateway.fx_search else null,
     }),
     web_search_models_path: []const u8 = builtin_gateway.models_path,
     lifecycle_runtime: hooks.Runtime = hooks.Runtime.init(std.heap.c_allocator),
@@ -1094,9 +1095,11 @@ const App = struct {
         );
         if (comptime !host_target.is_wasm) {
             app.provider_selection.ensureGatewayHttpPool();
-            if (app.provider_selection.selection().provider == .gateway) {
-                if (app.provider_selection.gateway_http_pool) |pool| {
-                    if (gateway_client.resolveChatUrlForWarmup(builtin_gateway.agentChatUrl())) |url| pool.warmAsync(url);
+            if (comptime !fleet_profile.enabled) {
+                if (app.provider_selection.selection().provider == .gateway) {
+                    if (app.provider_selection.gateway_http_pool) |pool| {
+                        if (gateway_client.resolveChatUrlForWarmup(builtin_gateway.agentChatUrl())) |url| pool.warmAsync(url);
+                    }
                 }
             }
         }
@@ -1143,7 +1146,9 @@ const App = struct {
             }
         }
         const env_disabled = env_settings.autoUpgradeEnvOff();
-        if (env_disabled or !auto_upgrade.shouldEnableForCurrentExecutable()) {
+        if (comptime fleet_profile.enabled) {
+            app.auto_upgrade_enabled = false;
+        } else if (env_disabled or !auto_upgrade.shouldEnableForCurrentExecutable()) {
             app.auto_upgrade_enabled = false;
         }
         if (comptime !host_profile.auto_upgrade) app.auto_upgrade_enabled = false;
@@ -1468,12 +1473,14 @@ const App = struct {
     /// Must be called after init() returns so the AutoUpgrade thread
     /// captures a pointer to the final App location (not a temporary).
     pub fn startAutoUpgrade(self: *App) void {
+        if (comptime fleet_profile.enabled) return;
         if (self.auto_upgrade_enabled) {
             self.upgrader.start(self.alloc, currentBuild());
         }
     }
 
     pub fn applyReadyUpgradeShortcut(self: *App, agent: *agents.Agent) !void {
+        if (comptime fleet_profile.enabled) return;
         try UpgradeAppRuntime.applyReadyUpgrade(self, agent);
     }
 
@@ -1485,6 +1492,7 @@ const App = struct {
         self: *App,
         executable_path: []const u8,
     ) !void {
+        if (comptime fleet_profile.enabled) return;
         try self.upgrader.requestRelaunch(executable_path);
     }
 
@@ -1499,6 +1507,7 @@ const App = struct {
     pub fn takeUpgradeRelaunchRequest(
         self: *App,
     ) ?auto_upgrade.RelaunchRequest {
+        if (comptime fleet_profile.enabled) return null;
         return UpgradeAppRuntime.takeRelaunchForExit(self);
     }
 
@@ -1607,7 +1616,7 @@ const App = struct {
         self.stopStream(main_agent);
         main_agent.worker.requestShutdown();
         SessionAppRuntime.requestPersistenceShutdown(main_agent);
-        self.upgrader.stopForProcessExit();
+        if (comptime !fleet_profile.enabled) self.upgrader.stopForProcessExit();
         self.rex_rule.stopForProcessExit();
         self.rex_rename.stopForProcessExit();
         self.file_index.requestStop();
@@ -1762,7 +1771,7 @@ const App = struct {
         // queued prompt meanwhile; main's commands' requests stop waiting for its thread first.
         AgentsAppRuntime.stopWorkersThenMainCommands(self, .cooperative);
         self.terminal_client.closeOwnedTerminals();
-        self.upgrader.stop();
+        if (comptime !fleet_profile.enabled) self.upgrader.stop();
         self.rex_rule.deinit();
         self.rex_rename.deinit();
         self.file_index.requestStop();
@@ -3463,7 +3472,7 @@ const App = struct {
                 .agent_stream = js_host_stream_provider.provider(),
                 .model_catalog = js_host_model_catalog.provider,
                 .permission_reviewer = if (comptime host_profile.tools)
-                    builtin_gateway.permission_reviewer.provider
+                    @import("builtins/gateway.zig").permission_reviewer.provider
                 else
                     null,
             });
@@ -4124,7 +4133,7 @@ const App = struct {
     /// it: it tells of something the person just did or waits on, not of the conversation (`status_note.zig`).
     pub fn showStatusNote(self: *App, notice: types.SemanticNotice) void {
         self.status_note.show(notice, io_mod.milliTimestamp());
-        debug_trace.logf("ui", "status note topic={s} tone={s} body={s}", .{ notice.topic, @tagName(notice.tone), notice.body });
+        debug_trace.logf("ui", "status note topic={s} tone={s} body={s}", .{ notice.topic, fleet_profile.tagName(notice.tone), notice.body });
         self.shell.render_requests.request(.footer);
     }
 
@@ -4593,7 +4602,7 @@ const App = struct {
             };
         }
         if (self.terminal_input_runtime.terminal_theme_monitor.takeQueryRequest(now_ms)) |request| {
-            debug_trace.logf("theme", "theme_query_requested kind={s}", .{@tagName(request)});
+            debug_trace.logf("theme", "theme_query_requested kind={s}", .{fleet_profile.tagName(request)});
             const query_result = switch (request) {
                 .response_fence => self.terminal.requestThemeResponseFence(),
                 .background => self.terminal.requestThemeBackground(),
@@ -4601,7 +4610,7 @@ const App = struct {
             query_result catch |err| {
                 self.terminal_input_runtime.terminal_theme_monitor.failQuery(now_ms);
                 debug_trace.logf("theme", "theme_query_failed kind={s} err={s}", .{
-                    @tagName(request),
+                    fleet_profile.tagName(request),
                     @errorName(err),
                 });
             };
@@ -4669,7 +4678,7 @@ const App = struct {
         if (self.status_note.expire(io_mod.milliTimestamp())) self.shell.render_requests.request(.footer);
         if (comptime !host_target.is_wasm) try TerminalClipboardAppRuntime.collectFacts(self);
 
-        if (comptime !host_target.is_wasm) {
+        if (comptime !host_target.is_wasm and !fleet_profile.enabled) {
             UpgradeAppRuntime.collectUpgradeFacts(self);
         }
         app_permission_runtime.Runtime(App).tick(
@@ -10793,7 +10802,7 @@ fn giveTestSteering(agent: *agents.Agent) !void {
 test "once the person decides to exit, the running turn takes no queued prompt before the exit counts it" {
     const Gesture = enum { quit_command, ctrl_c_twice, ctrl_d };
     for (std.enums.values(Gesture)) |gesture| {
-        errdefer std.debug.print("gesture: {s}\n", .{@tagName(gesture)});
+        errdefer std.debug.print("gesture: {s}\n", .{fleet_profile.tagName(gesture)});
         var fixture: NullSinkApp = undefined;
         try fixture.init(std.testing.allocator);
         defer fixture.deinit();
@@ -13019,7 +13028,7 @@ test "a list's highlighted row stays with its own agent's draft through every ki
     };
     for (std.enums.values(Path)) |path| {
         for (std.enums.values(Kind)) |kind| {
-            errdefer std.debug.print("path={s} kind={s}\n", .{ @tagName(path), @tagName(kind) });
+            errdefer std.debug.print("path={s} kind={s}\n", .{ fleet_profile.tagName(path), fleet_profile.tagName(kind) });
             var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
             defer sink.close(io_mod.getIo());
             var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
@@ -13214,7 +13223,7 @@ test "a hidden agent's draft lists take a Ctrl+V image as the same edit on scree
         }
     };
     for (std.enums.values(Kind)) |kind| {
-        errdefer std.debug.print("kind={s}\n", .{@tagName(kind)});
+        errdefer std.debug.print("kind={s}\n", .{fleet_profile.tagName(kind)});
         const on_screen = try Run.paste(kind, false);
         const hidden = try Run.paste(kind, true);
         try Seen.expectSame(&on_screen, &hidden);
@@ -13409,7 +13418,7 @@ fn expectSkillHighlightStaysWithDraft(path: SkillListSwitch) !void {
     }
     defer app.main_agent.session_persistence.subagent_host = null;
     const runtime = App.AgentsAppRuntime;
-    const label = @tagName(path);
+    const label = fleet_profile.tagName(path);
 
     try sendTerminalBytes(&app, "use $sk");
     try expectTextNamed(label, "main's list first", "sk-alpha", shownSkillHighlight(&app));
@@ -13540,7 +13549,7 @@ fn expectDroppedSkillHighlightsFirstRow(when: SkillDropped) !void {
     // Main comes back before the children are freed, even after a failed check.
     defer App.AgentsAppRuntime.show(&app, null) catch {};
     const child = try addTestChildAgent(&app, "child-1");
-    const label = @tagName(when);
+    const label = fleet_profile.tagName(when);
     const without_gamma = [_]skill_runtime.Skill{ sk_skills[0], sk_skills[1] };
     app.skills.items = @constCast(&sk_skills);
     try sendTerminalBytes(&app, "use $sk\x1b[B\x1b[B");
@@ -13633,7 +13642,7 @@ fn expectGoneSkillListKeepsNothing(gone: SkillListGone) !void {
     defer app.input_runtime.deinit(alloc);
     defer App.AgentsAppRuntime.deinitChildren(&app);
     defer app.skills.items = &.{};
-    const label = @tagName(gone);
+    const label = fleet_profile.tagName(gone);
     const input = &app.input_runtime;
     app.skills.items = @constCast(&sk_skills);
     try sendTerminalBytes(&app, "use $sk\x1b[B\x1b[B");
@@ -21886,7 +21895,7 @@ test "Ctrl+C, Ctrl+D or Esc that closes a query menu or help traces the close on
     defer alloc.free(root);
     for (std.enums.values(Menu)) |menu| {
         for (keys) |key| {
-            const trace_path = try alloc.print("{s}/{s}-{s}.log", .{ root, @tagName(menu), key.reason });
+            const trace_path = try alloc.print("{s}/{s}-{s}.log", .{ root, fleet_profile.tagName(menu), key.reason });
             defer alloc.free(trace_path);
             debug_trace.resetForTest();
             defer debug_trace.resetForTest();
@@ -21946,7 +21955,7 @@ test "Ctrl+C, Ctrl+D or Esc that closes a query menu or help traces the close on
             });
             defer alloc.free(line);
             std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, "menu closed and its query cleared")) catch |err| {
-                std.debug.print("menu={s} key={s} trace:\n{s}\n", .{ @tagName(menu), key.reason, trace });
+                std.debug.print("menu={s} key={s} trace:\n{s}\n", .{ fleet_profile.tagName(menu), key.reason, trace });
                 return err;
             };
             try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, line));

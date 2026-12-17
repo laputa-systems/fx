@@ -2,6 +2,7 @@ const std = @import("std");
 const token_file = @import("../gateway_endpoint/gateway_endpoint.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const request_fragment = @import("request_fragment.zig");
+const fleet_profile = @import("fleet_profile.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const mod_program = @import("../shared/mod_program.zig");
@@ -51,6 +52,12 @@ pub const ParseError = Allocator.Error || error{
     ReservedHeader,
     InvalidTimeout,
     InvalidConnectionOption,
+    FleetConnectionNotApproved,
+    FleetProtocolNotApproved,
+    FleetEndpointNotApproved,
+    FleetAuthNotApproved,
+    FleetRequestShapeNotApproved,
+    FleetConstraintNotApproved,
 };
 
 pub const Protocol = enum {
@@ -313,7 +320,7 @@ fn leave(at: ?*FailurePath) void {
 
 // `model_provider.zig` imports this file, so the advice spells the providers
 // out; a test keeps them in the catalog's order.
-const reserved_provider_advice = "gateway, google, codex, and grok are fx's own providers; give the connection another name";
+const reserved_provider_advice = if (fleet_profile.enabled) "this name is not approved for a configured connection; use opencode-go, openrouter, or omlx" else "gateway, google, codex, and grok are fx's own providers; give the connection another name";
 
 /// What the person does about a setting fx refused with `err`, or null when
 /// `err` is not one the settings parser returns.
@@ -341,6 +348,12 @@ pub fn failure_advice(err: anyerror) ?[]const u8 {
         error.InvalidModelId => "a model id is text with no control characters and no spaces at either end",
         error.InvalidModelMetadata => "fx can't use this value; fx.sh/docs/configure-fx/custom-model-connections lists each field",
         error.InvalidRequestFields => "request fields are a JSON object with non-empty keys, nested at most 16 deep",
+        error.FleetConnectionNotApproved => "the fleet profile admits only the opencode-go, openrouter, and omlx connections",
+        error.FleetProtocolNotApproved => "the fleet profile admits only the openai-chat-completions protocol",
+        error.FleetEndpointNotApproved => "the fleet profile admits only the approved opencode-go, openrouter, and loopback omlx base_url values",
+        error.FleetAuthNotApproved => "the fleet profile admits omlx only without credentials; use auth type none",
+        error.FleetRequestShapeNotApproved => "the fleet profile admits request fields only as a provider routing object",
+        error.FleetConstraintNotApproved => "the fleet profile admits only the five provider routing constraints zdr, data_collection, require_parameters, allow_fallbacks, and max_price with their expected types",
         error.LimitExceeded => "this is over fx's limit; make it shorter, or use fewer entries",
         else => null,
     };
@@ -493,6 +506,14 @@ pub const Registry = struct {
         self.* = .{};
     }
 
+    pub fn requireFleetApproved(self: Registry) fleet_profile.AdmissionError!void {
+        if (!fleet_profile.enabled) return;
+        for (self.definitions) |definition| {
+            try fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url);
+            if (fleet_profile.isOmlx(definition.id) and definition.auth != .none) return error.FleetAuthNotApproved;
+        }
+    }
+
     /// Returns a borrow valid until registry teardown. IDs are case-sensitive.
     pub fn get(self: Registry, id: []const u8) ?*const Definition {
         if (id.len > max_id_bytes) return null;
@@ -520,9 +541,13 @@ fn parse_definition(owned: Allocator, id: []const u8, value: std.json.Value, at:
     if (url != .string) return error.InvalidBaseUrl;
     const normalized = try validate_url(url.string);
     leave(at);
+    try fleet_profile.approvedConnection(id, @tagName(protocol), url.string);
     enter(at, "auth");
     const auth = try parse_auth(owned, try required(value, "auth"), at, if (mod_source) |src| src.dir else null);
     leave(at);
+    if (comptime fleet_profile.enabled) {
+        if (fleet_profile.isOmlx(id) and auth != .none) return error.FleetAuthNotApproved;
+    }
     var mode: ToolChoiceMode = .omit;
     if (value.object.get("tool_choice_mode")) |choice| {
         enter(at, "tool_choice_mode");
@@ -545,10 +570,10 @@ fn parse_definition(owned: Allocator, id: []const u8, value: std.json.Value, at:
     var model_defaults: ?ModelMetadata = null;
     if (value.object.get("model_defaults")) |defaults| {
         enter(at, "model_defaults");
-        model_defaults = try parse_model(owned, protocol, "", defaults, at);
+        model_defaults = try parse_model(owned, id, protocol, "", defaults, at);
         leave(at);
     }
-    const model_metadata = if (value.object.get("model_metadata")) |metadata| try parse_metadata(owned, protocol, metadata, at) else &.{};
+    const model_metadata = if (value.object.get("model_metadata")) |metadata| try parse_metadata(owned, id, protocol, metadata, at) else &.{};
     // check_alloc_literals: `owned` is the definitions' arena that `parse_definition`'s callers pass.
     return .{
         .id = try owned.dupe(u8, id),
@@ -580,7 +605,9 @@ fn optional_model(owned: Allocator, parent: std.json.Value, key: []const u8, at:
 
 /// `owned` is the registry's arena; the returned slices live there.
 fn parse_auth(owned: Allocator, value: std.json.Value, at: ?*FailurePath, mod_dir: ?[]const u8) ParseError!Auth {
-    if (value == .object and value.object.contains("file")) {
+    if (comptime fleet_profile.enabled) {
+        if (value == .object and value.object.contains("file")) return error.InvalidAuth;
+    } else if (value == .object and value.object.contains("file")) {
         if (mod_dir != null or @import("build_options").libfx) return error.InvalidAuth;
         const name = token_file.parseBearerFile(value) orelse return error.InvalidAuth;
         return .{ .bearer_file = try owned.dupe(u8, name) };
@@ -720,7 +747,7 @@ fn timeout(parent: std.json.Value, key: []const u8, at: ?*FailurePath) ParseErro
     return @intCast(present.integer);
 }
 
-fn parse_metadata(owned: Allocator, protocol: Protocol, value: std.json.Value, at: ?*FailurePath) ParseError![]const ModelMetadata {
+fn parse_metadata(owned: Allocator, connection_id: []const u8, protocol: Protocol, value: std.json.Value, at: ?*FailurePath) ParseError![]const ModelMetadata {
     enter(at, "model_metadata");
     if (value != .object) return error.InvalidObject;
     if (value.object.count() > max_models) return error.LimitExceeded;
@@ -730,14 +757,14 @@ fn parse_metadata(owned: Allocator, protocol: Protocol, value: std.json.Value, a
     while (iterator.next()) |entry| : (index += 1) {
         enter(at, entry.key_ptr.*);
         try validate_model_id(entry.key_ptr.*);
-        models[index] = try parse_model(owned, protocol, entry.key_ptr.*, entry.value_ptr.*, at);
+        models[index] = try parse_model(owned, connection_id, protocol, entry.key_ptr.*, entry.value_ptr.*, at);
         leave(at);
     }
     leave(at);
     return models;
 }
 
-fn parse_model(owned: Allocator, protocol: Protocol, id: []const u8, metadata: std.json.Value, at: ?*FailurePath) ParseError!ModelMetadata {
+fn parse_model(owned: Allocator, connection_id: []const u8, protocol: Protocol, id: []const u8, metadata: std.json.Value, at: ?*FailurePath) ParseError!ModelMetadata {
     try check_fields(metadata, &.{ "context_window", "max_output_tokens", "supports_tool_use", "supports_vision", "output_limit_field", "request", "reasoning_efforts" }, at);
     const context = try positive_limit(metadata, "context_window", at);
     const output = try positive_limit(metadata, "max_output_tokens", at);
@@ -757,13 +784,14 @@ fn parse_model(owned: Allocator, protocol: Protocol, id: []const u8, metadata: s
     var request: ?request_fragment.Fragment = null;
     if (metadata.object.get("request")) |fields| {
         enter(at, "request");
+        try validateFleetRequestFields(connection_id, fields, at);
         request = try parse_fragment(owned, fields, fx_fields, at);
         leave(at);
     }
     var efforts: ?[]const EffortLevel = null;
     if (metadata.object.get("reasoning_efforts")) |levels| {
         enter(at, "reasoning_efforts");
-        efforts = try parse_efforts(owned, levels, fx_fields, at);
+        efforts = try parse_efforts(owned, connection_id, levels, fx_fields, at);
         leave(at);
     }
     // check_alloc_literals: `owned` is the definitions' arena that `parse_definition`'s callers pass.
@@ -779,7 +807,7 @@ fn parse_model(owned: Allocator, protocol: Protocol, id: []const u8, metadata: s
     };
 }
 
-fn parse_efforts(owned: Allocator, value: std.json.Value, fx_fields: []const []const u8, at: ?*FailurePath) ParseError![]const EffortLevel {
+fn parse_efforts(owned: Allocator, connection_id: []const u8, value: std.json.Value, fx_fields: []const []const u8, at: ?*FailurePath) ParseError![]const EffortLevel {
     if (value != .object) return error.InvalidObject;
     if (value.object.count() > max_effort_levels) return error.LimitExceeded;
     const levels = try owned.alloc(EffortLevel, value.object.count());
@@ -788,6 +816,7 @@ fn parse_efforts(owned: Allocator, value: std.json.Value, fx_fields: []const []c
     while (iterator.next()) |entry| : (index += 1) {
         enter(at, entry.key_ptr.*);
         try validate_effort_name(entry.key_ptr.*);
+        try validateFleetRequestFields(connection_id, entry.value_ptr.*, at);
         // check_alloc_literals: `owned` is the definitions' arena that `parse_definition`'s callers pass.
         levels[index] = .{
             .name = try owned.dupe(u8, entry.key_ptr.*),
@@ -796,6 +825,50 @@ fn parse_efforts(owned: Allocator, value: std.json.Value, fx_fields: []const []c
         leave(at);
     }
     return levels;
+}
+
+fn validateFleetRequestFields(connection_id: []const u8, value: std.json.Value, at: ?*FailurePath) ParseError!void {
+    if (comptime !fleet_profile.enabled) return;
+    if (!fleet_profile.isOpenRouter(connection_id)) return;
+    if (value != .object) return error.InvalidRequestFields;
+    var iterator = value.object.iterator();
+    while (iterator.next()) |entry| {
+        enter(at, entry.key_ptr.*);
+        if (!std.mem.eql(u8, entry.key_ptr.*, "provider")) {
+            leave(at);
+            return error.FleetRequestShapeNotApproved;
+        }
+        const routing = entry.value_ptr.*;
+        if (routing != .object) {
+            leave(at);
+            return error.FleetRequestShapeNotApproved;
+        }
+        var fields = routing.object.iterator();
+        while (fields.next()) |field| {
+            enter(at, field.key_ptr.*);
+            if (!fleet_profile.approvedOpenRouterConstraint(field.key_ptr.*)) {
+                leave(at);
+                leave(at);
+                return error.FleetConstraintNotApproved;
+            }
+            const field_value = field.value_ptr.*;
+            const valid = if (std.mem.eql(u8, field.key_ptr.*, "zdr") or
+                std.mem.eql(u8, field.key_ptr.*, "require_parameters") or
+                std.mem.eql(u8, field.key_ptr.*, "allow_fallbacks"))
+                field_value == .bool
+            else if (std.mem.eql(u8, field.key_ptr.*, "data_collection"))
+                field_value == .string
+            else
+                field_value == .object;
+            if (!valid) {
+                leave(at);
+                leave(at);
+                return error.FleetConstraintNotApproved;
+            }
+            leave(at);
+        }
+        leave(at);
+    }
 }
 
 /// A request fragment; when a key is refused, `at` ends at that key.
@@ -855,7 +928,7 @@ fn required(value: std.json.Value, name: []const u8) ParseError!std.json.Value {
 
 /// Built-in provider names added after custom connections shipped; skipped
 /// with a non-fatal warning in saved `providers` so existing files stay usable.
-pub const late_reserved_ids = [_][]const u8{"google"};
+pub const late_reserved_ids: []const []const u8 = if (fleet_profile.enabled) &.{} else &.{"google"};
 
 pub fn late_reserved_name(id: []const u8) ?[]const u8 {
     for (late_reserved_ids) |reserved| {
@@ -876,8 +949,10 @@ pub fn validate_id(id: []const u8) error{ LimitExceeded, InvalidProviderId, Rese
     for (id) |byte| {
         if (!std.ascii.isAlphanumeric(byte) and byte != '_' and byte != '-') return error.InvalidProviderId;
     }
-    for ([_][]const u8{ "gateway", "codex", "grok" }) |reserved| {
-        if (std.ascii.eqlIgnoreCase(id, reserved)) return error.ReservedProviderId;
+    if (comptime !fleet_profile.enabled) {
+        for ([_][]const u8{ "gateway", "codex", "grok" }) |reserved| {
+            if (std.ascii.eqlIgnoreCase(id, reserved)) return error.ReservedProviderId;
+        }
     }
 }
 
@@ -1896,5 +1971,49 @@ test "the reserved-name advice names fx's providers in catalog order, for settin
         for (provider_catalog.provider_names) |name| {
             at = (std.mem.findPos(u8, advice, at, name) orelse return error.TestUnexpectedResult) + name.len;
         }
+    }
+}
+
+
+test "fleet profile admits only approved connections and OpenRouter request constraints" {
+    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var approved = try Registry.parse_json(alloc,
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}},
+        \\ "openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"none"},
+        \\   "model_defaults":{"request":{"provider":{"zdr":true,"data_collection":"deny","require_parameters":true,"allow_fallbacks":false,"max_price":{"prompt":0.1}}}}},
+        \\ "omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},
+        \\   "model_defaults":{"request":{"temperature":1.0,"top_p":0.95,"top_k":20,"preserve_thinking":true}}}}
+    );
+    defer approved.deinit(alloc);
+    try approved.requireFleetApproved();
+    try std.testing.expect(approved.get("opencode-go") != null);
+    try std.testing.expect(approved.get("openrouter") != null);
+    try std.testing.expect(approved.get("omlx") != null);
+
+    const rejected = [_]struct { json: []const u8, err: ParseError }{
+        .{ .json = "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .err = error.FleetConnectionNotApproved },
+        .{ .json = "{\"openrouter\":{\"protocol\":\"openai-responses\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"none\"}}}", .err = error.FleetProtocolNotApproved },
+        .{ .json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1/\",\"auth\":{\"type\":\"none\"}}}", .err = error.FleetEndpointNotApproved },
+        .{ .json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"bearer\",\"file\":\"key\"}}}", .err = error.InvalidAuth },
+        .{ .json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"none\"},\"model_defaults\":{\"request\":{\"provider\":{\"order\":[\"x\"]}}}}}", .err = error.FleetConstraintNotApproved },
+        .{ .json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"none\"},\"model_defaults\":{\"request\":{\"temperature\":0.2}}}}", .err = error.FleetRequestShapeNotApproved },
+        .{ .json = "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://100.64.0.5:8000/v1\",\"auth\":{\"type\":\"none\"}}}", .err = error.InsecureBaseUrl },
+        .{ .json = "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://100.64.0.5:8000/v1\",\"auth\":{\"type\":\"none\"}}}", .err = error.FleetEndpointNotApproved },
+        .{ .json = "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://omlx.example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .err = error.FleetEndpointNotApproved },
+        .{ .json = "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"OMLX_KEY\"}}}", .err = error.FleetAuthNotApproved },
+    };
+    for (rejected) |case| {
+        try std.testing.expectError(case.err, Registry.parse_json(alloc, case.json));
+    }
+    var bearer = try Registry.parse_json(alloc,
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"bearer","env":"OPENCODE_API_KEY"}}}
+    );
+    defer bearer.deinit(alloc);
+    try bearer.requireFleetApproved();
+    for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |name| {
+        const json = try std.fmt.allocPrint(alloc, "{{\"{s}\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{{\"type\":\"none\"}}}}}}", .{name});
+        defer alloc.free(json);
+        try std.testing.expectError(error.FleetConnectionNotApproved, Registry.parse_json(alloc, json));
     }
 }

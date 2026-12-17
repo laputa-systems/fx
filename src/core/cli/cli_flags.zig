@@ -7,6 +7,7 @@
 //! another, the last one wins, and each command validates its own values.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const builtin_commands = @import("../../builtins/commands.zig");
 const command_specs = @import("../slash_commands/command_specs.zig");
@@ -40,7 +41,7 @@ pub fn idTable(comptime Id: type, comptime docs: PackedOptionList) [docs.items.l
                 table[index] = null;
                 continue;
             }
-            const id = std.meta.stringToEnum(Id, fieldName(name)) orelse
+            const id = fleet_profile.stringToEnum(Id, fieldName(name)) orelse
                 @compileError("no " ++ @typeName(Id) ++ " field for " ++ name);
             table[index] = id;
             used[@backingInt(id)] = true;

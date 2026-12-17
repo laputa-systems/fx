@@ -4,6 +4,7 @@
 //! fx-compactor as its model caller.
 
 const std = @import("std");
+const fleet_profile = @import("../../config/fleet_profile.zig");
 const observation = @import("observation.zig");
 const model_call_record = @import("model_call_record.zig");
 const agent_stream_provider = @import("../stream_provider.zig");
@@ -211,7 +212,7 @@ fn sendAndRead(alloc: Allocator, request: Request) Error!Outcome {
             const masked = try text_utils.maskSecretsCutShort(mask_arena.allocator(), detail);
             var detail_buf: [512]u8 = undefined;
             const safe_detail = debug_trace.preview(debug_trace.terminalPreview(&detail_buf, masked), 240);
-            var outcome = try failed(alloc, .provider, "kind={s} detail={s}", .{ @tagName(failure.kind), safe_detail });
+            var outcome = try failed(alloc, .provider, "kind={s} detail={s}", .{ fleet_profile.tagName(failure.kind), safe_detail });
             outcome.failed.unauthorized = failure.kind == .unauthorized;
             outcome.failed.renews_credential_on_replay = failure.renews_credential_on_replay;
             outcome.failed.context_overflow = agent_stream_provider.isContextOverflow(failure) or
@@ -232,7 +233,7 @@ fn sendAndRead(alloc: Allocator, request: Request) Error!Outcome {
     if (!capture.saw_content) if (completion.content) |content| capture.append(content) catch return error.OutOfMemory;
     if (capture.saw_tool_call or completion.tool_calls.len > 0) return failed(alloc, .tool_call, "", .{});
     if (completion.finish_reason != .stop) {
-        return failed(alloc, .incomplete, "finish_reason={s} bytes={d}", .{ if (completion.finish_reason) |reason| @tagName(reason) else "missing", capture.text.items.len });
+        return failed(alloc, .incomplete, "finish_reason={s} bytes={d}", .{ if (completion.finish_reason) |reason| fleet_profile.tagName(reason) else "missing", capture.text.items.len });
     }
     if (capture.observed_bytes > capture.text.items.len or !std.unicode.utf8ValidateSlice(capture.text.items)) {
         return failed(alloc, .truncated, "bytes={d}", .{capture.observed_bytes});
@@ -503,7 +504,7 @@ pub const CompactorCaller = struct {
                     const left = projected.content orelse "";
                     const right = message.content orelse "";
                     return providerFailed(alloc, .provider, "kind=prefix_mismatch index={d} roles={s}/{s} content_bytes={d}/{d} first_diff={d} replay={}/{}", .{
-                        index,                             @tagName(projected.role),        @tagName(message.role),
+                        index,                             fleet_profile.tagName(projected.role),        fleet_profile.tagName(message.role),
                         left.len,                          right.len,                       std.mem.findDiff(u8, left, right) orelse 0,
                         projected.provider_replay != null, message.provider_replay != null,
                     });
@@ -633,7 +634,7 @@ pub const CompactorCaller = struct {
                     return .updates_refused;
                 }
                 const reason: compactor.FailureReason = if (agent_stream_provider.isContextOverflow(failure)) .overflow else .provider;
-                return .{ .reply = try providerFailed(alloc, reason, "kind={s}", .{@tagName(failure.kind)}) };
+                return .{ .reply = try providerFailed(alloc, reason, "kind={s}", .{fleet_profile.tagName(failure.kind)}) };
             },
             .completed => |completed| completed.completion,
         };
@@ -645,7 +646,7 @@ pub const CompactorCaller = struct {
         // Anthropic ends a compaction with its own stop reason, which reads
         // as `other`; OpenAI's ends as a normal stop.
         if (completion.finish_reason != .stop and completion.finish_reason != .other) {
-            return .{ .reply = try providerFailed(alloc, .incomplete, "finish_reason={s}", .{if (completion.finish_reason) |reason| @tagName(reason) else "missing"}) };
+            return .{ .reply = try providerFailed(alloc, .incomplete, "finish_reason={s}", .{if (completion.finish_reason) |reason| fleet_profile.tagName(reason) else "missing"}) };
         }
         const parts = completion.provider_state_json orelse return .{ .reply = try providerFailed(alloc, .provider, "kind=no_block", .{}) };
         const text = completion.content orelse "";
@@ -654,7 +655,7 @@ pub const CompactorCaller = struct {
         // content or signed text, would fail every later request (FXC-4524).
         const expected = conversation.provider_options.compaction orelse return .{ .reply = try providerFailed(alloc, .provider, "kind=unsupported model={s}", .{self.model}) };
         if (!self.stream_provider.holdsCompactionBlock(alloc, expected, parts, text)) {
-            return .{ .reply = try providerFailed(alloc, .provider, "kind=no_block expected={s} parts_bytes={d} text_bytes={d}", .{ @tagName(expected), parts.len, text.len }) };
+            return .{ .reply = try providerFailed(alloc, .provider, "kind=no_block expected={s} parts_bytes={d} text_bytes={d}", .{ fleet_profile.tagName(expected), parts.len, text.len }) };
         }
         if (!std.unicode.utf8ValidateSlice(text)) return .{ .reply = try providerFailed(alloc, .truncated, "bytes={d}", .{text.len}) };
         compactor.traceLog(false, "provider compaction block model={s} text_bytes={d} parts_bytes={d} input_tokens={any} cache_read_tokens={any}", .{ self.model, text.len, parts.len, completion.usage.input_tokens, completion.usage.cache_read_tokens });
