@@ -56,6 +56,7 @@ const permission_prompter = @import("../core/permissions/permission_prompter.zig
 const mcp_call_capability = @import("../core/tool_bridge/tool_bridge.zig").capability;
 const mcp_call_bridge = @import("../core/tool_bridge/tool_bridge.zig").bridge;
 const session_codec = @import("../core/session/session_codec.zig");
+const session_usage = @import("../core/session_usage/session_usage.zig");
 const session_store = @import("../core/session/session_store.zig");
 const session_adapter = @import("../core/session/session_adapter.zig");
 const session_sink = @import("../core/session/session_sink.zig");
@@ -1339,6 +1340,7 @@ const AcpContext = struct {
             .tool_registry = self.toolRegistry(),
             .host_tool_provider = hostToolProvider(self.state),
             .permission_reviewer_provider = self.state.cfg.provider_set.select(route.provider).permission_reviewer,
+            .usage_sink = .{ .context = @ptrCast(self), .record_fn = SessionCallbacks.replyUsage },
             .auto_classifier = self.auto_classifier,
             .subagent_host = self.state.subagent_host,
             .subagent_caller_id = session.session_id,
@@ -2494,9 +2496,6 @@ fn handleManualCompact(
             compact_usage.reasoning_tokens != null)
         {
             usage_total.add(compact_usage);
-            SessionCallbacks.replyUsage(@ptrCast(&ctx), .{ .usage = compact_usage }) catch |err| {
-                debug_trace.logf("session", "event=manual_compact_usage_record_failed surface=acp err={s}", .{@errorName(err)});
-            };
         }
     }
 
@@ -2518,6 +2517,7 @@ fn handleManualCompact(
         .capabilities_context = deps.ctx,
         .capabilities_fn = deps.available_model_capabilities,
         .usage_total = &compact_usage,
+        .usage_sink = if (deps.record_usage) |record_fn| .{ .context = deps.ctx, .record_fn = record_fn } else null,
         .renewal_deps = &deps,
     };
     defer summary_model.deinit();
@@ -2628,7 +2628,7 @@ fn handleRename(
     var generated: ?[]u8 = null;
     defer if (generated) |title| alloc.free(title);
     const raw_title = if (std.mem.trim(u8, after_name, " \t\r\n").len > 0) after_name else named: {
-        switch (try titleFromRecentMessages(state, alloc, session, launch_sign_in_failure)) {
+        switch (try titleFromRecentMessages(state, alloc, session, launch_sign_in_failure, &ctx)) {
             .title => |title| generated = title,
             .cancelled => return .{ .stop_reason = .cancelled },
             .kept => |kept| {
@@ -2741,6 +2741,7 @@ fn titleFromRecentMessages(
     alloc: Allocator,
     session: *server.ActiveSessionState,
     launch_sign_in_failure: ?anyerror,
+    ctx: *AcpContext,
 ) !RecentTitle {
     const excerpt = try session_title_generation.recentMessagesExcerpt(alloc, session.session_rt.agent.history.items) orelse
         return .{ .kept = .{ .why = session_title_generation.nothing_to_name_text } };
@@ -2754,8 +2755,16 @@ fn titleFromRecentMessages(
         .ready => |ready| ready,
         .unavailable => |why| return .{ .kept = .{ .why = why } },
     };
+    var usage_receipt: ?session_usage.Receipt = null;
+    defer if (usage_receipt) |receipt| {
+        const reply = receipt.reply(session.provider.label(), types.billingOf(session.credential_source));
+        SessionCallbacks.replyUsage(@ptrCast(ctx), reply) catch |err| {
+            debug_trace.logf("session", "event=title_usage_record_failed surface=acp err={s}", .{@errorName(err)});
+        };
+    };
     const outcome = try session_title_generation.run(alloc, .{
         .stream_provider = call.stream,
+        .provider = session.provider,
         .model = call.model,
         .api_key = session.api_key,
         .credential_source = session.credential_source,
@@ -2767,6 +2776,7 @@ fn titleFromRecentMessages(
         .cancel_flag = &session.cancel_flag,
         .shared_sign_in = auth_runtime.SharedSignIn.forSource(session.credential_source, session.account_id, state.gateway_team),
         .gateway_routing = .on(session.provider, session.turn_settings.provider_order, session.turn_settings.provider_strict),
+        .usage_out = &usage_receipt,
     });
     return switch (outcome) {
         .generated => |title| .{ .title = title },
@@ -3382,6 +3392,7 @@ fn maybeStartAcpTitleTask(
         .observer = observer,
         .session_id = session_id,
         .model = call.model,
+        .provider = session.provider,
         .prompt_excerpt = excerpt,
         .api_key = if (session.api_key.len > 0) session.api_key else null,
         .gateway_team = state.gateway_team,
@@ -3490,21 +3501,29 @@ fn completeAcpTitleTask(state: *server.ServerState, session: *server.ActiveSessi
     session.title_task = null;
     defer task.destroy();
     task.joinOrCancel(&session.cancel_flag, session_title_generation.after_turn_grace_ms);
-    const title = task.takeTitle() orelse return;
-    defer std.heap.c_allocator.free(title);
+    const reply = task.takeReply();
+    const title = task.takeTitle();
+    defer if (title) |value| std.heap.c_allocator.free(value);
     session.session_write_mutex.lockUncancelable(io_mod.getIo());
     defer session.session_write_mutex.unlock(io_mod.getIo());
-    if (session.sink.id()) |stored_id| {
-        if (!std.mem.eql(u8, stored_id, task.session_id)) {
-            debug_trace.logf("session", "event=title_generation_apply result=dropped reason=session_changed session={s}", .{task.session_id});
-            return;
-        }
-        const installed = session.sink.generatedTitle(session.session_rt.agent.history.items, title) catch |err| {
-            debug_trace.logf("session", "event=title_generation_apply result=failed session={s} err={s}", .{ task.session_id, @errorName(err) });
-            return;
-        };
-        if (installed) debug_trace.logf("session", "event=title_generation_apply result=installed session={s}", .{task.session_id});
+    const stored_id = session.sink.id() orelse {
+        if (reply != null) debug_trace.logf("session", "event=title_usage_not_saved reason=no_session surface=acp session={s}", .{task.session_id});
+        return;
+    };
+    if (!std.mem.eql(u8, stored_id, task.session_id)) {
+        debug_trace.logf("session", "event=title_generation_apply result=dropped reason=session_changed session={s}", .{task.session_id});
+        if (reply != null) debug_trace.logf("session", "event=title_usage_not_saved reason=session_changed surface=acp session={s}", .{task.session_id});
+        return;
     }
+    if (reply) |usage| session.sink.replyUsage(usage) catch |err| {
+        debug_trace.logf("session", "event=title_usage_record_failed surface=acp err={s}", .{@errorName(err)});
+    };
+    const value = title orelse return;
+    const installed = session.sink.generatedTitle(session.session_rt.agent.history.items, value) catch |err| {
+        debug_trace.logf("session", "event=title_generation_apply result=failed session={s} err={s}", .{ task.session_id, @errorName(err) });
+        return;
+    };
+    if (installed) debug_trace.logf("session", "event=title_generation_apply result=installed session={s}", .{task.session_id});
 }
 
 pub fn runSubagentChild(
@@ -12758,6 +12777,92 @@ test "ACP /compact failure text is the terminal app's for the same failure" {
         .{ .err = error.Aborted, .text = "Compaction failed. Try /compact again." },
     };
     for (cases) |case| try std.testing.expectEqualStrings(case.text, manualCompactFailureMessage(case.err));
+}
+
+test "ACP manual compaction records each summary request with provider source and receipt" {
+    if (comptime host_target.is_wasm) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
+    defer alloc.free(workspace);
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+
+    var store = try session_adapter.Store.open(alloc, home);
+    defer store.deinit(alloc);
+    var state = try initTestAcpState(alloc, workspace, .auto);
+    defer state.deinit();
+    const Silent = struct {
+        fn write(_: ?*anyopaque, _: []const u8) !void {}
+    };
+    state.writer = jsonrpc.Writer.initCallback(null, Silent.write);
+    const Fake = struct {
+        fn stream(raw: ?*anyopaque, _: Allocator, request: agent_stream_provider.ModelRequest) anyerror!agent_stream_provider.Result {
+            _ = raw;
+            try request.admission.admit();
+            return .{ .completed = .{ .completion = .{
+                .content = "summary",
+                .finish_reason = .stop,
+                .generation_id = "gen_manual_compact",
+                .usage = .{ .input_tokens = 500, .output_tokens = 25, .cache_read_tokens = 400, .cache_write_tokens = 10, .reasoning_tokens = 5 },
+            } } };
+        }
+        fn capabilities(_: []const u8) model_capabilities.Capabilities {
+            return .{ .context_window = 1_000_000, .max_output_tokens = 16_000, .image_input_support = .non_native };
+        }
+    };
+    var fake: u8 = 0;
+    state.cfg.provider_set.gateway.agent_stream = .{ .context = &fake, .stream_fn = Fake.stream };
+    state.cfg.provider_set.gateway.fallback_model_capabilities_fn = Fake.capabilities;
+    const session_v2 = try session_adapter.Session.create(alloc, &store, home, .acp, .{
+        .preferences = .{ .model = @constCast("test-model"), .effort = .auto, .fast_mode = false },
+        .language = types.ConversationLanguage.default(),
+        .permission_state = .{},
+    });
+    state.active_session.?.sink = .{ .v2 = session_v2 };
+    try session_v2.beginTurn();
+    const session = &state.active_session.?;
+    const first_steps = try alloc.dupe(types.ToolExecutionStep, &.{.{ .assistant = try alloc.dupe(u8, "ran a tool") }});
+    try session.session_rt.agent.history.append(alloc, .{ .assistant = .{
+        .user = .{ .text = try alloc.dupe(u8, "first prompt") },
+        .assistant = try alloc.dupe(u8, "first answer"),
+        .execution = .{ .tool_steps = first_steps },
+    } });
+    try session.session_rt.appendAssistantHistoryTurn(alloc, "second prompt", "second answer");
+
+    var msg = jsonrpc.Message{ .id = .{ .integer = 1 }, .method = "session/prompt", .params_raw = null };
+    var prompt_input = ParsedPromptInput{ .text = try alloc.dupe(u8, "/compact") };
+    defer alloc.free(prompt_input.text);
+    var usage_total: types.Usage = .{};
+    const outcome = try handleManualCompact(&state, alloc, &msg, session, "code", .auto, &prompt_input, &usage_total);
+    try std.testing.expectEqual(TerminalOutcome{ .stop_reason = .end_turn }, outcome);
+    try std.testing.expectEqual(@as(?u64, 500), usage_total.input_tokens);
+    try std.testing.expectEqual(@as(?u64, 25), usage_total.output_tokens);
+    try std.testing.expectEqual(@as(?u64, 5), usage_total.reasoning_tokens);
+
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const raw = (try session_v2.handle.state(arena)).usage orelse return error.TestExpectedUsage;
+    const totals = try std.json.parseFromSliceLeaky(types.Usage, arena, raw, .{ .ignore_unknown_fields = true });
+    try std.testing.expectEqual(@as(?u64, 500), totals.input_tokens);
+    try std.testing.expectEqual(@as(?u64, 25), totals.output_tokens);
+    try std.testing.expect(std.mem.find(u8, raw, "\"gen_manual_compact\"") != null);
+    const saved = try session_usage.decode(arena, raw);
+    const provider_usage = switch (saved) {
+        .ledger => |ledger| ledger,
+        else => return error.TestExpectedProviderLedger,
+    };
+    try std.testing.expectEqual(@as(usize, 1), provider_usage.rows().len);
+    try std.testing.expectEqualStrings("gateway", provider_usage.rows()[0].provider());
+    try std.testing.expectEqual(@as(?session_usage.Billing, .metered), provider_usage.rows()[0].billing);
+    try std.testing.expectEqual(@as(u32, 1), provider_usage.total(0).requests);
+    try std.testing.expectEqual(@as(?u64, 500), provider_usage.total(0).usage.input_tokens);
+    try std.testing.expectEqual(@as(?u64, 25), provider_usage.total(0).usage.output_tokens);
+    try std.testing.expectEqual(@as(?u64, 400), provider_usage.total(0).usage.cache_read_tokens);
+    try std.testing.expectEqual(@as(?u64, 5), provider_usage.total(0).usage.reasoning_tokens);
 }
 
 test "only a prompt that sends a model request asks for one" {

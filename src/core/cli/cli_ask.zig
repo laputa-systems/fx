@@ -1478,6 +1478,7 @@ const AskContext = struct {
             .tool_registry = self.toolRegistry(),
             .subagent_host = self.subagent_host,
             .subagent_caller_id = self.activeSessionId(),
+            .usage_sink = .{ .context = @ptrCast(self), .record_fn = SessionCallbacks.replyUsage },
             .auto_classifier = self.admissionAutoClassifier(),
             .worker = &self.worker,
             .cancel_flag = self.cancelFlag(),
@@ -1581,6 +1582,7 @@ const AskContext = struct {
             .reviewer_model = self.turn_settings.review_model,
             .gateway_routing = .on(self.provider, self.turn_settings.provider_order, self.turn_settings.provider_strict),
             .cancel_flag = self.cancelFlag(),
+            .usage_sink = .{ .context = @ptrCast(self), .record_fn = SessionCallbacks.replyUsage },
         });
     }
 
@@ -3175,6 +3177,7 @@ fn maybeStartAskTitleTask(
     const task = session_title_generation.Task.create(.{
         .session_id = session_id,
         .model = title_model,
+        .provider = ctx.provider,
         .prompt_excerpt = excerpt,
         .api_key = if (ctx.api_key.len > 0) ctx.api_key else null,
         .gateway_team = ctx.gateway_team,
@@ -3202,6 +3205,16 @@ const title_exit_grace_ms: u32 = 0;
 fn completeAskTitleTask(ctx: *AskContext, task: *session_title_generation.Task) void {
     defer task.destroy();
     task.joinOrCancel(ctx.cancelFlag(), title_exit_grace_ms);
+    if (task.takeReply()) |reply| {
+        if (ctx.v2 != null and std.mem.eql(u8, ctx.activeSessionId() orelse "", task.session_id)) {
+            SessionCallbacks.replyUsage(@ptrCast(ctx), reply) catch |err| {
+                debug_trace.logf("session", "event=title_usage_record_failed surface=ask err={s}", .{@errorName(err)});
+            };
+        } else {
+            const reason = if (ctx.v2 == null) "no_session" else "session_changed";
+            debug_trace.logf("session", "event=title_usage_not_saved reason={s} surface=ask session={s}", .{ reason, task.session_id });
+        }
+    }
     const title = task.takeTitle() orelse return;
     defer std.heap.c_allocator.free(title);
     ctx.session_write_mutex.lockUncancelable(io_mod.getIo());

@@ -8,6 +8,8 @@ const debug_trace = @import("../../shared/debug_trace.zig");
 const image_attachments = @import("../../images/image_attachments.zig");
 const types = @import("../../shared/types.zig");
 const model_capabilities = @import("../../config/model_capabilities.zig");
+const model_provider = @import("../../config/model_provider.zig");
+const session_usage = @import("../../session_usage/session_usage.zig");
 const image_provider = @import("image_provider.zig");
 const tool_contracts = @import("tool_contracts.zig");
 const vision_contracts = @import("vision_contracts.zig");
@@ -47,6 +49,8 @@ pub const Config = struct {
     gateway_routing: model_capabilities.GatewayRouting = .{},
     /// The provider JSON parse tree lives here and is freed before each batch returns.
     scratch_allocator: Allocator = std.heap.c_allocator,
+    provider: model_provider.ProviderId = .gateway,
+    usage_sink: ?session_usage.Sink = null,
 };
 
 pub fn execute(
@@ -321,6 +325,8 @@ fn runBatchAttempt(
                 .description = vision_contracts.provider_response_format_description,
                 .schema = parsed_schema.value,
             },
+            .provider = config.provider,
+            .usage_sink = config.usage_sink,
         },
     ) catch |err| switch (err) {
         error.Cancelled => return error.Cancelled,

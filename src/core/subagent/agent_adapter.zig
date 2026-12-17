@@ -155,6 +155,7 @@ const Context = struct {
         result.interactive = false;
         result.questions_go_to_parent = true;
         result.remote_setup_allowed = false;
+        result.usage_sink = .{ .context = self, .record_fn = recordUsage };
         result.output_chunk_ctx = self;
         result.on_output_chunk = pushLiveOutputChunk;
         // A child's tool calls are no rows of the parent's, so neither are

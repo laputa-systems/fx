@@ -6865,16 +6865,14 @@ fn saveRunningCalls(
 fn disarmCacheWarming(deps: *const AgentRuntimeDeps) void {
     const warmer = deps.cache_warmer orelse return;
     warmer.disarm("request");
-    const usage = warmer.takeUsage() orelse return;
+    const reply = warmer.takeReply() orelse return;
     const record = deps.record_usage orelse {
         debug_trace.logf("cache_warming", "event=usage_not_saved reason=no_session read={d} write={d}", .{
-            usage.cache_read_tokens orelse 0, usage.cache_write_tokens orelse 0,
+            reply.usage.cache_read_tokens orelse 0, reply.usage.cache_write_tokens orelse 0,
         });
         return;
     };
-    // A ping is not yet tied to a request, so it counts in the session's
-    // totals only.
-    record(deps.ctx, .{ .usage = usage }) catch |err| {
+    record(deps.ctx, reply) catch |err| {
         debug_trace.logf("cache_warming", "event=usage_not_saved err={s}", .{@errorName(err)});
     };
 }
@@ -6882,6 +6880,7 @@ fn disarmCacheWarming(deps: *const AgentRuntimeDeps) void {
 const CacheWarmingRequest = struct {
     candidate: cache_warming.Candidate,
     provider: agent_stream_provider.Provider,
+    provider_id: model_provider.ProviderId = .gateway,
     body: ?[]const u8,
     session_id: ?[]const u8,
     agent_trace: agent_stream_provider.AgentTrace,
@@ -6906,6 +6905,7 @@ fn armCacheWarming(deps: *const AgentRuntimeDeps, request: CacheWarmingRequest) 
     };
     warmer.arm(.{
         .provider = request.provider,
+        .provider_id = request.provider_id,
         .model = request.candidate.model,
         .session_id = request.session_id,
         .agent_trace = request.agent_trace,
@@ -13770,6 +13770,8 @@ fn processQueuedPromptLoop(
                         .credential_source = job.credential_source,
                         .account_id = job.account_id,
                         .gateway_team = job.gateway_team,
+                        .usage_total = &agent.turn_usage,
+                        .usage_sink = if (deps.record_usage) |record_fn| .{ .context = deps.ctx, .record_fn = record_fn } else null,
                         .session_id = lifecycle.scope.session_id,
                         .agent_trace = lifecycle.agentTrace(),
                         .starts_user_turn = step == 0 and config.origin == .root,
@@ -14513,6 +14515,7 @@ fn processQueuedPromptLoop(
                         .model_has_efforts = request_capabilities.reasoning_efforts.len > 0,
                     },
                     .provider = deps.agent_stream_provider,
+                    .provider_id = job.provider,
                     .body = prepared_request_body,
                     .session_id = lifecycle.scope.session_id,
                     .agent_trace = lifecycle.agentTrace(),

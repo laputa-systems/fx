@@ -135,6 +135,16 @@ pub const Reply = struct {
     source: ?Source = null,
 };
 
+/// Where replies whose model call sits outside the agent turn loop go.
+pub const Sink = struct {
+    context: *anyopaque,
+    record_fn: *const fn (context: *anyopaque, reply: Reply) anyerror!void,
+
+    pub fn record(self: Sink, reply: Reply) anyerror!void {
+        return self.record_fn(self.context, reply);
+    }
+};
+
 /// One request's usage and price, with its id copied in, so it outlives the
 /// reply it came from: a transport that a stop ends after the reply's finish
 /// frees the reply and keeps this, and fx still records the request

@@ -8,6 +8,8 @@ The first fork commit establishes the charter, Linux-first CI scaffold, owned to
 
 2026-12-16 F0 baseline: owned Zig 0.17.1 (`laputa-systems/zig-build` `release-9572e4f3...`, verified through Buildlib) built host `darwin-arm64` locally and cross-compiled statically linked `x86_64-linux-musl` and `aarch64-linux-musl` with the CI CPU floors; the one-shot upstream Zig 0.17.1 comparison, local gate results, regenerated `actions.lock`, and remaining scaffold/gate follow-ups are in [the F0 baseline record](verification/fx-f0-baseline-2026-12-16.md). This is local proof, not qualification: `make lint` passed, `make test` had host PATH-sourced failures cleared by targeted reruns, `unit_test_shards check 3` fails on deleted workflow paths, Linux tests were not run natively, and retained gates remain F0 follow-up.
 
+2026-12-16 F2 usage accounting: automatic and manual compaction now record each summary request through the session provider ledger with provider/billing source and receipts, and automatic compaction counts in turn/prompt totals; cache warming, permission review, title generation, vision, retries and child calls are classified and attributed, with named residuals for warmer close, direct TypeSafe Jev, unsaved title sessions, provider search tool counters, and usr normalization aliases/compaction double counting. Evidence, per-path classification, ACP/CLI/usr reconciliation and local verification results are in [the F2 accounting record](verification/fx-f2-accounting-2026-12-16.md).
+
 ## Campaign: lean native FX for usr
 
 ### F0 — Baseline and owned toolchain

@@ -46,6 +46,7 @@ const subagent_refusal = @import("../subagent/refusal.zig");
 const subagent_tool_host = @import("../subagent/tool_host.zig");
 const subagent_tool_provider = @import("../subagent/tool_provider.zig");
 const session_runtime = @import("../session/session.zig");
+const session_usage = @import("../session_usage/session_usage.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
 const session_child_store = @import("../session/session_child_store.zig");
 const command_replay_store = @import("../session/command_replay_store.zig");
@@ -286,6 +287,7 @@ pub const Context = struct {
     /// The MCP servers the toolbox menu lists.
     toolbox_mcp_servers: []const []const u8 = &.{},
     permission_reviewer_provider: ?permission_auto_classifier.Provider = null,
+    usage_sink: ?session_usage.Sink = null,
     auto_classifier: permission_auto_classifier.Classifier =
         permission_auto_classifier.Classifier.disabled(),
     web_fetch_runtime: ?*web_fetch_runtime.Runtime = null,
@@ -440,6 +442,7 @@ pub const Context = struct {
             .reviewer_model = self.agent_settings.review_model,
             .gateway_routing = self.gatewayRouting(),
             .cancel_flag = self.cancel_flag,
+            .usage_sink = self.usage_sink,
         });
     }
 
@@ -2774,6 +2777,8 @@ fn executeVisionRequest(
             token_pass_team.modelForSideCall(.vision, state.runtime.model, image_provider.default_model)
         else
             state.runtime.provider_capabilities.vision_model orelse image_provider.default_model,
+        .provider = state.runtime.provider,
+        .usage_sink = state.runtime.usage_sink,
     };
     if (request.image_ids() != null) {
         if (authority != .ordinary) return error.InvalidVisionExecutionAuthority;
