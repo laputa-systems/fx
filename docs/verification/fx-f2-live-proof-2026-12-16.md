@@ -412,3 +412,61 @@ ignored/disposable).
 | Cache measured | Y | Per-request provider cache_read/reasoning for all 20 requests from ledger snapshots; steady-state turn median 73.91% (0% first turn), compaction median 70.42%, aggregate 51.94%; resume skipped/unmeasured |
 
 ACCEPTANCE: met — accounting reconciled Y; compaction live Y; cache measured Y
+
+## Follow-up fix (2026-12-16): fleet `fx ask --json` without `fx_search`
+
+Branch `lane/fx-f2-ask-fix`, base `52cc33ae9`, worktree
+`.work/wt/fx-f2-askfix` under the repository. No live inference was used for
+this fix.
+
+Root cause: `AskContext.init` in `src/core/cli/cli_ask.zig` unconditionally
+unwrapped `cfg.provider_set.gateway.fx_search.?`. Fleet's native provider set
+has an empty `.gateway` bundle (`src/builtins/providers.zig`), so that field
+is null. The ACP server already initializes its search runtime from the same
+optional field (`src/acp/server.zig`), and the interactive app already passes
+null in fleet (`src/main.zig`); the CLI ask init was the remaining unwrap.
+Only one non-test unwrap of `fx_search` existed in `src/` (the cli_ask init;
+the `src/acp/prompt.zig` one is inside a test helper).
+
+Fix: `AskContext.init` now passes `cfg.provider_set.gateway.fx_search` itself
+to `web_search_runtime.Runtime.init`, matching ACP. On fleet the configured
+provider bundle reports `capabilities.fx_search = false`, so the search tool
+stays absent (`web_search_backend == null`) and the run degrades to normal
+JSON output instead of panicking. Upstream's gateway bundle still supplies
+the provider and capability, so its ask path is unchanged. No profile gating
+or accounting code changed.
+
+Regression test: `fleet-profile fx ask JSON keeps well-formed output when
+fx_search is absent` in `src/core/cli/cli_ask.zig`. It runs `runWithDeps`
+with `--json --no-save hello` using a host-managed test credential. The
+absent case clears the gateway bundle and asserts `web_search_runtime.provider ==
+null`, `web_search_backend == null`, and a valid JSON result with exit code 0.
+On upstream it also runs a present case asserting the provider and search
+backend remain present and produces the same valid JSON. Under
+`-Dprofile=fleet` the test aborted with SIGABRT before the fix and passes
+after; it also passes under `-Dprofile=upstream`.
+
+Deterministic before/after repro (no live request; scratch `FX_HOME` copied
+from the generated settings shape with the provider command auth replaced by
+`exit 1`, empty scratch cwd, built with `-Doptimize=ReleaseSafe -Dprofile=fleet`):
+
+```sh
+ROOT="$PWD"
+mkdir -p .work/tmp/fx-f2-cli-ask-repro/fx-home .work/tmp/fx-f2-cli-ask-repro/work
+jaq '.providers["opencode-go"].auth.command = ["/bin/sh", "-c", "exit 1"]' \
+  ~/usr/tools/sync/fx-settings.json > .work/tmp/fx-f2-cli-ask-repro/fx-home/settings.json
+chmod 600 .work/tmp/fx-f2-cli-ask-repro/fx-home/settings.json
+(cd .work/tmp/fx-f2-cli-ask-repro/work && \
+  FX_HOME="$ROOT/.work/tmp/fx-f2-cli-ask-repro/fx-home" TMPDIR="$ROOT/.work/tmp" \
+  "$ROOT/.work/tmp/fx-fleet-after/bin/fx" ask --json -- hello)
+```
+
+| Build | Exit | Stdout | Stderr |
+| --- | ---: | --- | --- |
+| Fleet ReleaseSafe at base `52cc33ae9` (`fx-fleet-before`) | 134 (SIGABRT) | empty (0 bytes) | `panic: attempt to use null value`; stack tracing disabled |
+| Fleet ReleaseSafe with fix (`fx-fleet-after`) | 1 | 384 bytes, one JSON object with `"exit_code":1` and `"error":"ConfiguredCommandAuthFailed"` | one skill-catalog notice line |
+
+The fixed fleet binary now reports the offline auth failure as well-formed
+JSON instead of aborting. Verification run: fleet and upstream `zig build`
+exit 0; the regression test passes under both `-Dprofile=fleet` and
+`-Dprofile=upstream`; `make lint` passes.
