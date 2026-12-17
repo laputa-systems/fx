@@ -58,6 +58,8 @@ pub const ErrorCode = struct {
     pub const authentication_required: i64 = -32000;
     /// A turn stopped at the crash-loop guard (`recovery.crash_loop_notice`).
     pub const crash_loop: i64 = -32001;
+    /// A provider stream the reducer refused for conflicting identity.
+    pub const conflicting_identity: i64 = -32002;
     pub const internal_error: i64 = -32603;
     /// ACP's answer to a request that was cancelled before it did its work.
     pub const request_cancelled: i64 = -32800;
@@ -649,6 +651,14 @@ const ChunkedTestSource = struct {
 test "the crash-loop error code is an implementation-defined server error, not invalid params" {
     try std.testing.expect(ErrorCode.crash_loop >= -32099 and ErrorCode.crash_loop <= -32000);
     try std.testing.expect(ErrorCode.crash_loop != ErrorCode.invalid_params);
+}
+
+test "the conflicting-identity error code is a typed server error, not generic internal_error" {
+    try std.testing.expect(ErrorCode.conflicting_identity >= -32099 and ErrorCode.conflicting_identity <= -32000);
+    try std.testing.expect(ErrorCode.conflicting_identity != ErrorCode.internal_error);
+    try std.testing.expect(ErrorCode.conflicting_identity != ErrorCode.crash_loop);
+    try std.testing.expect(ErrorCode.conflicting_identity != ErrorCode.authentication_required);
+    try std.testing.expect(ErrorCode.conflicting_identity != ErrorCode.invalid_params);
 }
 
 test "an error code that ACP defines means in fx what ACP names it, and no two fx names share a code" {

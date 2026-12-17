@@ -196,7 +196,17 @@ test "a libfx prompt holds at most its limit of images and image bytes" {
     try std.testing.expect(!fitsLibfxPrompt(&over));
 }
 
+pub fn streamRejectionRpcError(err: anyerror) ?jsonrpc.RpcError {
+    if (err != error.ConflictingIdentity) return null;
+    return .{
+        .code = ErrorCode.conflicting_identity,
+        .message = "ConflictingIdentity",
+        .data = .{ .code = "conflicting_identity" },
+    };
+}
+
 fn promptExecutionFailure(err: anyerror) anyerror!TerminalOutcome {
+    if (streamRejectionRpcError(err)) |rpc_error| return .{ .rpc_error = rpc_error };
     return switch (err) {
         error.ModelImageCapabilityUnavailable,
         error.SubscriptionNativeImageUnavailable,
@@ -7467,6 +7477,25 @@ test "ACP ends a turn stopped at the crash-loop guard with the notice and its co
         },
         .stop_reason => return error.UnexpectedStopReason,
     }
+}
+
+test "ACP classifies a provider stream identity conflict as a typed stream rejection" {
+    const outcome = try promptExecutionFailure(error.ConflictingIdentity);
+    switch (outcome) {
+        .rpc_error => |rpc_error| {
+            try std.testing.expectEqual(ErrorCode.conflicting_identity, rpc_error.code);
+            try std.testing.expectEqualStrings("ConflictingIdentity", rpc_error.message);
+            try std.testing.expectEqualStrings("conflicting_identity", rpc_error.data.?.code);
+            try std.testing.expect(rpc_error.data.?.model == null);
+            try std.testing.expect(rpc_error.data.?.capability == null);
+        },
+        .stop_reason => return error.UnexpectedStopReason,
+    }
+    const classified = streamRejectionRpcError(error.ConflictingIdentity).?;
+    try std.testing.expectEqual(ErrorCode.conflicting_identity, classified.code);
+    try std.testing.expectEqualStrings("conflicting_identity", classified.data.?.code);
+    try std.testing.expect(streamRejectionRpcError(error.ProviderError) == null);
+    try std.testing.expectError(error.ProviderError, promptExecutionFailure(error.ProviderError));
 }
 
 test "ACP ends a turn whose compaction could not confirm its save by telling the client to reopen the session" {

@@ -8,6 +8,8 @@ The first fork commit establishes the charter, Linux-first CI scaffold, owned to
 
 2026-12-16 F0 baseline: owned Zig 0.17.1 (`laputa-systems/zig-build` `release-9572e4f3...`, verified through Buildlib) built host `darwin-arm64` locally and cross-compiled statically linked `x86_64-linux-musl` and `aarch64-linux-musl` with the CI CPU floors; the one-shot upstream Zig 0.17.1 comparison, local gate results, regenerated `actions.lock`, and remaining scaffold/gate follow-ups are in [the F0 baseline record](verification/fx-f0-baseline-2026-12-16.md). This is local proof, not qualification: `make lint` passed, `make test` had host PATH-sourced failures cleared by targeted reruns, `unit_test_shards check 3` fails on deleted workflow paths, Linux tests were not run natively, and retained gates remain F0 follow-up.
 
+2026-12-16 F2 stream diagnosis: the `openai-chat-completions` reducer audit and 10 benign plus 10 rejected provider-shaped SSE fixtures found no demonstrated false positive, so reducer invariants are unchanged. Three tiny live OpenCode Go FX jobs (5 HTTP 200 provider requests, `FX_TRACE_LOG` enabled, no quota signal) produced clean streams with constant id/model, finish-chunk usage with extra metadata, distinct tool indices, and no `ConflictingIdentity`; the original pilot's conflicting field remains unproven because its SSE was not captured and the intermittent failure did not reproduce. ACP now maps `ConflictingIdentity` to typed `ErrorCode.conflicting_identity = -32002` with `data.code=conflicting_identity` while preserving the message and stop-reason behavior; details are in [the F2 stream diagnosis record](verification/fx-f2-stream-diagnosis-2026-12-16.md).
+
 ## Campaign: lean native FX for usr
 
 ### F0 — Baseline and owned toolchain
