@@ -94,6 +94,7 @@ const ui_render = @import("../../ui/render.zig");
 const update_notes = @import("../upgrade/update_notes.zig");
 const update_target = @import("../upgrade/update_target.zig");
 const session_persistence = @import("../session/session_persistence.zig");
+const session_sink = @import("../session/session_sink.zig");
 const status_note = @import("../output/status_note.zig");
 
 /// The note when a kept draft comes back to a box that cannot take it with
@@ -5735,6 +5736,7 @@ pub fn Runtime(comptime App: type) type {
             const task = session_title_generation.Task.create(.{
                 .session_id = session_id,
                 .model = title_model,
+                .provider = provider,
                 .prompt_excerpt = excerpt,
                 .source = source,
                 .api_key = credential.api_key,
@@ -5817,6 +5819,24 @@ pub fn Runtime(comptime App: type) type {
             return renamed or generated;
         }
 
+        fn recordTitleReply(agent: *AppAgent, task: *session_title_generation.Task) void {
+            const reply = task.takeReply() orelse return;
+            if (comptime !agents.hasAgentField(App, "session_persistence")) return;
+            const active_id = activeSessionId(agent) orelse {
+                debug_trace.logf("session", "event=title_usage_not_saved reason=no_active_session surface=app session={s}", .{task.session_id});
+                return;
+            };
+            if (!std.mem.eql(u8, active_id, task.session_id)) {
+                debug_trace.logf("session", "event=title_usage_not_saved reason=session_changed surface=app session={s}", .{task.session_id});
+                return;
+            }
+            agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
+            defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
+            session_sink.SessionSink.ofLog(agent.session_persistence.v2).replyUsage(reply) catch |err| {
+                debug_trace.logf("session", "event=title_usage_record_failed surface=app err={s}", .{@errorName(err)});
+            };
+        }
+
         /// Saves the title a bare `/rename` asked for as the person's own, so a
         /// generated first title never replaces it, or keeps the old title and
         /// says why.
@@ -5826,6 +5846,7 @@ pub fn Runtime(comptime App: type) type {
             if (comptime !agents.hasAgentField(App, "session_title")) return false;
             const task = agent.session_persistence.title_generation.takeCompletedRename() orelse return false;
             defer task.destroy();
+            recordTitleReply(agent, task);
             // An answer for another session, title or failure, says nothing
             // about the one on screen now.
             const active_id = activeSessionId(agent) orelse "";
@@ -5917,6 +5938,7 @@ pub fn Runtime(comptime App: type) type {
             const task = agent.session_persistence.title_generation.takeCompleted() orelse return false;
             defer task.destroy();
             agent.session_persistence.title_generation.recordFinished(task);
+            recordTitleReply(agent, task);
             const title = task.takeTitle() orelse {
                 debug_trace.logf("session", "event=title_generation_apply result=unavailable session={s}", .{task.session_id});
                 return false;

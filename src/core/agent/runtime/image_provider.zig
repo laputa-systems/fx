@@ -4,6 +4,8 @@ const agent_stream_provider = @import("../stream_provider.zig");
 const image_attachments = @import("../../images/image_attachments.zig");
 const types = @import("../../shared/types.zig");
 const model_capabilities = @import("../../config/model_capabilities.zig");
+const model_provider = @import("../../config/model_provider.zig");
+const session_usage = @import("../../session_usage/session_usage.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
 const runtime_gateway_step = @import("gateway_step.zig");
 
@@ -32,6 +34,8 @@ pub const Request = struct {
     /// The session's AI Gateway routing; the request sends what a side
     /// request sends.
     gateway_routing: model_capabilities.GatewayRouting = .{},
+    provider: model_provider.ProviderId = .gateway,
+    usage_sink: ?session_usage.Sink = null,
 };
 
 pub const Result = struct {
@@ -97,6 +101,13 @@ pub fn inspect(
     );
     defer streamed.deinit(alloc);
 
+    if (request.usage_sink) |sink| if (streamed == .completed) {
+        const receipt = streamed.completed.completion.receipt();
+        const reply = receipt.reply((&request.provider).label(), types.billingOf(request.credential_source));
+        sink.record(reply) catch |err| {
+            debug_trace.logf("vision", "event=usage_not_saved err={s}", .{@errorName(err)});
+        };
+    };
     if (request.cancel_flag.load(.seq_cst)) return error.Cancelled;
     if (std.meta.activeTag(streamed) == .failed) return error.ImageProviderUnavailable;
     if (capture.failed) return error.OutOfMemory;

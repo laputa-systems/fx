@@ -14,6 +14,8 @@ const stream_provider = @import("../agent/stream_provider.zig");
 const gateway_step = @import("../agent/runtime/gateway_step.zig");
 const types = @import("../shared/types.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
+const model_provider = @import("../config/model_provider.zig");
+const session_usage = @import("../session_usage/session_usage.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const stored_login_testing = @import("../auth/stored_login_testing.zig");
@@ -276,6 +278,7 @@ fn capUtf8(text: []const u8, max_bytes: usize) []const u8 {
 pub const Request = struct {
     observer: ?*observation.Observer = null,
     stream_provider: stream_provider.Provider,
+    provider: model_provider.ProviderId = .gateway,
     model: []const u8,
     api_key: []const u8,
     credential_source: ?types.CredentialSource = null,
@@ -297,6 +300,8 @@ pub const Request = struct {
     /// The chat the title is for, which its trace record carries
     /// (`diagnostics.openChat`).
     trace_chat: u64 = 0,
+    /// Receives the completed title request's receipt.
+    usage_out: ?*?session_usage.Receipt = null,
 };
 
 /// Why a title generation attempt did not install a generated title. Static
@@ -370,7 +375,18 @@ pub fn run(alloc: Allocator, request: Request) !Outcome {
             }
         }
     }
+    if (request.usage_out) |out| out.* = receiptOf(sent);
     return finish(alloc, request, sent);
+}
+
+fn receiptOf(sent: Sent) ?session_usage.Receipt {
+    return switch (sent) {
+        .result => |result| switch (result) {
+            .completed => |completed| completed.completion.receipt(),
+            .failed => null,
+        },
+        .unavailable => null,
+    };
 }
 
 /// The token a title request sends: the caller's copy until the request reads
@@ -528,6 +544,7 @@ pub const Task = struct {
     cancel_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     session_id: []u8,
     model: []u8,
+    provider: model_provider.ProviderId = .gateway,
     prompt_excerpt: []u8,
     source: Source = .first_prompt,
     api_key: ?[]u8 = null,
@@ -541,6 +558,7 @@ pub const Task = struct {
     gateway_order: []const []const u8 = &.{},
     gateway_strict: bool = false,
     title: ?[]u8 = null,
+    usage: ?session_usage.Receipt = null,
     failure: ?anyerror = null,
     started_at_ms: i64 = 0,
     finished_at_ms: i64 = 0,
@@ -557,6 +575,7 @@ pub const Task = struct {
         observer: ?*observation.Observer = null,
         session_id: []const u8,
         model: []const u8,
+        provider: model_provider.ProviderId = .gateway,
         prompt_excerpt: []const u8,
         source: Source = .first_prompt,
         api_key: ?[]const u8 = null,
@@ -593,6 +612,7 @@ pub const Task = struct {
             .observer = init.observer,
             .session_id = session_id,
             .model = model,
+            .provider = init.provider,
             .prompt_excerpt = prompt_excerpt,
             .source = init.source,
             .api_key = api_key,
@@ -706,6 +726,14 @@ pub const Task = struct {
         return title;
     }
 
+    /// Takes the completed request's source-attributed usage, after join or
+    /// `isDone`.
+    pub fn takeReply(self: *Task) ?session_usage.Reply {
+        const receipt = self.usage orelse return null;
+        self.usage = null;
+        return receipt.reply(self.provider.label(), types.billingOf(self.credential_source));
+    }
+
     fn threadMain(self: *Task) void {
         // After `done`: wakes an exit that waits for handed-off tasks.
         defer hand_off.noteTaskEnded();
@@ -715,6 +743,7 @@ pub const Task = struct {
         const outcome = run(alloc, .{
             .observer = self.observer,
             .stream_provider = self.stream_provider,
+            .provider = self.provider,
             .model = self.model,
             .api_key = self.api_key orelse "",
             .credential_source = self.credential_source,
@@ -730,6 +759,7 @@ pub const Task = struct {
                 null,
             .gateway_routing = .{ .order = self.gateway_order, .strict = self.gateway_strict },
             .trace_chat = self.trace_chat,
+            .usage_out = &self.usage,
         }) catch |err| {
             self.failure = err;
             self.status = .unavailable;
@@ -862,6 +892,48 @@ test "sanitizeGeneratedTitle bounds oversized single-line model output" {
     defer alloc.free(stripped);
     try std.testing.expect(stripped.len <= max_generated_title_bytes);
     try std.testing.expect(std.mem.findScalar(u8, stripped, 0x07) == null);
+}
+
+test "a completed title request retains its receipt even when cancelled after it arrives" {
+    const Fake = struct {
+        fn stream(_: ?*anyopaque, alloc: Allocator, request: stream_provider.ModelRequest) anyerror!stream_provider.Result {
+            try request.admission.admit();
+            request.cancel_flag.store(true, .seq_cst);
+            return .{ .completed = .{ .completion = .{
+                .content = try alloc.dupe(u8, "Fix the renderer"),
+                .finish_reason = .stop,
+                .generation_id = "gen_title",
+                .usage = .{ .input_tokens = 11, .output_tokens = 2 },
+            } } };
+        }
+    };
+    var cancelled = std.atomic.Value(bool).init(false);
+    var receipt: ?session_usage.Receipt = null;
+    const outcome = try run(std.testing.allocator, .{
+        .stream_provider = .{ .stream_fn = Fake.stream },
+        .provider = .codex,
+        .model = "test/title",
+        .api_key = "key",
+        .credential_source = .chatgpt_subscription,
+        .prompt_excerpt = "fix the renderer",
+        .cancel_flag = &cancelled,
+        .usage_out = &receipt,
+    });
+    switch (outcome) {
+        .generated => |title| {
+            std.testing.allocator.free(title);
+            return error.TestExpectedUnavailable;
+        },
+        .unavailable => |failure| try std.testing.expectEqual(FailureReason.cancelled, failure.reason),
+    }
+    const got = receipt orelse return error.TestExpectedTitleReceipt;
+    const reply = got.reply("codex", types.billingOf(.chatgpt_subscription));
+    const source = reply.source orelse return error.TestExpectedTitleSource;
+    try std.testing.expectEqualStrings("codex", source.provider);
+    try std.testing.expectEqual(@as(?session_usage.Billing, .subscription), source.billing);
+    try std.testing.expectEqualStrings("gen_title", source.request_id.?);
+    try std.testing.expectEqual(@as(?u64, 11), reply.usage.input_tokens);
+    try std.testing.expectEqual(@as(?u64, 2), reply.usage.output_tokens);
 }
 
 test "run returns unavailable when the provider stream fails" {

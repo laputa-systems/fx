@@ -16,6 +16,7 @@ const debug_trace = @import("../../shared/debug_trace.zig");
 const gateway_error_format = @import("../../shared/gateway_error_format.zig");
 const text_utils = @import("../../shared/text_utils.zig");
 const types = @import("../../shared/types.zig");
+const session_usage = @import("../../session_usage/session_usage.zig");
 const io_mod = @import("../../shared/io.zig");
 const secret = @import("../../auth/secret.zig");
 const runtime_deps = @import("deps.zig");
@@ -52,6 +53,9 @@ pub const Request = struct {
     conversation: ?agent_stream_provider.RequestData = null,
     /// Receives what the provider reported the request used.
     usage_out: ?*types.Usage = null,
+    /// Receives the completed reply's receipt for accounting when the call
+    /// carries a usage sink.
+    receipt_out: ?*?session_usage.Receipt = null,
     /// Takes the request's record once it settles, for Ctrl+O.
     model_calls: ?model_call_record.Sink = null,
     /// The catalog gives `model` no context window.
@@ -223,6 +227,7 @@ fn sendAndRead(alloc: Allocator, request: Request) Error!Outcome {
         .completed => |completed| completed.completion,
     };
     if (request.usage_out) |usage| usage.* = completion.usage;
+    if (request.receipt_out) |receipt| receipt.* = completion.receipt();
     if (capture.failed) return error.OutOfMemory;
     if (!capture.saw_content) if (completion.content) |content| capture.append(content) catch return error.OutOfMemory;
     if (capture.saw_tool_call or completion.tool_calls.len > 0) return failed(alloc, .tool_call, "", .{});
@@ -413,6 +418,9 @@ pub const CompactorCaller = struct {
     last_taken_bytes: ?usize = null,
     /// Accumulates reported token usage across compaction model calls when set.
     usage_total: ?*types.Usage = null,
+    /// Records each completed compaction request's provider-attributed usage
+    /// when set.
+    usage_sink: ?session_usage.Sink = null,
     /// Renews the credential once after the provider rejects it with 401, as
     /// an agent turn does (`credential_renewal.renewRejected`). Null when the
     /// caller cannot renew it. Must outlive the compaction.
@@ -431,6 +439,14 @@ pub const CompactorCaller = struct {
     pub fn deinit(self: *CompactorCaller) void {
         if (self.renewed) |renewed| credential_renewal.free(std.heap.c_allocator, renewed.credential);
         self.renewed = null;
+    }
+
+    fn recordReceipt(self: *const CompactorCaller, receipt: *const session_usage.Receipt) void {
+        const sink = self.usage_sink orelse return;
+        const reply = receipt.reply(self.provider.label(), types.billingOf(self.credential_source));
+        sink.record(reply) catch |err| {
+            debug_trace.logf("compaction", "event=usage_not_saved err={s}", .{@errorName(err)});
+        };
     }
 
     /// The renewed credential, now the caller's, in `std.heap.c_allocator`:
@@ -621,6 +637,9 @@ pub const CompactorCaller = struct {
             },
             .completed => |completed| completed.completion,
         };
+        const receipt = completion.receipt();
+        self.recordReceipt(&receipt);
+        if (self.usage_total) |total| total.add(completion.usage);
         if (capture.failed) return error.OutOfMemory;
         if (capture.saw_tool_call or completion.tool_calls.len > 0) return .{ .reply = try providerFailed(alloc, .tool_call, "", .{}) };
         // Anthropic ends a compaction with its own stop reason, which reads
@@ -639,7 +658,6 @@ pub const CompactorCaller = struct {
         }
         if (!std.unicode.utf8ValidateSlice(text)) return .{ .reply = try providerFailed(alloc, .truncated, "bytes={d}", .{text.len}) };
         compactor.traceLog(false, "provider compaction block model={s} text_bytes={d} parts_bytes={d} input_tokens={any} cache_read_tokens={any}", .{ self.model, text.len, parts.len, completion.usage.input_tokens, completion.usage.cache_read_tokens });
-        if (self.usage_total) |total| total.add(completion.usage);
         return .{ .reply = .{ .block = .{ .provider = try alloc.dupe(u8, self.provider.label()), .text = try alloc.dupe(u8, text), .parts_json = try alloc.dupe(u8, parts) } } };
     }
 
@@ -655,6 +673,7 @@ pub const CompactorCaller = struct {
         conversation: ?agent_stream_provider.RequestData,
         options: model_capabilities.ResolvedProviderOptions,
         usage: *types.Usage,
+        receipt: *?session_usage.Receipt,
     ) Error!Outcome {
         const own = std.mem.eql(u8, call.model, self.model);
         return complete(alloc, .{
@@ -683,6 +702,7 @@ pub const CompactorCaller = struct {
             .user = call.user,
             .conversation = conversation,
             .usage_out = usage,
+            .receipt_out = receipt,
             .model_calls = self.model_calls,
             .window_unknown = self.capabilities_fn(self.capabilities_context, call.model).context_window == null,
             .last_taken_bytes = if (own) self.last_taken_bytes else null,
@@ -741,18 +761,31 @@ pub const CompactorCaller = struct {
         if (conversation == null) options.reasoning = call.reasoning;
         options.ultrafast = false;
         var usage: types.Usage = .{};
-        var outcome = try self.completeCall(alloc, call, conversation, options, &usage);
+        var receipt: ?session_usage.Receipt = null;
+        var outcome = self.completeCall(alloc, call, conversation, options, &usage, &receipt) catch |err| {
+            if (receipt) |*value| self.recordReceipt(value);
+            if (self.usage_total) |total| total.add(usage);
+            return err;
+        };
         // Another fx process may have renewed the sign-in since the compaction
         // read it: one more send with the renewed credential.
         if (outcome == .failed and outcome.failed.unauthorized and try self.renewCredential(call.trace_ctx, outcome.failed.renews_credential_on_replay)) {
             alloc.free(outcome.failed.detail);
+            if (receipt) |*value| self.recordReceipt(value);
+            if (self.usage_total) |total| total.add(usage);
             usage = .{};
-            outcome = try self.completeCall(alloc, call, conversation, options, &usage);
+            receipt = null;
+            outcome = self.completeCall(alloc, call, conversation, options, &usage, &receipt) catch |err| {
+                if (receipt) |*value| self.recordReceipt(value);
+                if (self.usage_total) |total| total.add(usage);
+                return err;
+            };
         }
         compactor.traceLog(false, "compaction model call model={s} after_conversation={} input_tokens={any} cache_read_tokens={any} cache_write_tokens={any} output_tokens={any}", .{
             call.model,               call.after_conversation, usage.input_tokens, usage.cache_read_tokens,
             usage.cache_write_tokens, usage.output_tokens,
         });
+        if (receipt) |*value| self.recordReceipt(value);
         if (self.usage_total) |total| total.add(usage);
         return switch (outcome) {
             .text => |text| .{ .text = text },
@@ -975,6 +1008,99 @@ test "a compactor reply that came back whole stands after a cancel, and a cut on
         } else {
             try testing.expectError(error.Cancelled, caller.vtable.compact_with_provider.?(caller.context, testing.allocator, provider_call));
         }
+    }
+}
+
+test "a compactor records each completed request with its provider source and receipt" {
+    const testing = std.testing;
+    const Sink = struct {
+        replies: [4]session_usage.Reply = undefined,
+        count: usize = 0,
+
+        fn record(raw: *anyopaque, reply: session_usage.Reply) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.replies[self.count] = reply;
+            self.count += 1;
+        }
+    };
+    const Fake = struct {
+        calls: usize = 0,
+        reject_unauthorized: bool = false,
+
+        fn stream(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.ModelRequest) !runtime_gateway_step.StreamResult {
+            const self: *@This() = @ptrCast(@alignCast(raw.?));
+            try request.admission.admit();
+            self.calls += 1;
+            if (self.reject_unauthorized and self.calls == 1) {
+                return .{ .failed = .{
+                    .kind = .unauthorized,
+                    .http_status = .unauthorized,
+                    .detail = try alloc.dupe(u8, "{\"error\":\"expired\"}"),
+                    .renews_credential_on_replay = true,
+                    .ownership = .owned,
+                } };
+            }
+            return .{ .completed = .{
+                .completion = .{
+                    .content = try alloc.dupe(u8, "notes"),
+                    .finish_reason = .stop,
+                    .generation_id = try alloc.dupe(u8, "gen_compact"),
+                    .usage = .{
+                        .input_tokens = 500,
+                        .output_tokens = 25,
+                        .cache_read_tokens = 400,
+                        .cache_write_tokens = 10,
+                        .reasoning_tokens = 5,
+                    },
+                },
+                .ownership = .owned,
+            } };
+        }
+
+        fn capabilities(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
+            return .{};
+        }
+    };
+
+    var cancel = std.atomic.Value(bool).init(false);
+    const call: compactor.Call = .{
+        .model = "m",
+        .reasoning = types.ReasoningEffort.literal("none"),
+        .system = "s",
+        .user = "u",
+        .max_bytes = 1024,
+        .cancel_flag = &cancel,
+        .trace_ctx = .{},
+    };
+    for ([_]bool{ false, true }) |reject_unauthorized| {
+        var fake: Fake = .{ .reject_unauthorized = reject_unauthorized };
+        var sink: Sink = .{};
+        var total: types.Usage = .{};
+        var summary_model: CompactorCaller = .{
+            .stream_provider = .{ .context = &fake, .stream_fn = Fake.stream },
+            .provider = .gateway,
+            .model = "m",
+            .api_key = "fixture-key",
+            .credential_source = .ai_gateway_api_key,
+            .retry_count = 0,
+            .capabilities_context = &fake,
+            .capabilities_fn = Fake.capabilities,
+            .usage_total = &total,
+            .usage_sink = .{ .context = &sink, .record_fn = Sink.record },
+        };
+        defer summary_model.deinit();
+        const caller = summary_model.caller();
+        const reply = try caller.vtable.send(caller.context, testing.allocator, call);
+        defer testing.allocator.free(reply.text);
+        try testing.expectEqualStrings("notes", reply.text);
+        try testing.expectEqual(@as(usize, 1), sink.count);
+        const source = sink.replies[0].source orelse return error.TestExpectedCompactorSource;
+        try testing.expectEqualStrings("gateway", source.provider);
+        try testing.expectEqual(@as(?session_usage.Billing, .metered), source.billing);
+        try testing.expectEqualStrings("gen_compact", source.request_id.?);
+        try testing.expectEqual(@as(?u64, 500), sink.replies[0].usage.input_tokens);
+        try testing.expectEqual(@as(?u64, 5), sink.replies[0].usage.reasoning_tokens);
+        try testing.expectEqual(@as(?u64, 500), total.input_tokens);
     }
 }
 

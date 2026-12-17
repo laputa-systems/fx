@@ -15,6 +15,8 @@ const cache_warming = @import("cache_warming.zig");
 const gateway_step = @import("gateway_step.zig");
 const auth_runtime = @import("../../auth/auth_runtime.zig");
 const agent_stream_provider = @import("../stream_provider.zig");
+const model_provider = @import("../../config/model_provider.zig");
+const session_usage = @import("../../session_usage/session_usage.zig");
 const types = @import("../../shared/types.zig");
 const io_mod = @import("../../shared/io.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
@@ -25,6 +27,7 @@ const Allocator = std.mem.Allocator;
 /// The request to keep warm. Borrowed for the call; `arm` copies it.
 pub const ArmInput = struct {
     provider: agent_stream_provider.Provider,
+    provider_id: model_provider.ProviderId = .gateway,
     model: []const u8,
     session_id: ?[]const u8,
     /// The agent that sent the request, so each ping names the same one.
@@ -123,6 +126,8 @@ pub const exit_wait_ms: i64 = 2_000;
 pub const Warmer = struct {
     mutex: std.Io.Mutex = .init,
     changed: std.Io.Condition = .init,
+    usage_provider: model_provider.ProviderId = .gateway,
+    usage_billing: ?session_usage.Billing = null,
     task: ?std.Io.Future(void) = null,
     closing: bool = false,
     timing: cache_warming.Timing,
@@ -225,6 +230,8 @@ pub const Warmer = struct {
             return;
         }
         self.replaceArmed(snapshot);
+        self.usage_provider = input.provider_id;
+        self.usage_billing = types.billingOf(input.credential_source);
         const now_ms = io_mod.milliTimestamp();
         self.apply(.{ .armed = .{ .now_ms = now_ms, .started_ms = input.started_ms } });
         debug_trace.logf("cache_warming", "event=armed model={s} generation={d} body_bytes={d} started_ms={d} age_ms={d}", .{
@@ -259,6 +266,16 @@ pub const Warmer = struct {
         defer self.mutex.unlock(io);
         defer self.usage = null;
         return self.usage;
+    }
+
+    /// Ping usage not yet recorded, with the provider and billing mode the
+    /// pinged request used, which the caller now owns.
+    pub fn takeReply(self: *Warmer) ?session_usage.Reply {
+        const usage = self.takeUsage() orelse return null;
+        return .{ .usage = usage, .source = .{
+            .provider = self.usage_provider.label(),
+            .billing = self.usage_billing,
+        } };
     }
 
     /// Steps the planner; holds the mutex.

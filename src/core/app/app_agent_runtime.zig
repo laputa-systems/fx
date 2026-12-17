@@ -613,6 +613,7 @@ pub fn Runtime(comptime App: type) type {
                     .prompt => .prompt,
                 } else .none,
                 .permission_reviewer_provider = if (comptime @hasDecl(App, "permissionReviewerProvider")) app.permissionReviewerProvider(agent) else null,
+                .usage_sink = .{ .context = @ptrCast(agent), .record_fn = app_callbacks.Bindings(App).SessionCallbacks.replyUsage },
                 .tracker = &agent.change_tracker,
                 .mcp_progress = .{ .context = @ptrCast(agent), .show_fn = app_callbacks.Bindings(App).onMcpProgress },
                 .command_status = .{ .context = @ptrCast(agent), .show_fn = app_callbacks.Bindings(App).onCommandStatus },
@@ -1877,6 +1878,7 @@ pub fn Runtime(comptime App: type) type {
                 .max_output_tokens = model_capabilities.requestOutputTokens(capabilities),
                 .capabilities_context = deps.ctx,
                 .capabilities_fn = deps.available_model_capabilities,
+                .usage_sink = if (deps.record_usage) |record_fn| .{ .context = deps.ctx, .record_fn = record_fn } else null,
                 // A sign-in another fx process renewed since `/compact`
                 // started gets one more send, as an agent turn does.
                 .renewal_deps = &deps,

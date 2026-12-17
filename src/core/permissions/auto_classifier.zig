@@ -14,6 +14,7 @@ const model_provider = @import("../config/model_provider.zig");
 const permissions = @import("permissions.zig");
 const review_record = @import("review_record.zig");
 const review_retry = @import("review_retry.zig");
+const session_usage = @import("../session_usage/session_usage.zig");
 const stream_provider = @import("../agent/stream_provider.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const text_utils = @import("../shared/text_utils.zig");
@@ -480,6 +481,10 @@ pub const ReviewRequest = struct {
     /// Set by the review itself: what its reviewer read of the stored
     /// answers, for the caution check (`injectionProof`).
     stored_reads: ?*const StoredReads = null,
+    /// Where each completed review request's provider-attributed usage goes.
+    usage_sink: ?session_usage.Sink = null,
+    provider: model_provider.ProviderId = .gateway,
+    credential_source: ?types.CredentialSource = null,
 };
 
 /// Where a review that waits to try again shows it, such as the TUI's
@@ -796,6 +801,7 @@ pub const ProviderInput = struct {
     /// `GatewayRouting.apply` gives a side request.
     gateway_routing: model_capabilities.GatewayRouting = .{},
     cancel_flag: ?*std.atomic.Value(bool) = null,
+    usage_sink: ?session_usage.Sink = null,
 };
 
 pub const ProviderFn = *const fn (
@@ -1162,6 +1168,7 @@ pub const Reviewer = struct {
                 },
                 .completion => |*owned| {
                     defer owned.deinit(alloc);
+                    recordReviewUsage(prompt.request, owned.completion);
                     checkBudget(send_deadline, cancel_flag) catch |err| return constructionFailure(err);
                     // Only a request that offered read_prior_result can make a read round. Each
                     // such round counts at least one read (`StoredReads.read`, even a refused
@@ -1284,6 +1291,42 @@ pub const Reviewer = struct {
         return .{ .valid = .{ .risk = .low, .decision = .clear, .rationale = rationale } };
     }
 };
+
+test "a completed review records its usage with provider source and receipt" {
+    const ReplySink = struct {
+        reply: ?session_usage.Reply = null,
+        fn record(raw: *anyopaque, reply: session_usage.Reply) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.reply = reply;
+        }
+    };
+    var sink: ReplySink = .{};
+    const request: ReviewRequest = .{
+        .review_turn = .{
+            .model = "m",
+            .pending_assistant = .{ .role = .assistant },
+            .target_call_id = "call_review",
+            .origin = .root,
+            .credential = .{ .direct = .{ .source = .chatgpt_subscription } },
+        },
+        .targets = &.{},
+        .action = .{ .tool = .{ .tool_name = "read_file", .arguments_json = "{}" } },
+        .usage_sink = .{ .context = &sink, .record_fn = ReplySink.record },
+        .provider = .codex,
+    };
+    recordReviewUsage(request, .{
+        .generation_id = "gen_review",
+        .usage = .{ .input_tokens = 31, .output_tokens = 7, .reasoning_tokens = 3 },
+    });
+    const reply = sink.reply orelse return error.TestExpectedReviewUsage;
+    const source = reply.source orelse return error.TestExpectedReviewSource;
+    try std.testing.expectEqualStrings("codex", source.provider);
+    try std.testing.expectEqual(@as(?session_usage.Billing, .subscription), source.billing);
+    try std.testing.expectEqualStrings("gen_review", source.request_id.?);
+    try std.testing.expectEqual(@as(?u64, 31), reply.usage.input_tokens);
+    try std.testing.expectEqual(@as(?u64, 7), reply.usage.output_tokens);
+    try std.testing.expectEqual(@as(?u64, 3), reply.usage.reasoning_tokens);
+}
 
 const CautionProofCheck = enum {
     proven,
@@ -1951,11 +1994,22 @@ fn normalizedEvidenceAlloc(
     return out.toOwnedSlice(alloc);
 }
 
+fn recordReviewUsage(request: ReviewRequest, completion: types.ModelCompletion) void {
+    const sink = request.usage_sink orelse return;
+    const receipt = completion.receipt();
+    const source = request.review_turn.credential.credentialSource() orelse request.credential_source;
+    const reply = receipt.reply(request.provider.label(), types.billingOf(source));
+    sink.record(reply) catch |err| {
+        debug_trace.logf("permission", "event=auto_review_usage_not_saved err={s}", .{@errorName(err)});
+    };
+}
+
 /// One injected automatic-review capability. Provider and override state are
 /// borrowed and used synchronously by `review`.
 pub const Classifier = struct {
     provider: ?Provider = null,
     provider_input: ProviderInput = .{},
+    owner: ?model_provider.ProviderId = null,
     override_ctx: ?*anyopaque = null,
     override_fn: ?OverrideFn = null,
 
@@ -1973,6 +2027,7 @@ pub const Classifier = struct {
             else
                 sign_in_not_for_provider_reviewer,
             .provider_input = provider_input,
+            .owner = owner,
         };
     }
 
@@ -2007,11 +2062,15 @@ pub const Classifier = struct {
             }
         }
         const provider = self.provider orelse return .{ .invalid = .reviewer_unconfigured };
+        var routed = request;
+        routed.usage_sink = self.provider_input.usage_sink;
+        routed.provider = self.owner orelse routed.provider;
+        routed.credential_source = self.provider_input.credential_source;
         return provider.review_fn(
             provider.context,
             alloc,
             self.provider_input,
-            request,
+            routed,
         ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Cancelled => return error.Cancelled,

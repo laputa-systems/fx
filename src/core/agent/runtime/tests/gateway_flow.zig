@@ -316,7 +316,7 @@ test "the next request disarms cache warming and saves the usage of its pings" {
     try std.testing.expectEqual(@as(?types.Usage, null), warmer.takeUsage());
 }
 
-test "a reply's usage reaches the session with its provider, billing mode, and request id, and a ping's with none" {
+test "a reply's usage reaches the session with its provider, billing mode, and request id, and a ping's without a request id" {
     const alloc = std.testing.allocator;
     const completions = [_]FakeCompletion{.{ .content = "done", .generation_id = "gen_first", .usage = .{ .input_tokens = 100, .output_tokens = 7 } }};
     var gateway = FakeGateway.init(alloc, &completions);
@@ -332,13 +332,140 @@ test "a reply's usage reaches the session with its provider, billing mode, and r
     try test_support.runFakePrompt(&gateway, &hooks, fixture.config(), fixture.job());
 
     try std.testing.expectEqual(@as(usize, 2), hooks.recorded_sources.items.len);
-    // The pings since the last request are tied to no request.
-    try std.testing.expect(hooks.recorded_sources.items[0] == null);
+    // The pings since the last request carry their provider and billing mode,
+    // but are tied to no request id.
+    const ping = hooks.recorded_sources.items[0] orelse return error.TestExpectedPingSource;
+    try std.testing.expectEqualStrings("gateway", ping.provider);
+    try std.testing.expectEqual(@as(?session_usage.Billing, .metered), ping.billing);
+    try std.testing.expect(ping.request_id == null);
     const reply = hooks.recorded_sources.items[1] orelse return error.TestExpectedRequestSource;
     try std.testing.expectEqualStrings("gateway", reply.provider);
     try std.testing.expectEqual(@as(?session_usage.Billing, .metered), reply.billing);
     try std.testing.expectEqualStrings("gen_first", reply.request_id.?);
     try std.testing.expectEqual(@as(?u64, 100), hooks.recorded_usages.items[1].input_tokens);
+}
+
+test "automatic compaction records its usage with provider source and counts it in the turn total" {
+    const alloc = std.testing.allocator;
+    const old_user = try alloc.alloc(u8, 48_000);
+    defer alloc.free(old_user);
+    @memset(old_user, 'u');
+    const old_assistant = try alloc.alloc(u8, 48_000);
+    defer alloc.free(old_assistant);
+    @memset(old_assistant, 'a');
+    var old_steps = [_]types.ToolExecutionStep{.{ .assistant = old_assistant }};
+    var history = [_]HistoryTurn{
+        .{ .assistant = .{
+            .user = .{ .text = old_user },
+            .assistant = @constCast("old final reply"),
+            .execution = .{ .tool_steps = &old_steps },
+        } },
+        .{ .assistant = .{
+            .user = .{ .text = @constCast("recent user") },
+            .assistant = @constCast("recent assistant"),
+        } },
+    };
+    const model = "provider/automatic-accounting";
+    const overrides = [_]ModelCapabilityOverride{.{
+        .model = model,
+        .capabilities = .{ .context_window = 32_000, .max_output_tokens = 16_000 },
+    }};
+    const compaction_usage: types.Usage = .{ .input_tokens = 500, .output_tokens = 25, .cache_read_tokens = 400, .cache_write_tokens = 10, .reasoning_tokens = 5 };
+    const turn_usage: types.Usage = .{ .input_tokens = 100, .output_tokens = 7, .cache_read_tokens = 30 };
+    const completions = [_]FakeCompletion{
+        .{ .content = "The earlier work is summarized.", .generation_id = "gen_compact", .usage = compaction_usage },
+        .{ .content = "Done", .generation_id = "gen_turn", .usage = turn_usage },
+    };
+    var gateway = FakeGateway.init(alloc, &completions);
+    defer gateway.deinit();
+    var hooks = FakeAgentRuntimeDeps.init(alloc);
+    defer hooks.deinit();
+    hooks.record_usages = true;
+    hooks.available_capability_overrides = &overrides;
+    var fixture = PromptFixture{};
+    var job = fixture.job();
+    job.provider = .gateway;
+    job.credential_source = .ai_gateway_api_key;
+    job.model = @constCast(model);
+    job.history = &history;
+    var agent: runtime_agent.Agent = .{};
+    defer agent.deinit(alloc);
+    const config = fixture.config();
+    const lifecycle = test_support.testLifecycleContext(lifecycle_hooks.RuntimeView.empty(), alloc, config.workspace_root);
+    try test_support.runFakePromptOnAgent(&agent, &gateway, &hooks, config, job, lifecycle);
+
+    try std.testing.expectEqual(@as(usize, 2), hooks.recorded_usages.items.len);
+    try std.testing.expectEqualDeep(compaction_usage, hooks.recorded_usages.items[0]);
+    try std.testing.expectEqualDeep(turn_usage, hooks.recorded_usages.items[1]);
+    const compaction_source = hooks.recorded_sources.items[0] orelse return error.TestExpectedCompactionSource;
+    try std.testing.expectEqualStrings("gateway", compaction_source.provider);
+    try std.testing.expectEqual(@as(?session_usage.Billing, .metered), compaction_source.billing);
+    try std.testing.expectEqualStrings("gen_compact", compaction_source.request_id.?);
+    const turn_source = hooks.recorded_sources.items[1] orelse return error.TestExpectedTurnSource;
+    try std.testing.expectEqualStrings("gen_turn", turn_source.request_id.?);
+    var expected_turn: types.Usage = compaction_usage;
+    expected_turn.add(turn_usage);
+    try std.testing.expectEqualDeep(expected_turn, agent.turn_usage);
+}
+
+test "a language-mismatch retry records each attempt once with its provider source" {
+    const alloc = std.testing.allocator;
+    const rejected_chunks = [_][]const u8{"我会先检查锁文件和依赖清单。"};
+    const accepted_chunks = [_][]const u8{"I will inspect the lockfile next."};
+    const first_usage: types.Usage = .{ .input_tokens = 40, .output_tokens = 9 };
+    const second_usage: types.Usage = .{ .input_tokens = 45, .output_tokens = 6 };
+    const completions = [_]FakeCompletion{
+        .{ .chunks = &rejected_chunks, .content = rejected_chunks[0], .generation_id = "gen_first_try", .usage = first_usage },
+        .{ .chunks = &accepted_chunks, .content = accepted_chunks[0], .generation_id = "gen_retry", .usage = second_usage },
+    };
+    var gateway = FakeGateway.init(alloc, &completions);
+    defer gateway.deinit();
+    var hooks = FakeAgentRuntimeDeps.init(alloc);
+    defer hooks.deinit();
+    hooks.record_usages = true;
+    var fixture = PromptFixture{};
+    const config = fixture.config();
+    var job = fixture.job();
+    job.prompt = @constCast("The lockfile is broken again.");
+    var agent: runtime_agent.Agent = .{};
+    defer agent.deinit(alloc);
+    const lifecycle = test_support.testLifecycleContext(lifecycle_hooks.RuntimeView.empty(), alloc, config.workspace_root);
+    try test_support.runFakePromptOnAgent(&agent, &gateway, &hooks, config, job, lifecycle);
+
+    try std.testing.expectEqual(@as(usize, 2), hooks.recorded_usages.items.len);
+    try std.testing.expectEqualDeep(first_usage, hooks.recorded_usages.items[0]);
+    try std.testing.expectEqualDeep(second_usage, hooks.recorded_usages.items[1]);
+    const first_source = hooks.recorded_sources.items[0] orelse return error.TestExpectedFirstRetrySource;
+    const second_source = hooks.recorded_sources.items[1] orelse return error.TestExpectedSecondRetrySource;
+    try std.testing.expectEqualStrings("gen_first_try", first_source.request_id.?);
+    try std.testing.expectEqualStrings("gen_retry", second_source.request_id.?);
+    try std.testing.expectEqualStrings("gateway", first_source.provider);
+    try std.testing.expectEqual(@as(?session_usage.Billing, .metered), first_source.billing);
+    var expected: types.Usage = first_usage;
+    expected.add(second_usage);
+    try std.testing.expectEqualDeep(expected, agent.turn_usage);
+}
+
+test "a reply with unknown usage keeps every count null" {
+    const alloc = std.testing.allocator;
+    const completions = [_]FakeCompletion{.{ .content = "done", .generation_id = "gen_unknown_usage" }};
+    var gateway = FakeGateway.init(alloc, &completions);
+    defer gateway.deinit();
+    var hooks = FakeAgentRuntimeDeps.init(alloc);
+    defer hooks.deinit();
+    hooks.record_usages = true;
+    var fixture = PromptFixture{};
+    try test_support.runFakePrompt(&gateway, &hooks, fixture.config(), fixture.job());
+
+    try std.testing.expect(hooks.recorded_usages.items.len >= 1);
+    const usage = hooks.recorded_usages.items[0];
+    try std.testing.expect(usage.input_tokens == null);
+    try std.testing.expect(usage.output_tokens == null);
+    try std.testing.expect(usage.cache_read_tokens == null);
+    try std.testing.expect(usage.cache_write_tokens == null);
+    try std.testing.expect(usage.reasoning_tokens == null);
+    const source = hooks.recorded_sources.items[0] orelse return error.TestExpectedSource;
+    try std.testing.expectEqualStrings("gen_unknown_usage", source.request_id.?);
 }
 
 test "requests from other models are not kept warm" {
