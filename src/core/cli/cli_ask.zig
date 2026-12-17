@@ -46,6 +46,7 @@ const select_watch = @import("../shared/select_watch.zig");
 const shell_snapshot = @import("../terminal/shell_snapshot.zig");
 const session_title_generation = @import("../session/session_title_generation.zig");
 const config_runtime = @import("../config/config_runtime.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const terminal_env = @import("../shared/terminal_env.zig");
 const cli_config = @import("cli_config.zig");
 const command_specs = @import("../slash_commands/command_specs.zig");
@@ -1078,7 +1079,7 @@ const AskContext = struct {
             .mode_id = cfg.mode_registry.default_mode_id,
             .session = session_runtime.SessionRuntime.init(cfg.max_history_turns),
             .web_search_runtime = web_search_runtime.Runtime.init(.{
-                .provider = cfg.provider_set.gateway.fx_search.?,
+                .provider = cfg.provider_set.gateway.fx_search,
             }),
             .terminal_client = terminal_client_runtime.Runtime.init(
                 cfg.process_provider,
@@ -12508,6 +12509,79 @@ test "json run with session setup failure still emits final object" {
     try std.testing.expectEqual(@as(u8, 1), exit_code);
     try std.testing.expect(std.mem.find(u8, stdout_capture.bytes.items, "\"exit_code\":1") != null);
     try std.testing.expect(std.mem.find(u8, stdout_capture.bytes.items, "\"error\":\"InvalidSessionFormat\"") != null);
+}
+
+test "fleet-profile fx ask JSON keeps well-formed output when fx_search is absent" {
+    const alloc = std.testing.allocator;
+    const SearchAbsent = struct {
+        fn run(_: *agent_runtime.Agent, deps: *const agent_runtime.AgentRuntimeDeps, _: ?agent_runtime.SemanticPresentationSink, _: agent_runtime.LifecycleContext, _: agent_runtime.Config, _: worker_runtime.QueuedPrompt) !void {
+            const ctx: *AskContext = @ptrCast(@alignCast(deps.ctx));
+            try std.testing.expect(ctx.web_search_runtime.provider == null);
+            const tool_ctx = ctx.toolContext();
+            try std.testing.expect(!tool_ctx.provider_capabilities.fx_search);
+            try std.testing.expect(tool_ctx.web_search_backend == null);
+            try testPushAssistantText(deps, "assistant text");
+        }
+    };
+    const SearchPresent = struct {
+        fn run(_: *agent_runtime.Agent, deps: *const agent_runtime.AgentRuntimeDeps, _: ?agent_runtime.SemanticPresentationSink, _: agent_runtime.LifecycleContext, _: agent_runtime.Config, _: worker_runtime.QueuedPrompt) !void {
+            const ctx: *AskContext = @ptrCast(@alignCast(deps.ctx));
+            try std.testing.expect(ctx.web_search_runtime.provider != null);
+            const tool_ctx = ctx.toolContext();
+            try std.testing.expect(tool_ctx.provider_capabilities.fx_search);
+            try std.testing.expect(tool_ctx.web_search_backend != null);
+            try testPushAssistantText(deps, "assistant text");
+        }
+    };
+
+    const HostManagedLoader = struct {
+        fn load(
+            allocation: Allocator,
+            transport: oauth_transport.Provider,
+            secret_store: host.SecretStore,
+            default_model: []const u8,
+            default_agent_step_limit: usize,
+            _: credentials.AuthMode,
+            provider_override: ?model_provider.ProviderId,
+            model_override: ?[]const u8,
+            overrides: []const config_runtime.SettingOverride,
+        ) !startup_state.StartupState {
+            return testPresentKeyStartup(allocation, transport, secret_store, default_model, default_agent_step_limit, provider_override, model_override, overrides);
+        }
+    };
+
+    var absent_cfg = testConfig();
+    absent_cfg.auth_mode = .host_managed;
+    absent_cfg.provider_set.gateway = .{};
+    var present_cfg = testConfig();
+    present_cfg.auth_mode = .host_managed;
+
+    const cases = if (comptime fleet_profile.enabled)
+        [_]struct { cfg: *Config, process: ProcessQueuedPromptFn }{
+            .{ .cfg = &absent_cfg, .process = SearchAbsent.run },
+        }
+    else
+        [_]struct { cfg: *Config, process: ProcessQueuedPromptFn }{
+            .{ .cfg = &absent_cfg, .process = SearchAbsent.run },
+            .{ .cfg = &present_cfg, .process = SearchPresent.run },
+        };
+    for (cases) |case| {
+        var stdout_capture: TestCapture = .{};
+        defer stdout_capture.deinit(alloc);
+        var stderr_capture: TestCapture = .{};
+        defer stderr_capture.deinit(alloc);
+        var deps = testPromptRunDepsWithProcess(&stdout_capture, &stderr_capture, case.process);
+        deps.load_startup_state_with_auth_mode = HostManagedLoader.load;
+        deps.stdout_is_tty = TestTty.no;
+
+        const exit_code = try runWithDeps(alloc, &.{ "--json", "--no-save", "hello" }, case.cfg.*, deps);
+        try std.testing.expectEqual(@as(u8, 0), exit_code);
+        try std.testing.expectEqualStrings("", stderr_capture.bytes.items);
+        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, stdout_capture.bytes.items, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(@as(i64, 0), parsed.value.object.get("exit_code").?.integer);
+        try std.testing.expect(parsed.value.object.get("error") == null);
+    }
 }
 
 test "missing API key returns before project context gathering" {
