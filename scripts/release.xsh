@@ -73,9 +73,8 @@ proc build_target(root: Path, out: Path, work: Path, target: Target, version: St
   let argv = ["zig", "build"] + flags + [
     "--prefix", prefix.display(),
     "--cache-dir", cache.display(),
-    "--global-cache-dir", global.display(),
   ]
-  let overlay: Map[Str] = {TMPDIR: tmp.display(), FX_SOUND: "0"}
+  let overlay: Map[Str] = {TMPDIR: tmp.display(), FX_SOUND: "0", ZIG_GLOBAL_CACHE_DIR: global.display()}
   print f"building {target.triple} ({target.zig_target}, {target.cpu})"
   let built = capture(root, argv, overlay)?
   if built.code != 0 {
