@@ -30,7 +30,7 @@ const DecodeError = error{
 
 /// Fields each action takes. The flat model schema for this tool in
 /// src/builtins/tools.zig advertises exactly these, which a test there checks.
-pub const message_fields = [_][]const u8{ "action", "agent", "instructions", "message", "report", "model", "effort", "profile" };
+pub const message_fields = [_][]const u8{ "action", "agent", "instructions", "message", "report", "model", "effort", "profile", "worktree" };
 /// wait wakes on the next report or message from any subagent. Models
 /// often name the one they started, so agent is accepted and does not
 /// narrow the wait; the report that arrives names its sender.
@@ -107,7 +107,7 @@ fn refused(ctx: tool_dispatch.DispatchContext, why: refusal.Refusal) tool_dispat
 
 /// Pure: the correction a model sees for a call that failed to decode.
 fn problemText(arena: Allocator, err: DecodeError, problem: Problem) Allocator.Error![]const u8 {
-    const fields = "message takes agent, message, instructions, report, model, effort, and profile; wait and status take an optional agent; stop and approve take agent; close takes agent or agents; deny takes agent and an optional message.";
+    const fields = "message takes agent, message, instructions, report, model, effort, profile, and worktree; wait and status take an optional agent; stop and approve take agent; close takes agent or agents; deny takes agent and an optional message.";
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.InvalidEnum => "action must be \"message\", \"wait\", \"status\", \"stop\", \"close\", \"approve\", or \"deny\".",
@@ -134,6 +134,8 @@ fn problemText(arena: Allocator, err: DecodeError, problem: Problem) Allocator.E
             "request must be an object. Put the fields at the top level instead."
         else if (std.mem.eql(u8, problem.field, "agents"))
             "agents must be a list of strings."
+        else if (std.mem.eql(u8, problem.field, "worktree"))
+            "worktree must be a boolean."
         else
             try fmt_rt.allocPrint(arena, "{s} must be a string.", .{problem.field}),
     };
@@ -172,6 +174,7 @@ fn parseRoot(arena: Allocator, value: std.json.Value, problem: *Problem) DecodeE
             .model = try optionalFilledString(request, "model", problem),
             .effort = try optionalFilledString(request, "effort", problem),
             .profile = try optionalFilledString(request, "profile", problem),
+            .worktree = try optionalBool(request, "worktree", problem) orelse false,
         } };
     }
     if (std.mem.eql(u8, action, "wait")) {
@@ -278,6 +281,16 @@ fn optionalFilledString(
 ) DecodeError!?[]const u8 {
     const text = try optionalString(object, key, problem) orelse return null;
     return if (tool_args.isEmptyArgumentValue(.{ .string = text })) null else text;
+}
+
+fn optionalBool(
+    object: std.json.ObjectMap,
+    key: []const u8,
+    problem: *Problem,
+) DecodeError!?bool {
+    problem.field = key;
+    const value = object.get(key) orelse return null;
+    return if (value == .bool) value.bool else error.InvalidFieldType;
 }
 
 fn rejectUnknown(

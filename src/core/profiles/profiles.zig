@@ -75,6 +75,8 @@ pub const Profile = struct {
     tools: ?[]const []const u8 = null,
     /// MCP server names, matched and inherited the same way as `tools`.
     mcp_servers: ?[]const []const u8 = null,
+    /// Most child works this profile lets run at once; null keeps the host's.
+    max_concurrent_subagents: ?usize = null,
     prompt: []const u8 = "",
     prompt_mode: PromptMode = .append,
     ignored: []const Ignored = &.{},
@@ -287,6 +289,10 @@ pub fn parse(
             profile.tools = try nameList(arena, failure, name, key, value);
         } else if (std.mem.eql(u8, key, "mcp_servers")) {
             profile.mcp_servers = try nameList(arena, failure, name, key, value);
+        } else if (std.mem.eql(u8, key, "max_concurrent_subagents")) {
+            if (value != .integer or value.integer < 1 or value.integer > 256)
+                return fail(arena, failure, "profile '{s}': max_concurrent_subagents must be an integer from 1 to 256", .{name});
+            profile.max_concurrent_subagents = @intCast(value.integer);
         } else if (std.mem.eql(u8, key, "prompt")) {
             const raw = try stringField(arena, failure, name, key, value);
             profile.prompt_mode = std.meta.stringToEnum(PromptMode, raw) orelse

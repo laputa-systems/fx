@@ -56,6 +56,7 @@ pub const Refusal = union(enum) {
     state_unavailable,
     operation_conflict,
     queue_full: QueueFault,
+    subagent_concurrency_limit: usize,
     // A message to the agent that started the caller.
     no_parent: ParentFault,
     // A call the host could not carry out.
@@ -105,6 +106,7 @@ pub const Refusal = union(enum) {
                 .subagent => subagent_queue_full,
                 .parent => parent_queue_full,
             }),
+            .subagent_concurrency_limit => |limit| try fmt_rt.print(writer, "This session already has {d} subagents running at once, the most it allows. Wait for a report or stop one before starting another.", .{limit}),
             .no_parent => |fault| try writer.writeAll(switch (fault) {
                 .none => "You have no parent agent, because you are the main agent. Say it in your reply to the user.",
                 .unreachable_now => "Your parent cannot take a message now. Put it in your final reply instead.",
@@ -306,6 +308,7 @@ const samples = [_]Refusal{
     .state_unavailable,
     .operation_conflict,
     .{ .queue_full = .subagent },
+    .{ .subagent_concurrency_limit = 2 },
     .{ .queue_full = .parent },
     .{ .no_parent = .none },
     .{ .no_parent = .unreachable_now },

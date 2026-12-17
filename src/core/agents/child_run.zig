@@ -38,6 +38,9 @@ pub const ChildRun = struct {
     /// The run's work id, stamped on its turn in the child's log, where the
     /// parent finds the answer. Owned.
     work_id: []u8 = &.{},
+    /// The temporary Git worktree this run works in, when it asked for one.
+    /// Owned.
+    workspace_root: ?[]u8 = null,
     /// The slot thread's turn context while the run is in flight: it commits
     /// the finished turn and routes approvals to main's approval registry.
     /// Borrowed until `finish`.
@@ -105,6 +108,7 @@ pub const ChildRun = struct {
         self.finish(.cancelled);
         alloc.free(self.child_id);
         alloc.free(self.work_id);
+        if (self.workspace_root) |root| alloc.free(root);
         alloc.free(self.turn_work_id);
         alloc.free(self.program_chat_id);
         alloc.free(self.program_agent_path);

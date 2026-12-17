@@ -125,6 +125,7 @@ pub const MessageInput = struct {
     model: ?[]const u8 = null,
     effort: ?[]const u8 = null,
     profile: ?[]const u8 = null,
+    worktree: bool = false,
 };
 const CloseInput = struct {
     agent: ?[]const u8 = null,
@@ -172,6 +173,7 @@ pub const Request = union(Action) {
         model: ?[]u8 = null,
         effort: ?types.ReasoningEffort = null,
         profile: ?[]u8 = null,
+        worktree: bool = false,
     },
     /// Waits until a report or a message arrives.
     wait,
@@ -274,7 +276,7 @@ pub fn validateRequest(
         .message => |value| blk: {
             if (!domain.validAgentName(value.agent)) return error.InvalidAgent;
             if (std.mem.eql(u8, value.agent, parent_agent) and (value.instructions != null or value.report != null or
-                value.model != null or value.effort != null or value.profile != null))
+                value.model != null or value.effort != null or value.profile != null or value.worktree))
             {
                 return error.InvalidParentMessage;
             }
@@ -311,6 +313,7 @@ pub fn validateRequest(
                 .model = model,
                 .effort = effort,
                 .profile = try dupeOptional(alloc, value.profile),
+                .worktree = value.worktree,
             } };
         },
         .wait => .wait,
@@ -501,6 +504,9 @@ pub fn requestFingerprint(request: Request) [32]u8 {
     if (request.message.report) |rule| {
         hash.update("\x00\x03");
         hash.update(@tagName(rule));
+    }
+    if (request.message.worktree) {
+        hash.update("\x00\x04");
     }
     return hash.finalResult();
 }

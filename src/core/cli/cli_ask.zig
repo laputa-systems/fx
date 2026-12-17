@@ -82,6 +82,7 @@ const turn_capture = @import("../workspace/turn_capture.zig");
 const session_child_store = @import("../session/session_child_store.zig");
 const skill_contract = @import("../skills/skill_contract.zig");
 const skill_runtime = @import("../skills/skill_runtime.zig");
+const profiles = @import("../profiles/profiles.zig");
 const subagent_agent_adapter = @import("../subagent/agent_adapter.zig");
 const subagent_authority = @import("../subagent/authority.zig");
 const subagent_domain = @import("../subagent/domain.zig");
@@ -311,6 +312,7 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
 };
 
 pub const Config = struct {
+    profile_name: ?[]const u8 = null,
     auth_mode: credentials.AuthMode = .local,
     command_usage: []const u8,
     default_model: []const u8,
@@ -378,6 +380,10 @@ fn runAskChild(
     defer sign_in.deinit(ctx.alloc);
     var tool_context = child_setup.tool_context;
     sign_in.apply(&tool_context);
+    if (turn.child_workspace_root) |root| {
+        tool_context.workspace_root = root;
+        tool_context.access_scope = ctx.workspace_access.scope(root);
+    }
     return subagent_agent_adapter.run(.{
         .toolbox_behind = child_projection.toolbox_builtins,
         .mcp_tool_names = if (ctx.mcp_host) |h| h.catalog.toolNamesReader() else null,
@@ -931,6 +937,7 @@ const AskContext = struct {
     managed_executions: managed_execution.Runtime,
     ephemeral_command_replay: command_replay_store.EphemeralStore,
     subagent_host: ?*subagent_tool_host.Runtime = null,
+    max_concurrent_subagents: ?usize = null,
     loaded_skills: skill_loading.LoadedSkills = .{},
     v2_store: ?session_adapter.Store = null,
     v2: ?*session_adapter.Session = null,
@@ -1419,6 +1426,7 @@ const AskContext = struct {
         };
         // A child whose profile lists a tool kept behind toolbox keeps toolbox.
         self.subagent_host.?.authority_resolver.toolbox_behind = &self.toolbox_behind;
+        if (self.max_concurrent_subagents) |limit| self.subagent_host.?.max_concurrent_children = limit;
         self.v2_children = children;
         self.subagent_host.?.report_sink = .{ .context = self, .post_fn = postAskReport };
         // The result lists what each subagent that works in this run uses.
@@ -2352,10 +2360,40 @@ fn takeStartupRead(scope: *AskExitScope, provider: model_provider.ProviderId, pr
     return read;
 }
 
-fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: ?PermissionMode, initial_cfg: Config, options: RunOptions) !PromptRunResult {
+fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: ?PermissionMode, initial_cfg: Config, options_in: RunOptions) !PromptRunResult {
+    var options = options_in;
     var cfg = initial_cfg;
     var scope: AskExitScope = .{ .alloc = alloc };
     defer scope.release();
+    var profile_tools_arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer profile_tools_arena_state.deinit();
+    var profile_held: profiles.Held = .{};
+    defer profile_held.deinit();
+    if (cfg.profile_name) |name| {
+        const launch_root = io_mod.realpathAlloc(alloc, ".") catch null;
+        defer if (launch_root) |root| alloc.free(root);
+        var failure: ?[]u8 = null;
+        defer if (failure) |message| alloc.free(message);
+        profile_held.replace(alloc, io_mod.homeDir(), launch_root, name, cfg.prompt_policy.system_prompt, &failure) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            var line: std.Io.Writer.Allocating = .init(alloc);
+            defer line.deinit();
+            try line.writer.writeAll("fx ask: ");
+            if (failure) |message| try line.writer.writeAll(message) else try line.writer.writeAll(@errorName(err));
+            try line.writer.writeByte('\n');
+            try options.deps.write_stderr(options.deps.stderr_ctx, line.written());
+            return error.InvalidProfileConfiguration;
+        };
+    }
+    const profile = &profile_held.profile;
+    if (profile_held.system_prompt) |sp| cfg.prompt_policy.system_prompt = sp;
+    const effective_permission_override: ?PermissionMode = if (permission_override != null) permission_override else profile.permission_mode;
+    const startup_model_override: ?[]const u8 = if (options.model_override) |model|
+        model
+    else if (options.provider_override != null or config_runtime.modelEnvOverride() != null)
+        null
+    else
+        profile.model;
     const owned_prompt = try alloc.dupe(u8, prompt);
     scope.owned_prompt = owned_prompt;
 
@@ -2378,7 +2416,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
             cfg.default_agent_step_limit,
             cfg.auth_mode,
             options.provider_override,
-            options.model_override,
+            startup_model_override,
             options.settings_overrides,
         )
     else
@@ -2389,7 +2427,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
             cfg.default_model,
             cfg.default_agent_step_limit,
             options.provider_override,
-            options.model_override,
+            startup_model_override,
             options.settings_overrides,
         );
     scope.startup = &startup;
@@ -2421,7 +2459,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
 
     var permission_mode = toCorePermissionMode(startup.permission_mode);
     const mode_id: []const u8 = cfg.mode_registry.default_mode_id;
-    if (permission_override) |explicit| permission_mode = explicit;
+    if (effective_permission_override) |explicit| permission_mode = explicit;
 
     if (permission_mode == .yolo and !startup.yolo_acknowledged) {
         try emitHeadlessYoloWarning(alloc, options);
@@ -2501,6 +2539,21 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     ctx.context_limits = startup.context_limits;
     ctx.context_limits.applyCommandLine(cfg.context_limit_overrides);
     ctx.toolbox_behind = config_runtime.tool_placement.behindToolbox(startup.tool_placement, cfg.tool_placement_overrides);
+    ctx.max_concurrent_subagents = profile.max_concurrent_subagents;
+    if (cfg.profile_name != null) {
+        const Keep = struct {
+            profile: *const profiles.Profile,
+            behind: []const []const u8,
+            pub fn allows(self: @This(), name: []const u8) bool {
+                return profiles.allowsTool(self.profile, name, self.behind);
+            }
+        };
+        const behind = ctx.toolbox_behind.slice();
+        if (try tool_set_contract.narrow(profile_tools_arena_state.allocator(), options.deps.tool_set, Keep{ .profile = profile, .behind = behind })) |narrowed| {
+            options.deps.tool_set = narrowed;
+            ctx.deps.tool_set = narrowed;
+        }
+    }
     ctx.turn_settings = worker_runtime.AgentTurnSettings.fromStartup(&startup);
     ctx.permission_mode = permission_mode;
     ctx.mode_id = mode_id;
@@ -2578,6 +2631,8 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     if (options.effort_override) |effort| {
         ctx.turn_settings.effort = effort;
         run_values.effort = .{ .value = effort, .source = .flag };
+    } else if (profile.effort) |effort| {
+        ctx.turn_settings.effort = effort;
     }
     if (options.fast_override) |fast| {
         ctx.turn_settings.fast_mode = fast;
@@ -2756,7 +2811,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     // after sign-in and Token Pass, and before the first request. The effort
     // check reads the model's real catalog here, and the run's choices are
     // saved only once the run goes ahead.
-    if (options.effort_override) |effort| {
+    if (options.effort_override orelse profile.effort) |effort| {
         if (try chosenEffortRejection(&ctx, alloc, effort)) |message| {
             defer alloc.free(message);
             if (options.output_mode != .json) try writeStderrLine(&ctx, "fx ask: ", message);

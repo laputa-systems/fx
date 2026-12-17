@@ -399,6 +399,10 @@ pub fn Runtime(comptime App: type) type {
             // turn of main's, so it keeps the worker's prompter and stays with
             // the person (`tests/tla/subagent/TuiParentApproval.tla`
             // TypedStaysWithPerson).
+            if (run.workspace_root) |root| {
+                ctx.workspace_root = root;
+                ctx.access_scope = @import("../workspace/workspace_access.zig").AccessScope.primaryOnly(root);
+            }
             if (run.turn) |turn| {
                 if (run.startedByParent()) ctx.permission_prompter = turn.permissionPrompter();
             }
@@ -2182,6 +2186,8 @@ pub fn Runtime(comptime App: type) type {
             errdefer alloc.free(owned_child_id);
             const owned_work_id = try alloc.dupe(u8, work_id);
             errdefer alloc.free(owned_work_id);
+            const child_workspace = if (turn.child_workspace_root) |root| try alloc.dupe(u8, root) else null;
+            errdefer if (child_workspace) |root| alloc.free(root);
             const intent = try alloc.dupe(u8, message.root_user_intent_context);
             errdefer alloc.free(intent);
             const messages = try alloc.alloc([]u8, message.root_user_messages.len);
@@ -2204,6 +2210,7 @@ pub fn Runtime(comptime App: type) type {
                 .root_user_messages = messages,
                 .root_user_evidence_complete = message.root_user_evidence_complete,
                 .work_id = owned_work_id,
+                .workspace_root = child_workspace,
                 .turn = turn,
             };
         }
@@ -2272,7 +2279,11 @@ pub fn Runtime(comptime App: type) type {
             session_child_capability: ?*session_child_store.SessionChildCapability,
         ) agent_runtime.Config {
             const prompt_policy = app.promptPolicy(agent);
-            const workspace = turnWorkspace(app);
+            const workspace = blk: {
+                const run = childRun(agent) orelse break :blk turnWorkspace(app);
+                const root = run.workspace_root orelse break :blk turnWorkspace(app);
+                break :blk TurnWorkspace{ .root = root, .access_scope = @import("../workspace/workspace_access.zig").AccessScope.primaryOnly(root) };
+            };
             const child_run = childRun(agent);
             const parent_run = parentRunOf(child_run, job);
             return .{

@@ -2522,9 +2522,12 @@ fn runNonInteractiveWithDeps(
         .acp => global_args.modifiers.hasOnlyUltrafastOverride(),
         else => false,
     };
-    if (global_args.modifiers.profile_name != null) {
-        try writeStderr(deps, "fx: --profile applies to interactive sessions\n");
-        return usage_failure;
+    switch (parsed_command) {
+        .ask => {},
+        else => if (global_args.modifiers.profile_name != null) {
+            try writeStderr(deps, "fx: --profile applies to interactive sessions and fx ask\n");
+            return usage_failure;
+        },
     }
     if (global_args.modifiers.hasModelOverrides() and !acp_ultrafast_override) {
         try writeModelModifierUsage(alloc, deps, parsed_command, global_args.modifiers);
@@ -6506,6 +6509,7 @@ fn workflowConfigWithLaunchModifiers(
     modifiers: LaunchModifiers,
 ) @import("cli_ask.zig").Config {
     var result = workflowConfig(cfg);
+    result.profile_name = modifiers.profile_name;
     result.context_limit_overrides = modifiers.context_limit_overrides;
     result.tool_placement_overrides = modifiers.tool_placement_overrides;
     result.additional_directories = modifiers.additional_directories;

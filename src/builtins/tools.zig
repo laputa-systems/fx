@@ -344,6 +344,7 @@ const subagent_properties = [_]model_tool_schema.Property{
     .{ .name = "model", .json_type = .string, .description = "Exact model ID for a new child. Run `fx models ls --json` when unsure. Defaults to yours." },
     .{ .name = "effort", .json_type = .string, .description = "Reasoning effort for a new child." },
     .{ .name = "profile", .json_type = .string, .description = "Agent profile for a new child, from the subagent guidance. Without one, it starts in the main profile." },
+    .{ .name = "worktree", .json_type = .boolean, .description = "For message: run this work in a temporary Git worktree and write its diff to $FX_HOME/worktree-diffs/<agent>.patch." },
 };
 const vision_description =
     "Look at images and return what is visible. Pass exactly one source, image_ids for images the user attached or paths for image files the user named, plus focus.";

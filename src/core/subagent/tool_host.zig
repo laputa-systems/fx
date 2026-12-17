@@ -28,6 +28,7 @@ const io_mod = @import("../shared/io.zig");
 const host_target = @import("../hosts/target.zig");
 const testing_event = @import("../shared/testing_event.zig");
 const profiles = @import("../profiles/profiles.zig");
+const profile_paths = @import("../shared/profile_paths.zig");
 const started_with_mod = @import("../profiles/started_with.zig");
 const mcp_access = @import("../mcp/access_policy.zig");
 const mode_registry = @import("../modes/mode_registry.zig");
@@ -515,6 +516,10 @@ pub const Runtime = struct {
     root_id: []u8,
     host_authority: authority.HostResolver,
     child_runner: ChildRunner,
+    /// Most child works that may run at once; null keeps the open-children limit only.
+    max_concurrent_children: ?usize = null,
+    worktree_mutex: std.Io.Mutex = .init,
+    worktree_children: std.StringHashMapUnmanaged(void) = .empty,
     /// Where this host's children report, set by its runtime.
     report_sink: ?ReportSink = null,
     approvals: approval_registry.Registry,
@@ -619,6 +624,7 @@ pub const Runtime = struct {
             .root_id = owned_root,
             .host_authority = host_authority,
             .child_runner = child_runner,
+            .max_concurrent_children = parseMaxConcurrentChildren(io_mod.getenv("FX_MAX_CONCURRENT_SUBAGENTS")),
             .approvals = undefined,
             .authority_resolver = undefined,
             .managed = undefined,
@@ -677,6 +683,9 @@ pub const Runtime = struct {
         self.start_waits.deinit(self.alloc);
         if (self.held_wait_id) |id| self.alloc.free(id);
         self.usage_ledger.deinit(self.alloc);
+        var worktree_keys = self.worktree_children.keyIterator();
+        while (worktree_keys.next()) |key| self.alloc.free(key.*);
+        self.worktree_children.deinit(self.alloc);
         self.approvals.deinit();
         if (self.profile_cache) |*cache| cache.deinit();
         self.alloc.free(self.root_id);
@@ -4354,6 +4363,36 @@ pub const Runtime = struct {
         return ask(self.child_runner.context);
     }
 
+    fn setChildWorktree(self: *Runtime, child_id: []const u8, enabled: bool) void {
+        self.worktree_mutex.lockUncancelable(io_mod.getIo());
+        defer self.worktree_mutex.unlock(io_mod.getIo());
+        if (!enabled) {
+            if (self.worktree_children.fetchRemove(child_id)) |removed| self.alloc.free(removed.key);
+            return;
+        }
+        if (self.worktree_children.contains(child_id)) return;
+        const key = self.alloc.dupe(u8, child_id) catch return;
+        self.worktree_children.put(self.alloc, key, {}) catch {
+            self.alloc.free(key);
+        };
+    }
+
+    fn childUsesWorktree(self: *Runtime, child_id: []const u8) bool {
+        self.worktree_mutex.lockUncancelable(io_mod.getIo());
+        defer self.worktree_mutex.unlock(io_mod.getIo());
+        return self.worktree_children.contains(child_id);
+    }
+
+    /// The concurrency limit when the registry already has that many active children, else null.
+    fn concurrentChildrenAtLimit(self: *Runtime, registry: *const child_state.Registry) ?usize {
+        const limit = self.max_concurrent_children orelse return null;
+        var active: usize = 0;
+        for (registry.children) |child| {
+            if (child.active != null) active += 1;
+        }
+        return if (active >= limit) limit else null;
+    }
+
     fn admitManagedWork(
         self: *Runtime,
         alloc: Allocator,
@@ -4474,11 +4513,15 @@ pub const Runtime = struct {
                             return .{ .feedback = .{ .child_id = id, .work_id = try alloc.dupe(u8, work_id) } };
                         },
                         .reject => |code| return managedAdmissionRejected(alloc, child.id, refusal.fromReject(code)),
-                        .continue_persistent => {},
+                        .continue_persistent => if (self.concurrentChildrenAtLimit(&registry)) |limit| {
+                            debug_trace.eventf("subagent", "admission rejected", .{}, "operation={s} child_id={s} code=subagent_concurrency_limit limit={d}", .{ operation_id, child.id, limit });
+                            return managedAdmissionRejected(alloc, child.id, .{ .subagent_concurrency_limit = limit });
+                        },
                         .create_persistent => unreachable,
                     }
                     // The new work's spawn line writes the rule.
                     if (message.report) |rule| try registry.setReportRule(child.id, rule);
+                    self.setChildWorktree(child.id, message.worktree);
                     const started = try registry.startPersistentWork(
                         alloc,
                         message.agent,
@@ -4495,8 +4538,13 @@ pub const Runtime = struct {
                     try self.managed.state_store.save(alloc, registry);
                     return ready;
                 }
+                if (self.concurrentChildrenAtLimit(&registry)) |limit| {
+                    debug_trace.eventf("subagent", "admission rejected", .{}, "operation={s} agent={s} code=subagent_concurrency_limit limit={d}", .{ operation_id, message.agent, limit });
+                    return managedAdmissionRejected(alloc, null, .{ .subagent_concurrency_limit = limit });
+                }
                 const child_id = try session_store.generateSessionId(alloc);
                 defer alloc.free(child_id);
+                self.setChildWorktree(child_id, message.worktree);
                 registry.appendPersistent(
                     alloc,
                     child_id,
@@ -13186,6 +13234,104 @@ fn bindChild(
     return bind_fn(self.child_runner.context, turn, cancel);
 }
 
+fn parseMaxConcurrentChildren(raw: ?[]const u8) ?usize {
+    const text = raw orelse return null;
+    const value = std.fmt.parseInt(usize, text, 10) catch return null;
+    if (value == 0 or value > child_state.max_children) return null;
+    return value;
+}
+
+const ActiveWorktree = struct {
+    parent_root: []const u8,
+    path: []const u8,
+    patch_path: []const u8,
+};
+
+fn sanitizeWorktreeLabel(alloc: Allocator, label: []const u8) ![]u8 {
+    const out = try alloc.alloc(u8, label.len);
+    for (label, out) |byte, *target| target.* = if (std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '_') byte else '_';
+    return out;
+}
+
+fn runGit(alloc: Allocator, cwd: []const u8, args: []const []const u8) !std.process.RunResult {
+    return std.process.run(alloc, io_mod.getIo(), .{
+        .argv = args,
+        .cwd = .{ .path = cwd },
+        .stdout_limit = .limited(32 * 1024 * 1024),
+        .stderr_limit = .limited(65536),
+    });
+}
+
+fn createChildWorktree(alloc: Allocator, workspace_root: []const u8, child_id: []const u8) !ActiveWorktree {
+    const home = io_mod.homeDir() orelse return error.WorktreeUnavailable;
+    const root = try profile_paths.rootDir(alloc, home);
+    errdefer alloc.free(root);
+    const worktrees_dir = try std.Io.Dir.path.join(alloc, &.{ root, "worktrees" });
+    errdefer alloc.free(worktrees_dir);
+    const diffs_dir = try std.Io.Dir.path.join(alloc, &.{ root, "worktree-diffs" });
+    errdefer alloc.free(diffs_dir);
+    const io = io_mod.getIo();
+    try std.Io.Dir.cwd().createDirPath(io, worktrees_dir);
+    try std.Io.Dir.cwd().createDirPath(io, diffs_dir);
+    const real_worktrees = io_mod.realpathAlloc(alloc, worktrees_dir) catch try alloc.dupe(u8, worktrees_dir);
+    defer alloc.free(real_worktrees);
+    const real_diffs = io_mod.realpathAlloc(alloc, diffs_dir) catch try alloc.dupe(u8, diffs_dir);
+    defer alloc.free(real_diffs);
+    const label = try sanitizeWorktreeLabel(alloc, child_id);
+    defer alloc.free(label);
+    const dir_name = try std.fmt.allocPrint(alloc, "{s}-{d}", .{ label, io_mod.milliTimestamp() });
+    defer alloc.free(dir_name);
+    const path = try std.Io.Dir.path.join(alloc, &.{ real_worktrees, dir_name });
+    errdefer alloc.free(path);
+    const result = runGit(alloc, workspace_root, &.{ "git", "worktree", "add", "--detach", path, "HEAD" }) catch return error.WorktreeUnavailable;
+    defer alloc.free(result.stdout);
+    defer alloc.free(result.stderr);
+    switch (result.term) {
+        .exited => |code| if (code != 0) return error.WorktreeUnavailable,
+        else => return error.WorktreeUnavailable,
+    }
+    const patch_name = try std.fmt.allocPrint(alloc, "{s}.patch", .{label});
+    defer alloc.free(patch_name);
+    const patch_path = try std.Io.Dir.path.join(alloc, &.{ real_diffs, patch_name });
+    return .{ .parent_root = workspace_root, .path = path, .patch_path = patch_path };
+}
+
+fn finishChildWorktree(alloc: Allocator, worktree: ActiveWorktree) void {
+    const add_result = runGit(alloc, worktree.path, &.{ "git", "-C", worktree.path, "add", "-N", "." }) catch null;
+    if (add_result) |result| {
+        alloc.free(result.stdout);
+        alloc.free(result.stderr);
+    }
+    const diff_result = runGit(alloc, worktree.path, &.{ "git", "-C", worktree.path, "diff", "--binary", "HEAD" }) catch null;
+    if (diff_result) |result| {
+        defer alloc.free(result.stdout);
+        defer alloc.free(result.stderr);
+        switch (result.term) {
+            .exited => |code| if (code == 0) {
+                if (std.Io.Dir.cwd().createFile(io_mod.getIo(), worktree.patch_path, .{ .truncate = true })) |file_const| {
+                    var file = file_const;
+                    defer file.close(io_mod.getIo());
+                    file.writeStreamingAll(io_mod.getIo(), result.stdout) catch {};
+                } else |_| {}
+            },
+            else => {},
+        }
+    }
+    const remove_result = runGit(alloc, worktree.parent_root, &.{ "git", "worktree", "remove", "--force", worktree.path }) catch null;
+    if (remove_result) |result| {
+        const ok = switch (result.term) {
+            .exited => |code| code == 0,
+            else => false,
+        };
+        alloc.free(result.stdout);
+        alloc.free(result.stderr);
+        if (!ok) std.Io.Dir.cwd().deleteTree(io_mod.getIo(), worktree.path) catch {};
+    } else {
+        std.Io.Dir.cwd().deleteTree(io_mod.getIo(), worktree.path) catch {};
+    }
+    debug_trace.logf("subagent", "worktree patch saved path={s}", .{worktree.patch_path});
+}
+
 fn runChild(
     raw: ?*anyopaque,
     turn: *execution.TurnContext,
@@ -13194,6 +13340,19 @@ fn runChild(
     cancel: *std.atomic.Value(bool),
 ) execution.ServiceError!execution.RunOutcome {
     const self: *Runtime = @ptrCast(@alignCast(raw.?));
+    var arena_state = std.heap.ArenaAllocator.init(self.alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var worktree: ?ActiveWorktree = null;
+    defer if (worktree) |value| finishChildWorktree(arena, value);
+    if (self.childUsesWorktree(turn.child_id orelse "")) {
+        worktree = createChildWorktree(arena, self.children.workspace, turn.child_name orelse turn.child_id orelse "child") catch {
+            turn.setFailureDiagnostic("worktree_setup_failed", "could not create the Git worktree");
+            return error.ProviderFailed;
+        };
+        turn.child_workspace_root = worktree.?.path;
+    }
+    defer turn.child_workspace_root = null;
     return self.child_runner.run_fn(
         self.child_runner.context,
         turn,
@@ -17499,4 +17658,18 @@ test "FXC-2422: leftovers dropped trace counts only the leftovers dropped, and i
         defer alloc.free(trace);
         try std.testing.expect(std.mem.find(u8, trace, "leftovers dropped") == null);
     }
+}
+
+test "max concurrent children accepts only positive bounded limits" {
+    try std.testing.expectEqual(@as(?usize, null), parseMaxConcurrentChildren(null));
+    try std.testing.expectEqual(@as(?usize, null), parseMaxConcurrentChildren("0"));
+    try std.testing.expectEqual(@as(?usize, null), parseMaxConcurrentChildren("many"));
+    try std.testing.expectEqual(@as(?usize, null), parseMaxConcurrentChildren("10000"));
+    try std.testing.expectEqual(@as(?usize, 2), parseMaxConcurrentChildren("2"));
+}
+
+test "worktree labels keep only path-safe characters" {
+    const label = try sanitizeWorktreeLabel(std.testing.allocator, "../worker/one");
+    defer std.testing.allocator.free(label);
+    try std.testing.expectEqualStrings("___worker_one", label);
 }

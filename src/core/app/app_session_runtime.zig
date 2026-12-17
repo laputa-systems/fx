@@ -8491,6 +8491,11 @@ pub fn Runtime(comptime App: type) type {
                 return;
             };
             agent.session_persistence.v2_children = children;
+            if (comptime agents.hasAgentField(App, "profile")) {
+                if (agent.profile.profile.max_concurrent_subagents) |limit| {
+                    agent.session_persistence.subagent_host.?.max_concurrent_children = limit;
+                }
+            }
             bindToolboxBehind(app, agent.session_persistence.subagent_host.?);
             // The person answers every agent's prompts in the terminal, so a
             // child's change that only a person may allow can reach them.
