@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "inputs": [
+    {
+      "name": "fx-upstream",
+      "version": "0.0.20",
+      "url": "https://github.com/vercel-labs/fx/archive/ac9f0e85b6c0cfce9530242dcc0ffeb6e9332190.tar.gz",
+      "sha256": "6a0ebf9a2555940570c2bb81d42c0188342edb01ef4016c899e00802570af8bd",
+      "size": 22684713,
+      "role": "source",
+      "license": "Apache-2.0",
+      "purpose": "Upstream FX 0.0.20 source base for the fleet fork"
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 ZIG ?= zig
+XSH ?= xsh
 ZIG_FLAGS ?= -Doptimize=ReleaseSafe
+OUT_DIR ?= $(CURDIR)/.work/tmp/fx-release
 
-.PHONY: build test lint clean
+.PHONY: build test lint clean release
 build:
 	$(ZIG) build $(ZIG_FLAGS)
 
@@ -13,3 +15,6 @@ lint:
 
 clean:
 	rm -rf .zig-cache zig-out
+
+release:
+	$(XSH) scripts/release.xsh "$(CURDIR)" "$(OUT_DIR)"
