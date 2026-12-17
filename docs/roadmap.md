@@ -6,6 +6,8 @@ Active — owner decision 2026-12-16. Fork upstream FX as a fleet-owned native d
 
 The first fork commit establishes the charter, Linux-first CI scaffold, owned tool inputs and thin Make entrypoints. It intentionally retires inherited Vercel-specific workflow orchestration from the active workflow directory; the source, tests, and original workflow definitions remain available in Git at the upstream base. The replacement is not proof of full behavioral coverage or fleet conformance. Regenerate `.github/workflows/actions.lock` with `gh actions-lock`, run repomod lint, and recover the applicable retained upstream gates before declaring the baseline accepted. No live credentials or publishing are needed for ordinary CI.
 
+2026-12-16 F0 baseline: owned Zig 0.17.1 (`laputa-systems/zig-build` `release-9572e4f3...`, verified through Buildlib) built host `darwin-arm64` locally and cross-compiled statically linked `x86_64-linux-musl` and `aarch64-linux-musl` with the CI CPU floors; the one-shot upstream Zig 0.17.1 comparison, local gate results, regenerated `actions.lock`, and remaining scaffold/gate follow-ups are in [the F0 baseline record](verification/fx-f0-baseline-2026-12-16.md). This is local proof, not qualification: `make lint` passed, `make test` had host PATH-sourced failures cleared by targeted reruns, `unit_test_shards check 3` fails on deleted workflow paths, Linux tests were not run natively, and retained gates remain F0 follow-up.
+
 ## Campaign: lean native FX for usr
 
 ### F0 — Baseline and owned toolchain
