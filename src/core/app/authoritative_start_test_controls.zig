@@ -10,12 +10,13 @@
 //! I/O. Only tests set the control, so test builds and libfx artifacts leave it
 //! out.
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 
 const release_env_key = "FX_TEST_AUTHORITATIVE_START_RELEASE";
-const isolated_gateway_env_key = "FX_TEST_GATEWAY_CHAT_URL";
+const isolated_gateway_env_key = fleet_profile.neutralizeText("FX_TEST_GATEWAY_CHAT_URL");
 const max_hold_ms: i64 = 60_000;
 
 /// Per-instance non-blocking gate for `.authoritative_started` event delivery.

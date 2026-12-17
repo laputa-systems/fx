@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const lexical_relevance = @import("../shared/lexical_relevance.zig");
 const observation = @import("../agent/runtime/observation.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
@@ -72,7 +73,7 @@ pub const default_max_read_file_bytes: usize = 50 * 1024;
 pub const default_max_read_file_lines: usize = 400;
 pub const default_max_read_file_line_len: usize = 2000;
 
-pub const web_search_unavailable_message = "web_search is unavailable: no local runtime with a configured Gateway transport policy is installed";
+pub const web_search_unavailable_message = if (fleet_profile.enabled) "web_search is unavailable in this build profile" else "web_search is unavailable: no local runtime with a configured Gateway transport policy is installed";
 pub const terminal_unavailable_message =
     "{\"error\":{\"tool\":\"shell\",\"code\":\"unsupported_host\",\"retryable\":false}}";
 const terminal_saved_session_required_message =
@@ -462,7 +463,7 @@ pub const IrreversibleFn = *const fn (ToolInput) bool;
 pub const ProviderAdvertisementError = std.mem.Allocator.Error || std.Io.Writer.Error || error{
     InvalidWebSearchBackend,
     ConflictingDomainFilters,
-    InvalidGatewayAdvertisement,
+    InvalidProviderAdvertisement,
 };
 
 pub const WriteProviderAdvertisementFn = *const fn (
@@ -1445,7 +1446,7 @@ pub fn traceDeniedWebSearch(ctx: debug_trace.TraceContext, call: message.ToolCal
     const arena = arena_state.allocator();
 
     var parsed = std.json.parseFromSlice(std.json.Value, arena, call.arguments_json, .{}) catch {
-        debug_trace.eventf("permission", "web_search_denied", ctx, "call_id={s} tool_name={s} query=<invalid-json> reason={s}", .{ call.id, call.name, @tagName(reason) });
+        debug_trace.eventf("permission", "web_search_denied", ctx, "call_id={s} tool_name={s} query=<invalid-json> reason={s}", .{ call.id, call.name, fleet_profile.tagName(reason) });
         return;
     };
     defer parsed.deinit();
@@ -1456,7 +1457,7 @@ pub fn traceDeniedWebSearch(ctx: debug_trace.TraceContext, call: message.ToolCal
     const masked = text_utils.maskSecretsCutShort(arena, query_value.string) catch "<redaction-error>";
     var preview_buf: [160]u8 = undefined;
     const query_preview = debug_trace.terminalPreview(&preview_buf, masked);
-    debug_trace.eventf("permission", "web_search_denied", ctx, "call_id={s} tool_name={s} query={s} query_bytes={d} reason={s}", .{ call.id, call.name, query_preview, query_value.string.len, @tagName(reason) });
+    debug_trace.eventf("permission", "web_search_denied", ctx, "call_id={s} tool_name={s} query={s} query_bytes={d} reason={s}", .{ call.id, call.name, query_preview, query_value.string.len, fleet_profile.tagName(reason) });
 }
 
 const MockInput = struct {
@@ -2031,7 +2032,7 @@ fn expectPermissionDeniedBody(body: []const u8, tool_name: []const u8, reason: c
     const error_obj = parsed.value.object.get("error").?.object;
     try std.testing.expectEqualStrings("tool_permission_denied", error_obj.get("type").?.string);
     try std.testing.expectEqualStrings(tool_name, error_obj.get("tool_name").?.string);
-    try std.testing.expectEqualStrings(@tagName(reason), error_obj.get("reason").?.string);
+    try std.testing.expectEqualStrings(fleet_profile.tagName(reason), error_obj.get("reason").?.string);
     try std.testing.expect(error_obj.get("denied").?.bool);
 }
 

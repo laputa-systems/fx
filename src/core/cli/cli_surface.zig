@@ -30,6 +30,7 @@ const command_specs = @import("../slash_commands/command_specs.zig");
 const collections = @import("../shared/collections.zig");
 const provider_order = @import("../shared/provider_order.zig");
 const config_runtime = @import("../config/config_runtime.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const credentials = @import("../auth/credentials.zig");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
 const model_provider = @import("../config/model_provider.zig");
@@ -827,13 +828,26 @@ fn parseLaunchFlags(alloc: Allocator, args: []const [:0]const u8, mode: LaunchFl
             },
             .no_fast => modifiers.fast_override = false,
             .ultrafast => {
+                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
                 modifiers.ultrafast_override = true;
                 modifiers.fast_override = false;
             },
-            .no_ultrafast => modifiers.ultrafast_override = false,
-            .provider_order => modifiers.provider_order_override = try parseProviderOrderFlag(alloc, value, modifiers.provider_order_override),
-            .provider_strict => modifiers.provider_strict_override = true,
-            .no_provider_strict => modifiers.provider_strict_override = false,
+            .no_ultrafast => {
+                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
+                modifiers.ultrafast_override = false;
+            },
+            .provider_order => {
+                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
+                modifiers.provider_order_override = try parseProviderOrderFlag(alloc, value, modifiers.provider_order_override);
+            },
+            .provider_strict => {
+                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
+                modifiers.provider_strict_override = true;
+            },
+            .no_provider_strict => {
+                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
+                modifiers.provider_strict_override = false;
+            },
             .permission_mode => modifiers.permission_override = types.PermissionMode.parse(value) orelse
                 return error.InvalidPermissionModeValue,
             .ask => modifiers.permission_override = .ask,
@@ -1892,6 +1906,7 @@ fn configureCommandTrace(alloc: Allocator) void {
 /// the new login's team, ends with `error.NewLoginKept` and sets `kept_text`
 /// to why. The caller owns the text.
 fn runProviderLogin(alloc: Allocator, cfg: Config, provider: model_provider.ProviderId, hangup_watch: *StdoutHangupWatch, kept_text: ?*?[]u8) !void {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     var sign_in_transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
     // While the gateway endpoint is set, the login goes to no Gateway
     // address, so no team is checked: the new login is saved for when the
@@ -1945,8 +1960,8 @@ fn writeProviderLoginFailure(alloc: Allocator, deps: RunDeps, provider: model_pr
     }
     const known: ?[]const u8 = switch (err) {
         error.ClientIdMissing => "missing FX_OAUTH_CLIENT_ID; configure the fx Vercel App client id first",
-        error.AccessDenied, error.ChatGptAuthorizationFailed, error.GrokAuthorizationFailed => "authorization denied",
-        error.ExpiredToken, error.LoginTimedOut, error.ChatGptLoginTimedOut, error.GrokLoginTimedOut => "authorization expired; run fx login again",
+        error.AccessDenied, error.ChatGptAuthorizationFailed, error.SecondaryAuthorizationFailed => "authorization denied",
+        error.ExpiredToken, error.LoginTimedOut, error.ChatGptLoginTimedOut, error.SecondaryLoginTimedOut => "authorization expired; run fx login again",
         error.TeamRequestFailed => "Vercel teams could not be loaded; the current credential is unchanged",
         else => null,
     };
@@ -2130,6 +2145,17 @@ fn activateProviderSelectionFallible(
                 return error.UnknownConfiguredProvider;
             },
             error.ConfiguredProviderChanged, error.ConfiguredProviderRemoved => return err,
+            error.FleetProviderUnavailable,
+            error.FleetConnectionNotApproved,
+            error.FleetProtocolNotApproved,
+            error.FleetEndpointNotApproved,
+            error.FleetAuthNotApproved,
+            => {
+                const detail = try config_runtime.configuredProviderMessage(alloc, err);
+                defer if (detail) |text| alloc.free(text);
+                try writeProviderActivationError(alloc, deps, caller, detail orelse "provider is not available in this build profile");
+                return false;
+            },
         };
         const definition = if (settings.providers) |*registry| registry.get(bound.label()) else null;
         const selected_model = settings.models.get(bound) orelse
@@ -2152,6 +2178,7 @@ fn activateProviderSelectionFallible(
         if (caller == .provider_command) try writeStdout(deps, message);
         return true;
     }
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     // The watch covers every wait from here on: the sign-in refresh, the
     // model list, and the team's credits.
     var hangup_watch: StdoutHangupWatch = .{};
@@ -2174,9 +2201,9 @@ fn activateProviderSelectionFallible(
         (cfg.auth_mode == .host_managed or prepared_credential != null))
     {
         try writeStdout(deps, switch (target) {
-            .gateway => "Gateway is already selected.\n",
+            .gateway => comptime fleet_profile.neutralizeText("Gateway is already selected.\n"),
             .codex => "Codex is already selected.\n",
-            .grok => "Grok is already selected.\n",
+            .grok => comptime fleet_profile.neutralizeText("Grok is already selected.\n"),
             .google => "Google is already selected.\n",
             .configured => "Configured provider is already selected.\n",
         });
@@ -2215,9 +2242,9 @@ fn activateProviderSelectionFallible(
             caller,
             switch (target) {
                 .codex => "Codex credential is unavailable",
-                .grok => "Grok credential is unavailable",
+                .grok => comptime fleet_profile.neutralizeText("Grok credential is unavailable"),
                 .google => "configure a Google credential first: run fx login google to use your Google AI Ultra plan, or, for a Gemini API key, run fx login google --api-key or set GEMINI_API_KEY",
-                .gateway => "configure a Gateway credential first",
+                .gateway => comptime fleet_profile.neutralizeText("configure a Gateway credential first"),
                 .configured => blk: {
                     configured_detail = try configuredCredentialDetail(alloc, definition);
                     break :blk configured_detail.?;
@@ -2229,9 +2256,9 @@ fn activateProviderSelectionFallible(
     const catalog_provider = cfg.provider_set.select(target).model_catalog orelse {
         try writeProviderActivationError(alloc, deps, caller, switch (target) {
             .codex => "Codex model catalog is unavailable",
-            .grok => "Grok model catalog is unavailable",
+            .grok => comptime fleet_profile.neutralizeText("Grok model catalog is unavailable"),
             .google => "Google model catalog is unavailable",
-            .gateway => "Gateway model catalog is unavailable",
+            .gateway => comptime fleet_profile.neutralizeText("Gateway model catalog is unavailable"),
             .configured => "Configured model catalog is unavailable",
         });
         return false;
@@ -2302,7 +2329,7 @@ fn activateProviderSelectionFallible(
         },
         .failed => |failure| {
             const http_status: u16 = if (failure.failure.http_status) |code| @backingInt(code) else 0;
-            debug_trace.logf("catalog", "provider selection catalog failed provider={s} category={s} http_status={d}", .{ @tagName(target), @tagName(failure.failure.category), http_status });
+            debug_trace.logf("catalog", "provider selection catalog failed provider={s} category={s} http_status={d}", .{ fleet_profile.tagName(target), fleet_profile.tagName(failure.failure.category), http_status });
             // A lost connection keeps its own words, which scripts may match.
             const detail = if (failure.failure.category == .transport)
                 try alloc.print(
@@ -2383,14 +2410,14 @@ fn activateProviderSelectionFallible(
     if (performed_login) |provider| try retryKeptSignOuts(alloc, cfg, deps, &hangup_watch, provider);
     if (performed_login) |provider| switch (provider) {
         .codex => try writeStdout(deps, "Signed in with Codex.\n"),
-        .grok => try writeStdout(deps, "Signed in with Grok.\n"),
+        .grok => try writeStdout(deps, comptime fleet_profile.neutralizeText("Signed in with Grok.\n")),
         .gateway, .google, .configured => {},
     };
     if (caller == .provider_command) {
         try writeStdout(deps, switch (target) {
-            .gateway => "Provider set to Gateway.\n",
+            .gateway => comptime fleet_profile.neutralizeText("Provider set to Gateway.\n"),
             .codex => "Provider set to Codex.\n",
-            .grok => "Provider set to Grok.\n",
+            .grok => comptime fleet_profile.neutralizeText("Provider set to Grok.\n"),
             .google => "Provider set to Google.\n",
             .configured => "Provider set to configured connection.\n",
         });
@@ -2419,7 +2446,9 @@ fn runIfRequestedWithDeps(alloc: Allocator, args: []const [:0]const u8, cfg: Con
             },
             else => {},
         }
-        if (err == error.InvalidFlag or err == error.UnknownLaunchFlag) {
+        if (err == error.FleetFlagUnavailable) {
+            try writer.writer.writeAll("fx: that flag is unavailable in this build profile\n");
+        } else if (err == error.InvalidFlag or err == error.UnknownLaunchFlag) {
             try writer.writer.writeAll("fx: ");
             const failure = if (err == error.InvalidFlag) launchFlagFailure(args) else unknownLaunchFlagFailure(args);
             if (failure) |found| try found.write(&writer.writer);
@@ -2581,7 +2610,9 @@ fn runNonInteractiveWithDeps(
             var acp_opts = parseAcpArgs(alloc, rest, &bad) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => {
-                    if (try acpLoginArgs(alloc, rest)) |login_rest| return runLoginCommand(alloc, cfg, deps, login_rest);
+                    if (comptime !fleet_profile.enabled) {
+                        if (try acpLoginArgs(alloc, rest)) |login_rest| return runLoginCommand(alloc, cfg, deps, login_rest);
+                    }
                     if (bad) |value| {
                         try writeBadAgentValue(alloc, deps, "acp", value);
                     } else {
@@ -2634,8 +2665,18 @@ fn runNonInteractiveWithDeps(
         },
         .pr => |rest| return runGithubWorkflow(alloc, rest, cfg, global_args.modifiers, deps, .pull_request),
         .issue => |rest| return runGithubWorkflow(alloc, rest, cfg, global_args.modifiers, deps, .issue),
-        .login => |rest| return runLoginCommand(alloc, cfg, deps, rest),
+        .login => |rest| {
+            if (comptime fleet_profile.enabled) {
+                try writeStderr(deps, "fx login: unavailable in this build profile\n");
+                return .handled_failure;
+            }
+            return runLoginCommand(alloc, cfg, deps, rest);
+        },
         .logout => |rest| {
+            if (comptime fleet_profile.enabled) {
+                try writeStderr(deps, "fx logout: unavailable in this build profile\n");
+                return .handled_failure;
+            }
             const logout_args = parseLogoutArgs(rest) catch |err| {
                 switch (err) {
                     error.DisconnectNeedsGoogle => try writeStderr(deps, "fx logout: --disconnect works only with google\n"),
@@ -2694,29 +2735,29 @@ fn runNonInteractiveWithDeps(
             if (login_provider == .grok) {
                 const wait_line: LogoutWaitLine = .{ .deps = deps, .text = LogoutWaitLine.grok };
                 const outcome = grok_oauth.logout(alloc, revocation_transport.provider(), wait_line.notice()) catch {
-                    try writeStderr(deps, "fx logout: failed to durably remove saved Grok login\n");
+                    try writeStderr(deps, comptime fleet_profile.neutralizeText("fx logout: failed to durably remove saved Grok login\n"));
                     return .handled_failure;
                 };
                 if (hangup_watch.hungUp()) return error.TerminalHungUp;
                 if (outcome.revocation_failed) {
                     try writeStderr(deps, if (outcome.retry_kept)
-                        "fx logout: local Grok session removed, but remote revocation could not be confirmed; " ++ pending_revocation.retry_later ++ "\n"
+                        comptime fleet_profile.neutralizeText("fx logout: local Grok session removed, but remote revocation could not be confirmed; ") ++ pending_revocation.retry_later ++ "\n"
                     else
-                        "fx logout: local Grok session removed, but remote revocation could not be confirmed\n");
+                        comptime fleet_profile.neutralizeText("fx logout: local Grok session removed, but remote revocation could not be confirmed\n"));
                 } else {
                     try retryKeptSignOuts(alloc, cfg, deps, &hangup_watch, .grok);
                 }
                 return switch (outcome.deletion) {
                     .deleted => result: {
-                        try writeStdout(deps, "Signed out of Grok.\n");
+                        try writeStdout(deps, comptime fleet_profile.neutralizeText("Signed out of Grok.\n"));
                         break :result .handled_success;
                     },
                     .missing => result: {
-                        try writeStdout(deps, "No Grok login session found.\n");
+                        try writeStdout(deps, comptime fleet_profile.neutralizeText("No Grok login session found.\n"));
                         break :result .handled_success;
                     },
                     .deleted_not_durable => result: {
-                        try writeStderr(deps, "fx logout: failed to durably remove saved Grok login\n");
+                        try writeStderr(deps, comptime fleet_profile.neutralizeText("fx logout: failed to durably remove saved Grok login\n"));
                         break :result .handled_failure;
                     },
                 };
@@ -2770,6 +2811,10 @@ fn runNonInteractiveWithDeps(
             return if (result.local_durability_failed) .handled_failure else .handled_success;
         },
         .teams => |rest| {
+            if (comptime fleet_profile.enabled) {
+                try writeStderr(deps, "fx teams: unavailable in this build profile\n");
+                return .handled_failure;
+            }
             if (rest.len != 0) {
                 try writeStderr(deps, "usage: fx teams\n");
                 return usage_failure;
@@ -2820,7 +2865,7 @@ fn runNonInteractiveWithDeps(
                     error.TeamRequestFailed => "fx teams: failed to list Vercel teams\n",
                     error.InvalidTeamSelection => "fx teams: no team selected\n",
                     error.AccessDenied => "fx teams: authorization denied\n",
-                    error.TeamValidationFailed => "fx teams: selected team could not access AI Gateway\n",
+                    error.TeamValidationFailed => comptime fleet_profile.neutralizeText("fx teams: selected team could not access AI Gateway\n"),
                     error.TeamUnanswered => {
                         const unanswered = validation_context.unanswered.?;
                         const reason = try login_flow.teamUnansweredSwitchText(alloc, unanswered.slug, unanswered.status);
@@ -2876,6 +2921,26 @@ fn runNonInteractiveWithDeps(
             return .handled_success;
         },
         .provider => |rest| {
+            if (comptime fleet_profile.enabled) {
+                if (rest.len != 1) {
+                    try writeStderr(deps, "usage: fx provider <name>\n");
+                    return usage_failure;
+                }
+                const target = model_provider.parse(rest[0]) orelse {
+                    try writeStderr(deps, "fx provider: expected a configured connection name\n");
+                    return usage_failure;
+                };
+                if (target != .configured or !fleet_profile.approvedConfiguredId(target.label())) {
+                    try writeStderr(deps, "fx provider: only configured opencode-go, openrouter, and omlx connections are available\n");
+                    return usage_failure;
+                }
+                configureCommandTrace(alloc);
+                const activated = activateProviderSelection(alloc, cfg, deps, target, .provider_command, null, null, null) catch |err| switch (err) {
+                    error.UnknownConfiguredProvider => return usage_failure,
+                    else => return err,
+                };
+                return if (activated) .handled_success else .handled_failure;
+            }
             if (rest.len != 1) {
                 try writeStderr(deps, "usage: fx provider <name>\n");
                 return usage_failure;
@@ -3073,9 +3138,9 @@ fn runNonInteractiveWithDeps(
             available_providers.definitions = startup.configured_providers.definitions;
             const catalog_provider = available_providers.select(startup.provider).cli_model_catalog orelse {
                 try writeStderr(deps, switch (startup.provider) {
-                    .gateway => "fx models: Gateway model catalog is unavailable\n",
+                    .gateway => comptime fleet_profile.neutralizeText("fx models: Gateway model catalog is unavailable\n"),
                     .codex => "fx models: Codex model catalog is unavailable\n",
-                    .grok => "fx models: Grok model catalog is unavailable\n",
+                    .grok => comptime fleet_profile.neutralizeText("fx models: Grok model catalog is unavailable\n"),
                     .google => "fx models: Google model catalog is unavailable\n",
                     .configured => "fx models: Configured model catalog is unavailable\n",
                 });
@@ -3304,6 +3369,10 @@ fn runNonInteractiveWithDeps(
             }
         },
         .credits => |rest| {
+            if (comptime fleet_profile.enabled) {
+                try writeStderr(deps, "fx credits: unavailable in this build profile\n");
+                return .handled_failure;
+            }
             const opts = parseLocalSurfaceArgs(rest) catch |err| {
                 try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .credits, "credits", err, rest);
                 return usage_failure;
@@ -3371,6 +3440,10 @@ fn runNonInteractiveWithDeps(
             return .handled_success;
         },
         .usage => |rest| {
+            if (comptime fleet_profile.enabled) {
+                try writeStderr(deps, "fx usage: unavailable in this build profile\n");
+                return .handled_failure;
+            }
             const opts = parseUsageArgs(rest) catch |err| {
                 try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .usage, "usage", err, rest);
                 return usage_failure;
@@ -3435,6 +3508,10 @@ fn runNonInteractiveWithDeps(
             return if (snapshot.status == .ready) .handled_success else .handled_failure;
         },
         .upgrade => |rest| {
+            if (comptime fleet_profile.enabled) {
+                try writeStderr(deps, "fx upgrade: unavailable in this build profile\n");
+                return .handled_failure;
+            }
             const upgrade_runtime = @import("../upgrade/upgrade_runtime.zig");
             var rejected_channel: ?[]const u8 = null;
             const opts = parseUpgradeArgs(rest, &rejected_channel) catch |err| {
@@ -3612,7 +3689,7 @@ fn runGithubWorkflow(
                 .issue => .issue,
             };
             if (bad) |value| {
-                try writeBadAgentValue(alloc, deps, @tagName(kind), value);
+                try writeBadAgentValue(alloc, deps, fleet_profile.tagName(kind), value);
             } else {
                 try writeFlagFailure(alloc, deps, kind, args);
             }
@@ -3695,12 +3772,13 @@ fn runPasteSetup(
     deps: RunDeps,
     command: []const u8,
 ) !bool {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     if (!try deps.setup_terminal_available(deps.setup_ctx)) {
         try writePasteFailure(alloc, deps, command, "an interactive terminal is required to paste an API key");
         return false;
     }
 
-    try writeStderr(deps, "Paste AI Gateway API key (input hidden): ");
+    try writeStderr(deps, comptime fleet_profile.neutralizeText("Paste AI Gateway API key (input hidden): "));
     const stored_interactively = secret_store.storeInteractive() catch |err| {
         if (isTerminalOrOutputGone(err)) return err;
         try writeStderr(deps, "\n");
@@ -3809,6 +3887,7 @@ test "fx acp runs the login a client's terminal auth method appends to the edito
 /// `fx login`. A client's terminal auth method runs it as `fx acp login`
 /// when the client appends the method's args to the agent invocation.
 fn runLoginCommand(alloc: Allocator, cfg: Config, deps: RunDeps, rest: []const [:0]const u8) !RunResult {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     const login_args = parseLoginArgs(rest) catch |err| {
         switch (err) {
             error.ApiKeyNeedsVercelOrGoogle => try writeStderr(deps, "fx login: --api-key works only with vercel or google\n"),
@@ -3884,7 +3963,7 @@ fn runLoginCommand(alloc: Allocator, cfg: Config, deps: RunDeps, rest: []const [
         .gateway => {
             try writeStdout(deps, "Signed in to Vercel.\n");
             if (!token_pass_notice.active) {
-                try writeStdout(deps, "AI Gateway access may still require billing or API setup for the selected account.\n");
+                try writeStdout(deps, comptime fleet_profile.neutralizeText("AI Gateway access may still require billing or API setup for the selected account.\n"));
             }
             if (token_pass_notice.line) |line| {
                 try writeStdout(deps, line);
@@ -3893,7 +3972,7 @@ fn runLoginCommand(alloc: Allocator, cfg: Config, deps: RunDeps, rest: []const [
             try writeNoteLine(deps, gateway_endpoint.inUseNote());
         },
         .codex => try writeStdout(deps, "Signed in with Codex.\n"),
-        .grok => try writeStdout(deps, "Signed in with Grok.\n"),
+        .grok => try writeStdout(deps, comptime fleet_profile.neutralizeText("Signed in with Grok.\n")),
         .google => unreachable,
         .configured => try writeStdout(deps, configuredLoginNotice()),
     }
@@ -3908,6 +3987,7 @@ fn runLoginCommand(alloc: Allocator, cfg: Config, deps: RunDeps, rest: []const [
 /// through the same paste tracker, and the end finishes a paste or line it
 /// read part of (vercel-labs/fx/206, FXC-4585).
 fn runGooglePlanLogin(alloc: Allocator, cfg: Config, deps: RunDeps) !RunResult {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     var decision: decision_line.OneShot = .{};
     decision.beginSpan();
     defer decision.endSpan();
@@ -3960,6 +4040,7 @@ fn runGooglePlanLogin(alloc: Allocator, cfg: Config, deps: RunDeps) !RunResult {
 /// own requests when its loop sees the hang-up, so no watch task runs here:
 /// one look at stdout decides whether a failure ends quietly.
 fn runGoogleLoginAttempt(alloc: Allocator, cfg: Config, _: RunDeps, force_consent: bool) ![]u8 {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     var look: StdoutHangupWatch = .{};
     return google_oauth.runLoginWithOptions(
         alloc,
@@ -3970,6 +4051,7 @@ fn runGoogleLoginAttempt(alloc: Allocator, cfg: Config, _: RunDeps, force_consen
 }
 
 fn handleGoogleLoginError(alloc: Allocator, deps: RunDeps, err: anyerror) !RunResult {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     if (isTerminalOrOutputGone(err)) return err;
     switch (err) {
         error.Interrupted => return .{ .handled_exit = 130 },
@@ -4053,6 +4135,7 @@ fn storeGeminiKeyDefault(_: ?*anyopaque, alloc: Allocator, value: []const u8) ho
 /// Reads a Gemini API key with the same choice as the AI Gateway paste: the
 /// Keychain prompt when it stores the key, otherwise the hidden input here.
 fn runGeminiPasteSetup(alloc: Allocator, deps: RunDeps, command: []const u8) !bool {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     if (!try deps.setup_terminal_available(deps.setup_ctx)) {
         try writePasteFailure(alloc, deps, command, "an interactive terminal is required to paste an API key");
         return false;
@@ -4121,6 +4204,7 @@ fn runGoogleLogout(
     revocation_transport: *oauth_transport.Cancellable,
     disconnect: bool,
 ) !RunResult {
+    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
     if (disconnect) {
         const wait_line: LogoutWaitLine = .{ .deps = deps, .text = LogoutWaitLine.google };
         _ = wait_line;
@@ -4954,7 +5038,7 @@ const DepsWriter = struct {
     fn emit(self: *DepsWriter, bytes: []const u8) std.Io.Writer.Error!void {
         if (bytes.len == 0) return;
         if (self.quietCause()) |cause| {
-            debug_trace.logf("cli", "dropped {d} bytes of {s}: {s}", .{ bytes.len, @tagName(self.stream), cause.reason() });
+            debug_trace.logf("cli", "dropped {d} bytes of {s}: {s}", .{ bytes.len, fleet_profile.tagName(self.stream), cause.reason() });
             return;
         }
         const written = switch (self.stream) {
@@ -5271,7 +5355,7 @@ fn writeMcpProfileWarning(
     defer out.deinit();
     try out.writer.print(
         "fx: {s}/mcp.json warning: {s}",
-        .{ profile_paths.displayRoot(), @tagName(warning.cause) },
+        .{ profile_paths.displayRoot(), fleet_profile.tagName(warning.cause) },
     );
     if (warning.key()) |key| {
         var encoded = try text_utils.encodeTerminalSafe(alloc, key, 128);
@@ -5333,7 +5417,7 @@ fn parsedOptions(kind: TopLevelKind) ?command_specs.PackedOptionList {
 fn writeFlagFailure(alloc: Allocator, deps: RunDeps, kind: TopLevelKind, args: anytype) !void {
     const problem = try flagProblem(alloc, kind, args) orelse return;
     defer alloc.free(problem);
-    try writeStderrLine(alloc, deps, "fx {s}: ", @tagName(kind));
+    try writeStderrLine(alloc, deps, "fx {s}: ", fleet_profile.tagName(kind));
     try writeStderr(deps, problem);
     try writeStderr(deps, "\n");
 }
@@ -5349,7 +5433,7 @@ fn flagProblem(alloc: Allocator, kind: TopLevelKind, args: anytype) !?[]u8 {
     if (cli_flags.failureOf(parser)) |failure| {
         try failure.write(&writer.writer);
         switch (kind) {
-            .acp, .pr, .issue => try flag_placement.writeLaunchFlagHint(&writer.writer, @tagName(kind), failure),
+            .acp, .pr, .issue => try flag_placement.writeLaunchFlagHint(&writer.writer, fleet_profile.tagName(kind), failure),
             else => {},
         }
     } else if (!try cli_flags.writeRangeFailure(&writer.writer, parser)) {
@@ -5848,7 +5932,7 @@ fn runSessionConvert(alloc: Allocator, deps: RunDeps, format: output_contracts.O
         .id = from.id,
         .member = from.file.member,
         .file = from.file.file,
-        .cause = @tagName(from.file.cause),
+        .cause = fleet_profile.tagName(from.file.cause),
         .reason = try from.file.reason(reasons.allocator()),
         .bytes = from.file.bytes,
         .limit = session_adapter.ConvertReport.file_limit_bytes,
@@ -6916,7 +7000,7 @@ fn writeDoctorAreaProblem(alloc: Allocator, deps: RunDeps, problem: DoctorAreaPr
         .unknown => |word| {
             usage_error.unknown = word;
             var nearest: cli_flags.Nearest = .{ .word = word };
-            for (std.enums.values(doctor_areas.Area)) |area| nearest.offer(@tagName(area));
+            for (std.enums.values(doctor_areas.Area)) |area| nearest.offer(fleet_profile.tagName(area));
             if (nearest.best) |best| usage_error.suggestion = doctor_areas.Area.parse(best);
         },
     }
@@ -7114,7 +7198,7 @@ const LogoutWaitLine = struct {
 
     const request_s = oauth_transport.default_request_timeout_ms / std.time.ms_per_s;
     const codex = std.fmt.comptimePrint("revoking the Codex login at OpenAI (up to {d} s)...\n", .{request_s});
-    const grok = std.fmt.comptimePrint("revoking the Grok login at xAI (up to {d} s)...\n", .{request_s});
+    const grok = std.fmt.comptimePrint(fleet_profile.neutralizeText("revoking the Grok login at xAI (up to {d} s)...\n"), .{request_s});
     const google = std.fmt.comptimePrint("disconnecting your Google Account (up to {d} s)...\n", .{request_s});
     /// The fx login asks for its issuer's endpoints, then revokes two tokens
     /// (`login_flow.revokeLoggedOutSession`), each request with its own limit.
@@ -7123,7 +7207,7 @@ const LogoutWaitLine = struct {
     /// Before a retry of sign-outs that earlier logouts kept
     /// (`pending_revocation.retry`), which sends one sign-out after another.
     const codex_kept = std.fmt.comptimePrint("revoking earlier Codex sign-outs at OpenAI (up to {d} s each)...\n", .{request_s});
-    const grok_kept = std.fmt.comptimePrint("revoking earlier Grok sign-outs at xAI (up to {d} s each)...\n", .{request_s});
+    const grok_kept = std.fmt.comptimePrint(fleet_profile.neutralizeText("revoking earlier Grok sign-outs at xAI (up to {d} s each)...\n"), .{request_s});
     const google_kept = std.fmt.comptimePrint("revoking earlier Google sign-outs (up to {d} s each)...\n", .{request_s});
     const fx_login_kept = std.fmt.comptimePrint("revoking earlier fx sign-outs at Vercel (up to {d} s each)...\n", .{3 * request_s});
     const mcp_kept = std.fmt.comptimePrint("revoking earlier MCP sign-outs at their servers (up to {d} s each)...\n", .{request_s});
@@ -7164,7 +7248,7 @@ fn retryKeptSignOuts(
     const Retry = *const fn (Allocator, oauth_transport.Provider, ?oauth.BeforeRevocation) pending_revocation.RetryOutcome;
     const source: pending_revocation.Source, const label: []const u8, const wait_text: []const u8, const retry: Retry = switch (provider) {
         .codex => .{ .codex, "Codex", LogoutWaitLine.codex_kept, chatgpt_oauth.retryKeptSignOuts },
-        .grok => .{ .grok, "Grok", LogoutWaitLine.grok_kept, grok_oauth.retryKeptSignOuts },
+        .grok => .{ .grok, comptime fleet_profile.neutralizeText("Grok"), LogoutWaitLine.grok_kept, grok_oauth.retryKeptSignOuts },
         .google => .{ .google, "Google", LogoutWaitLine.google_kept, google_oauth.retryKeptSignOuts },
         .gateway => .{ .fx_login, "Vercel", LogoutWaitLine.fx_login_kept, login_flow.retryKeptSignOuts },
         .configured => return,
@@ -7187,6 +7271,7 @@ fn retryKeptSignOuts(
 /// `retryKeptSignOuts` for a command that runs no watch of its own: stdout is
 /// watched only while the retry waits.
 fn retryKeptSignOutsWatched(alloc: Allocator, cfg: Config, deps: RunDeps, provider: model_provider.ProviderId) error{TerminalHungUp}!void {
+    if (comptime fleet_profile.enabled) return;
     var hangup_watch: StdoutHangupWatch = .{};
     hangup_watch.start();
     defer hangup_watch.stop();
@@ -8418,6 +8503,25 @@ test "global launch modifiers accept configured provider names" {
     const provider = parsed.modifiers.provider_override.?;
     try std.testing.expect(provider == .configured);
     try std.testing.expectEqualStrings("my-llm", provider.label());
+}
+
+test "fleet profile rejects retired launch flags and provider overrides fail admission" {
+    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{@constCast("--ultrafast")}));
+    try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{@constCast("--no-ultrafast")}));
+    try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{ @constCast("--provider-order"), @constCast("a,b") }));
+    try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{@constCast("--provider-strict")}));
+    try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{@constCast("--no-provider-strict")}));
+    for ([_][:0]const u8{ "gateway", "google", "codex", "grok" }) |name| {
+        var parsed = try parseGlobalLaunchArgs(alloc, &.{ @constCast("--provider"), name });
+        defer parsed.deinit(alloc);
+        const provider = parsed.modifiers.provider_override.?;
+        try std.testing.expect(provider == .configured);
+        try std.testing.expectEqualStrings(name, provider.label());
+        try std.testing.expect(!fleet_profile.approvedConfiguredId(provider.label()));
+        try std.testing.expectError(error.FleetProviderUnavailable, provider.bind(.{ .definitions = &.{} }));
+    }
 }
 
 test "global model overrides fail closed when malformed" {
@@ -11583,18 +11687,18 @@ const CreditsProviderProbe = struct {
             std.mem.eql(u8, input.credential orelse "", "test-key") and
             std.mem.eql(u8, input.tenant orelse "", "team_123");
         if (self.outcome == .failure) {
-            return ownedCreditsErrorSnapshot(alloc, "gateway unavailable");
+            return ownedCreditsErrorSnapshot(alloc, comptime fleet_profile.neutralizeText("gateway unavailable"));
         }
 
         var snapshot = output_contracts.CreditsSnapshot{};
-        snapshot.balance = alloc.dupe(u8, "10") catch return ownedCreditsErrorSnapshot(alloc, "invalid JSON response from gateway");
+        snapshot.balance = alloc.dupe(u8, "10") catch return ownedCreditsErrorSnapshot(alloc, comptime fleet_profile.neutralizeText("invalid JSON response from gateway"));
         snapshot.used = alloc.dupe(u8, "2") catch {
             snapshot.deinit(alloc);
-            return ownedCreditsErrorSnapshot(alloc, "invalid JSON response from gateway");
+            return ownedCreditsErrorSnapshot(alloc, comptime fleet_profile.neutralizeText("invalid JSON response from gateway"));
         };
         snapshot.plan = alloc.dupe(u8, "pro") catch {
             snapshot.deinit(alloc);
-            return ownedCreditsErrorSnapshot(alloc, "invalid JSON response from gateway");
+            return ownedCreditsErrorSnapshot(alloc, comptime fleet_profile.neutralizeText("invalid JSON response from gateway"));
         };
         return snapshot;
     }

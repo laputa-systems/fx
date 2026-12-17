@@ -46,7 +46,7 @@ pub fn refreshDeadlineMs(expires_at_ms: i64) i64 {
 }
 
 /// `invalid_session` and `unavailable` are error literals such as
-/// `error.InvalidGrokAuthSession`. Each keeps its own one-error type, so every
+/// `error.InvalidSecondaryAuthSession`. Each keeps its own one-error type, so every
 /// function returns only the provider errors that can actually reach it.
 pub fn Store(comptime spec: Spec, comptime invalid_session: anytype, comptime unavailable: anytype) type {
     return struct {

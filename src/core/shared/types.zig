@@ -11,6 +11,7 @@ const session_usage = @import("../session_usage/session_usage.zig");
 const json_decode = @import("json_decode.zig");
 const json_depth = @import("json_depth.zig");
 const tls_roots = @import("tls_roots.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 
 pub const Layout = struct {
     rows: u16,
@@ -156,6 +157,20 @@ pub const CredentialSource = enum {
     configured,
 };
 
+/// The persisted or diagnostic name of a credential source. Fleet drops the
+/// retired source names from its binary and only names the sources it uses.
+pub fn credentialSourceTag(source: CredentialSource) []const u8 {
+    if (comptime fleet_profile.enabled) {
+        return switch (source) {
+            .stored_key => "stored_key",
+            .configured => "configured",
+            .host_managed => "host_managed",
+            else => "other",
+        };
+    }
+    return fleet_profile.tagName(source);
+}
+
 /// The billing mode a request's credential implies, or null when fx cannot
 /// tell, as for a custom connection or a host's own credential.
 pub fn billingOf(source: ?CredentialSource) ?session_usage.Billing {
@@ -249,13 +264,20 @@ pub fn parseCredentialSource(text: []const u8) ?CredentialSource {
 }
 
 pub fn parseRuntimeCredentialSource(text: []const u8) ?CredentialSource {
-    return std.meta.stringToEnum(CredentialSource, text);
+    if (comptime fleet_profile.enabled) {
+        if (std.mem.eql(u8, text, "stored_key")) return .stored_key;
+        if (std.mem.eql(u8, text, "configured")) return .configured;
+        if (std.mem.eql(u8, text, "host_managed")) return .host_managed;
+        return null;
+    } else {
+        return fleet_profile.stringToEnum(CredentialSource, text);
+    }
 }
 
 test "credential source round trips through its persisted name" {
     for (std.meta.tags(CredentialSource)) |source| {
         if (source == .host_managed or source == .configured) continue;
-        try std.testing.expectEqual(source, parseCredentialSource(@tagName(source)).?);
+        try std.testing.expectEqual(source, parseCredentialSource(fleet_profile.tagName(source)).?);
     }
     try std.testing.expect(parseCredentialSource("keychain") == null);
 }
@@ -599,7 +621,7 @@ pub const ModelFailureDiagnostic = struct {
             .network_interrupted => "NetworkInterrupted",
             .connectivity_lost => "ConnectionUnavailable",
             .response_interrupted => "StreamInterrupted",
-            .provider_stream_timeout => "gateway_stream_timeout",
+            .provider_stream_timeout => if (comptime fleet_profile.enabled) "provider_stream_timeout" else "gateway_stream_timeout",
             .provider_unavailable => "provider_error",
             .rate_limited => "HTTP 429",
             .authentication => "AuthenticationExpired",
@@ -806,21 +828,21 @@ pub fn knownErrorText(raw: []const u8) ?[]const u8 {
         .{ "HostUnreachable", "host unreachable" },
         .{ "NetworkInterrupted", "network interrupted" },
         .{ "StreamInterrupted", "stream interrupted" },
-        .{ "InvalidGatewaySseEvent", "unreadable reply" },
+        .{ "InvalidSseEvent", "unreadable reply" },
         .{ "InvalidOpenAICodexSseEvent", "unreadable reply" },
-        .{ "InvalidXaiGrokSseEvent", "unreadable reply" },
-        .{ "MalformedGatewaySseEvent", "unreadable reply" },
+        .{ "InvalidSecondarySseEvent", "unreadable reply" },
+        .{ "MalformedSseEvent", "unreadable reply" },
         .{ "MalformedOpenAICodexSseEvent", "unreadable reply" },
-        .{ "MalformedXaiGrokSseEvent", "unreadable reply" },
+        .{ "MalformedSecondarySseEvent", "unreadable reply" },
         .{ "MalformedChatCompletionsChunk", "unreadable reply" },
         .{ "InvalidResponsesEvent", "unreadable reply" },
         .{ "MalformedResponsesEvent", "unreadable reply" },
         .{ "MalformedMessagesEvent", "unreadable reply" },
         .{ "ResponsesEventTooLarge", "reply too large to read" },
         .{ "InvalidProviderFinishReason", "unreadable reply" },
-        .{ "GatewaySseEventTooLarge", "reply too large to read" },
+        .{ "SseEventTooLarge", "reply too large to read" },
         .{ "OpenAICodexSseEventTooLarge", "reply too large to read" },
-        .{ "XaiGrokSseEventTooLarge", "reply too large to read" },
+        .{ "SecondarySseEventTooLarge", "reply too large to read" },
         // Storage faults read as fx says them on startup and in ACP.
         .{ "AccessDenied", "permission denied" },
         .{ "ReadOnlyFileSystem", "the disk is read-only" },
@@ -837,6 +859,7 @@ pub fn knownErrorText(raw: []const u8) ?[]const u8 {
         .{ "CompactionBlockedByHook", "a PreCompact hook stopped the summary this session needs" },
     };
     inline for (pairs) |pair| {
+        if (comptime fleet_profile.enabled and !std.mem.eql(u8, fleet_profile.neutralizeText(pair[0]), pair[0])) continue;
         if (std.mem.eql(u8, raw, pair[0])) return pair[1];
     }
     // Startup refuses an `FX_*` value fx cannot use.
@@ -981,15 +1004,15 @@ pub const RouteRecoveryStatus = struct {
 
         pub fn writeJson(self: Report, writer: *std.Io.Writer) !void {
             try writer.writeAll("{\"state\":");
-            try text_utils.writeJsonCompact(@tagName(self.state), writer);
+            try text_utils.writeJsonCompact(fleet_profile.tagName(self.state), writer);
             try writer.print(",\"attempt\":{d}", .{self.attempt});
             if (self.cause) |cause| {
                 try writer.writeAll(",\"cause\":");
-                try text_utils.writeJsonCompact(@tagName(cause), writer);
+                try text_utils.writeJsonCompact(fleet_profile.tagName(cause), writer);
             }
             if (self.need) |need| {
                 try writer.writeAll(",\"need\":");
-                try text_utils.writeJsonCompact(@tagName(need), writer);
+                try text_utils.writeJsonCompact(fleet_profile.tagName(need), writer);
             }
             if (self.message) |message| {
                 try writer.writeAll(",\"message\":");
@@ -1103,7 +1126,7 @@ pub const RouteRecoveryStatus = struct {
             .network_interrupted => "Network interrupted",
             .connectivity_lost => "Connection lost",
             .response_interrupted => "Response ended early",
-            .provider_stream_timeout => "Gateway stream timed out",
+            .provider_stream_timeout => if (comptime fleet_profile.enabled) "Stream timed out" else "Gateway stream timed out",
             .provider_unavailable => "Provider unavailable",
             .rate_limited => "Rate limited",
             .authentication => "Authentication expired",
@@ -1260,9 +1283,9 @@ test "model failure diagnostics read as plain words" {
         .{ .raw = "WriteFailed", .plain = "connection dropped" },
         .{ .raw = "OutputWriteFailed", .plain = "couldn't write the output" },
         // Every provider's unreadable stream event reads the same way.
-        .{ .raw = "InvalidGatewaySseEvent", .plain = "unreadable reply" },
+        .{ .raw = "InvalidSseEvent", .plain = "unreadable reply" },
         .{ .raw = "InvalidOpenAICodexSseEvent", .plain = "unreadable reply" },
-        .{ .raw = "InvalidXaiGrokSseEvent", .plain = "unreadable reply" },
+        .{ .raw = "InvalidSecondarySseEvent", .plain = "unreadable reply" },
         .{ .raw = "OpenAICodexSseEventTooLarge", .plain = "reply too large to read" },
         // Any other error name is split into words.
         .{ .raw = "InvalidProviderCompletion", .plain = "invalid provider completion" },
@@ -4156,7 +4179,7 @@ pub const ToolChoice = enum {
     required,
 
     pub fn label(self: ToolChoice) []const u8 {
-        return @tagName(self);
+        return fleet_profile.tagName(self);
     }
 
     pub fn parse(raw: []const u8) ?ToolChoice {

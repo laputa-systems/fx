@@ -9,6 +9,7 @@
 //! report however many successful events come after it.
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const text_utils = @import("../shared/text_utils.zig");
 
 pub const ring_capacity = 32;
@@ -49,7 +50,7 @@ pub const Event = struct {
     detail_buf: [max_detail_bytes + 1]u8 = @splat(0),
 
     pub fn name(self: *const Event) []const u8 {
-        return @tagName(self.kind);
+        return fleet_profile.tagName(self.kind);
     }
 
     pub fn detail(self: *const Event) []const u8 {
@@ -124,6 +125,7 @@ var failures: Ring(failure_ring_capacity) = std.mem.zeroes(Ring(failure_ring_cap
 /// Records one sign-in event. Any thread may call it: a prompt's refresh runs
 /// on its own thread and a request's on the worker's.
 pub fn record(kind: Kind, failed: bool, comptime fmt: []const u8, args: anytype) void {
+    if (comptime fleet_profile.enabled) return;
     var event: Event = .{
         .timestamp_ms = io_mod.milliTimestamp(),
         .failed = failed,

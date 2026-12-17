@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const builtin = @import("builtin");
@@ -601,7 +602,7 @@ fn targetFailureText(alloc: Allocator, failure: file_mutation_contract.FileTarge
         .hooks_trust_file => try alloc.dupe(u8, "the hooks trust file changes only through fx hook trust"),
         .control_dir => try alloc.dupe(u8, "the control dir takes only commands its controller signs; no file tool writes it"),
         .control_dir_unchecked => try alloc.dupe(u8, "fx cannot check where the control dir is, so no file tool writes until it can; make the folders on its path readable again"),
-        else => try fmt_rt.allocPrint(alloc, "file mutation target resolution failed: {s}", .{@tagName(failure)}),
+        else => try fmt_rt.allocPrint(alloc, "file mutation target resolution failed: {s}", .{fleet_profile.tagName(failure)}),
     };
 }
 
@@ -1011,7 +1012,7 @@ fn fileMutationPermissionTargets(
     );
     for (policy_targets.items, 0..) |item, index| {
         targets[index] = .{
-            .role = @tagName(item.kind),
+            .role = fleet_profile.tagName(item.kind),
             .path = try arena.dupe(
                 u8,
                 policy_targets.permissionPath(item),
@@ -1309,7 +1310,7 @@ fn reviewTraceOf(review: permission_auto_classifier.ParseOutcome) ReviewTrace {
             .rationale = result.rationale,
         },
         .evidence_incomplete => .{ .outcome = .held, .reason = "review_evidence_incomplete" },
-        .invalid => |reason| .{ .outcome = .unavailable, .reason = @tagName(reason) },
+        .invalid => |reason| .{ .outcome = .unavailable, .reason = fleet_profile.tagName(reason) },
     };
 }
 
@@ -1359,7 +1360,7 @@ fn recordAutoReview(
         .elapsed_ms = @intCast(std.math.clamp(ended_ms - started_ms, 0, std.math.maxInt(u32))),
         .call_id = call.id,
         .tool_name = call.name,
-        .action_kind = if (action) |value| @tagName(std.meta.activeTag(value)) else "",
+        .action_kind = if (action) |value| fleet_profile.tagName(std.meta.activeTag(value)) else "",
         .action = if (action) |value| reviewedActionText(value) else call.arguments_json,
         .reason = trace.reason,
         .rationale = trace.rationale,
@@ -1403,7 +1404,7 @@ fn traceReviewerUnavailable(
     debug_trace.logf(
         "permission",
         "event=auto_review_result tool_name={s} decision=unavailable fallback_reason={s} recovery=agent_replan execution_started=false call_id={s}",
-        .{ call.name, @tagName(failure), call.id },
+        .{ call.name, fleet_profile.tagName(failure), call.id },
     );
 }
 
@@ -1415,7 +1416,7 @@ fn reviewerUnavailableOutcome(
 ) !command_admission.PermissionOutcome {
     traceReviewerUnavailable(call, failure);
     const now_ms = io_mod.milliTimestamp();
-    recordAutoReview(input.trace_chat, call, input.permission_review_turn, null, .{ .outcome = .unavailable, .reason = @tagName(failure) }, now_ms, now_ms);
+    recordAutoReview(input.trace_chat, call, input.permission_review_turn, null, .{ .outcome = .unavailable, .reason = fleet_profile.tagName(failure) }, now_ms, now_ms);
     return .{
         .decision = .deny,
         .denial_reason = .review_unavailable,
@@ -1442,9 +1443,9 @@ fn unavailableReviewExplanation(
         else if (attempt.error_name.len > 0)
             text_utils.utf8PrefixByBytes(attempt.error_name, 48)
         else
-            @tagName(failure)
+            fleet_profile.tagName(failure)
     else
-        @tagName(failure);
+        fleet_profile.tagName(failure);
     return switch (failure) {
         .transport_transient, .transport_timed_out => arena.print(
             "Safety review unavailable: no answer after {d} tries ({s}). {s}",
@@ -1462,11 +1463,11 @@ fn unavailableReviewExplanation(
         .turn_review_budget_exhausted => arena.print("Safety review unavailable: this turn used all of its reviews. {s}", .{ask}),
         .reviewer_unconfigured, .transport_unconfigured => arena.print("Safety review unavailable: no reviewer is set up. {s}", .{ask}),
         .stored_answers_unread => arena.print("Safety review unavailable: the reviewer could not read all of your earlier answers. {s}", .{ask}),
-        .routing_restricted => arena.print("Safety review unavailable: provider_strict keeps AI Gateway requests with the providers in provider_order, and the typesafeai/jev review cannot be limited to them. {s}", .{ask}),
+        .routing_restricted => arena.print(comptime fleet_profile.neutralizeText("Safety review unavailable: provider_strict keeps AI Gateway requests with the providers in provider_order, and the typesafeai/jev review cannot be limited to them. {s}"), .{ask}),
         else => if (failure.is_malformed_completion())
             arena.print("Safety review unavailable: the reviewer did not return a valid decision. {s}", .{ask})
         else
-            arena.print("Safety review unavailable ({s}). {s}", .{ @tagName(failure), ask }),
+            arena.print("Safety review unavailable ({s}). {s}", .{ fleet_profile.tagName(failure), ask }),
     };
 }
 
@@ -1494,7 +1495,7 @@ fn promptUnavailableReview(
     debug_trace.logf(
         "permission",
         "event=auto_review_unavailable_prompt tool_name={s} fallback_reason={s} call_id={s}",
-        .{ call.name, if (hold.auto_review_failure) |failure| @tagName(failure) else "none", call.id },
+        .{ call.name, if (hold.auto_review_failure) |failure| fleet_profile.tagName(failure) else "none", call.id },
     );
     const asked = promptPermissionOutcome(input, arena, call, null, label_override, .approval_required, hold.review_explanation) catch |err| switch (err) {
         error.OutOfMemory, error.Cancelled => return err,
@@ -1643,7 +1644,7 @@ fn runAutomaticReview(
     debug_trace.logf(
         "permission",
         "event=auto_review_start tool_name={s} action_kind={s} call_id={s}",
-        .{ call.name, @tagName(std.meta.activeTag(request.action)), call.id },
+        .{ call.name, fleet_profile.tagName(std.meta.activeTag(request.action)), call.id },
     );
     const review = input.auto_classifier.review(arena, request) catch |err| {
         debug_trace.logf(
@@ -1662,7 +1663,7 @@ fn runAutomaticReview(
         .valid => |result| debug_trace.logf(
             "permission",
             "event=auto_review_result tool_name={s} decision={s} fallback_reason=none elapsed_ms={d} execution_started=false call_id={s}",
-            .{ call.name, @tagName(result.decision), io_mod.milliTimestamp() - started_ms, call.id },
+            .{ call.name, fleet_profile.tagName(result.decision), io_mod.milliTimestamp() - started_ms, call.id },
         ),
         .evidence_incomplete => debug_trace.logf(
             "permission",
@@ -1672,7 +1673,7 @@ fn runAutomaticReview(
         .invalid => |reason| debug_trace.logf(
             "permission",
             "event=auto_review_result tool_name={s} decision=unavailable fallback_reason={s} recovery=agent_replan elapsed_ms={d} execution_started=false call_id={s}",
-            .{ call.name, @tagName(reason), io_mod.milliTimestamp() - started_ms, call.id },
+            .{ call.name, fleet_profile.tagName(reason), io_mod.milliTimestamp() - started_ms, call.id },
         ),
     }
     return review;
@@ -2761,7 +2762,7 @@ pub fn revalidateLiveActionPermissionOutcome(
                 debug_trace.logf(
                     "permission",
                     "revalidation_reprompt call_id={s} tool_name={s} authority=file_mutation reason=reveal_once_changed_to_mutation decision={s}",
-                    .{ call.id, call.name, @tagName(strict_outcome.decision) },
+                    .{ call.id, call.name, fleet_profile.tagName(strict_outcome.decision) },
                 );
             }
             return strict_outcome;
@@ -2784,7 +2785,7 @@ pub fn revalidateLiveActionPermissionOutcome(
         debug_trace.logf(
             "permission",
             "revalidation_reprompt call_id={s} tool_name={s} authority={s} reason={s} decision={s}",
-            .{ call.id, call.name, @tagName(authority), reason, @tagName(outcome.decision) },
+            .{ call.id, call.name, fleet_profile.tagName(authority), reason, fleet_profile.tagName(outcome.decision) },
         );
     }
     // Carry the earlier human answer and its exact grants forward only when the
@@ -3847,7 +3848,7 @@ fn nativeCommandEnvironment(
     }
     const profile_raw = tool_args.nullablePlaceholderStringArg(args, "profile");
     const profile: ?command_environment.Profile = if (profile_raw) |raw|
-        std.meta.stringToEnum(command_environment.Profile, raw) orelse
+        fleet_profile.stringToEnum(command_environment.Profile, raw) orelse
             return error.InvalidCommandProfile
     else
         null;
@@ -3938,7 +3939,7 @@ pub fn commandStateKeyForContext(
         command_identity,
         command.resolved_cwd,
         mode,
-        @tagName(command.target_os),
+        fleet_profile.tagName(command.target_os),
     );
 }
 
@@ -4208,7 +4209,7 @@ fn permissionStateKeyForPreparedFileMutation(
     try writeIdentityField(&canonical.writer, prepared.tool_name);
     try writeIdentityField(&canonical.writer, &prepared.arguments_hash);
     try writeIdentityField(&canonical.writer, prepared.target_path);
-    try writeIdentityField(&canonical.writer, @tagName(prepared.kind));
+    try writeIdentityField(&canonical.writer, fleet_profile.tagName(prepared.kind));
     switch (prepared.preimage) {
         .absent => try writeIdentityField(&canonical.writer, "preimage-absent"),
         .present => |preimage| {
@@ -4224,12 +4225,12 @@ fn permissionStateKeyForPreparedFileMutation(
             &canonical.writer,
             prepared.policy_targets.canonical_target_path[0..target.path_end],
         );
-        try writeIdentityField(&canonical.writer, @tagName(target.kind));
-        try writeIdentityField(&canonical.writer, @tagName(target.disposition));
+        try writeIdentityField(&canonical.writer, fleet_profile.tagName(target.kind));
+        try writeIdentityField(&canonical.writer, fleet_profile.tagName(target.disposition));
         if (target.expected_identity) |identity| {
             try writeIdentityU64(&canonical.writer, identity.device);
             try writeIdentityU64(&canonical.writer, identity.inode);
-            try writeIdentityField(&canonical.writer, @tagName(identity.kind));
+            try writeIdentityField(&canonical.writer, fleet_profile.tagName(identity.kind));
         } else {
             try writeIdentityField(&canonical.writer, "identity-absent");
         }
@@ -6596,7 +6597,7 @@ test "a failed edit quotes its file only when reading the file needs no approval
             authorization.edit_failure_detail,
         ),
         else => |outcome| {
-            std.debug.print("unexpected {s}\n", .{@tagName(outcome)});
+            std.debug.print("unexpected {s}\n", .{fleet_profile.tagName(outcome)});
             return error.TestExpectedAllowed;
         },
     }
@@ -6605,7 +6606,7 @@ test "a failed edit quotes its file only when reading the file needs no approval
     const open = switch (try preflightFileMutation(arena, call, request)) {
         .tool_failure => |value| value,
         else => |outcome| {
-            std.debug.print("unexpected {s}\n", .{@tagName(outcome)});
+            std.debug.print("unexpected {s}\n", .{fleet_profile.tagName(outcome)});
             return error.TestExpectedToolFailure;
         },
     };
@@ -6623,7 +6624,7 @@ test "a failed edit quotes its file only when reading the file needs no approval
         const guarded = switch (try preflightFileMutation(arena, call, guarded_request)) {
             .tool_failure => |value| value,
             else => |outcome| {
-                std.debug.print("unexpected {s} for read {s}\n", .{ @tagName(outcome), @tagName(action) });
+                std.debug.print("unexpected {s} for read {s}\n", .{ fleet_profile.tagName(outcome), fleet_profile.tagName(action) });
                 return error.TestExpectedToolFailure;
             },
         };
@@ -13644,7 +13645,7 @@ test "the review request carries the environment a shell command runs in" {
             .command => |value| value,
             else => return error.TestExpectedCommandAction,
         };
-        try std.testing.expectEqualStrings(profile, @tagName(command.environment));
+        try std.testing.expectEqualStrings(profile, fleet_profile.tagName(command.environment));
         try std.testing.expect(command.environment.eql(context.environment));
         switch (command.environment) {
             .user, .clean => |path| try std.testing.expect(std.Io.Dir.path.isAbsolute(path)),
@@ -15083,7 +15084,7 @@ test "raw shell commands never collide with monitor keys, old plain-run keys sti
         "/bin/echo hi",
         "/tmp/ws",
         "foreground",
-        @tagName(builtin.target.os.tag),
+        fleet_profile.tagName(builtin.target.os.tag),
     );
     try std.testing.expect(session_permission_state.RuleKey.eql(legacy_plain_key, k_plain));
 
@@ -15129,7 +15130,7 @@ test "origin/main saved-session deny (plain command, foreground) survives sessio
         cmd,
         "/tmp/ws",
         "foreground",
-        @tagName(builtin.target.os.tag),
+        fleet_profile.tagName(builtin.target.os.tag),
     );
     var empty: session_permission_state.State = .{};
     defer empty.deinit(std.testing.allocator);
@@ -15183,7 +15184,7 @@ test "origin/main saved-session allow (plain command, foreground) approves plain
         cmd,
         "/tmp/ws",
         "foreground",
-        @tagName(builtin.target.os.tag),
+        fleet_profile.tagName(builtin.target.os.tag),
     );
     var empty: session_permission_state.State = .{};
     defer empty.deinit(std.testing.allocator);

@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const agents = @import("../agents/agents.zig");
 const build_options = @import("build_options");
@@ -277,7 +278,7 @@ fn appendShadowedUserSource(
     } else {
         try writer.writeAll(", ");
     }
-    try fmt_rt.print(writer, "{s}={s}", .{ field, @tagName(source) });
+    try fmt_rt.print(writer, "{s}={s}", .{ field, fleet_profile.tagName(source) });
 }
 
 fn appendCommitCleanup(writer: *std.Io.Writer, outcome: config_runtime.CommitOutcome) !void {
@@ -451,7 +452,7 @@ pub fn Commands(comptime App: type) type {
             const saved = try alloc.alloc(output_contracts.PermissionsSnapshot.SavedRule, state.rules.items.len);
             for (state.rules.items, saved) |rule, *entry| entry.* = .{
                 .id = rule.id.value,
-                .decision = @tagName(rule.decision),
+                .decision = fleet_profile.tagName(rule.decision),
                 .identity = try alloc.dupe(u8, rule.display_identity),
             };
             return saved;
@@ -1124,7 +1125,7 @@ pub fn Commands(comptime App: type) type {
                     if (previous_fast) "true" else "false",
                     if (fastModeOf(app, agent)) "true" else "false",
                     provider_runtime.modelOf(app, agent),
-                    @tagName(availability),
+                    fleet_profile.tagName(availability),
                 },
             );
 
@@ -1588,7 +1589,7 @@ pub fn Commands(comptime App: type) type {
             defer detailed.deinit(app.alloc);
             const msg = try app.alloc.print("model: {f}\nmodel_config_source: {s}\npermission_mode: {s}\nworkspace: {f}\nstep_limit: {d}", .{
                 text_utils.terminalSafe(provider_runtime.model(app)),
-                @tagName(detailed.sources.models.get(model_provider.NameKey.fromProvider(.gateway))),
+                fleet_profile.tagName(detailed.sources.models.get(model_provider.NameKey.fromProvider(.gateway))),
                 permissions.permissionModeDisplayLabel(app_permission_runtime.Runtime(App).viewOf(app, agents.screenAgentOf(app)).mode),
                 text_utils.terminalSafe(app.workspace_root),
                 app.agent_step_limit,
@@ -2031,6 +2032,7 @@ pub fn Commands(comptime App: type) type {
         }
 
         fn warnTokenPassFast(app: *App) !void {
+            if (comptime fleet_profile.enabled) return;
             try app.writeDomainNotice(.{
                 .topic = "",
                 .tone = .warning,

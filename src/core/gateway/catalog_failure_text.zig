@@ -29,6 +29,19 @@ pub fn reason(
     failure: model_catalog.Failure,
     context: Context,
 ) std.mem.Allocator.Error![]u8 {
+    if (comptime @import("../config/fleet_profile.zig").enabled) {
+        return alloc.dupe(u8, switch (failure.category) {
+            .cancellation => "Provider switching was cancelled.",
+            .transport => "fx couldn't connect to the model provider to load the target provider catalog.",
+            .authentication => "The provider did not accept the credential for its model list.",
+            .rate_limited => "The provider is busy, so fx could not load its model list. Try again in a moment.",
+            .gateway_unavailable => "The provider did not answer, so fx could not load its model list. Try again in a moment.",
+            .malformed_response => "The provider sent a model list fx could not read. Try again in a moment.",
+            .http_status => "The provider refused the model list request.",
+            .resource_exhausted => "fx ran out of memory while it loaded the model list.",
+            .runtime => "fx could not load the model list because of an internal error.",
+        });
+    }
     const name = provider_catalog.label(target);
     var status_buf: [16]u8 = undefined;
     const status: []const u8 = if (failure.http_status) |code|

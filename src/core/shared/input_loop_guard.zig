@@ -35,7 +35,7 @@ pub const WaitKind = enum {
     process_spawn_outliving,
     process_run_child,
     request_open,
-    gateway_stream,
+    provider_stream,
     bounded_http,
     task_await,
     task_cancel,

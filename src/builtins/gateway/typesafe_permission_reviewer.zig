@@ -9,6 +9,7 @@
 //! TYPESAFE_API_KEY; TYPESAFE_BASE_URL overrides the endpoint for tests.
 
 const std = @import("std");
+const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const text_utils = @import("../../core/shared/text_utils.zig");
 const permission_auto_classifier = @import("../../core/permissions/auto_classifier.zig");
 const types = @import("../../core/shared/types.zig");
@@ -469,8 +470,8 @@ fn sendReview(
         if (err == error.HttpBodyCutOff) return answerCutOff();
         const outcome = fetchErrorOutcome(err, cancel_flag.load(.seq_cst));
         debug_trace.logf("permission", "event=auto_review_typesafe_transport result={s} kind={s} reason=fetch_error error={s}", .{
-            @tagName(outcome),
-            if (outcome == .failed) @tagName(outcome.failed.kind) else "none",
+            fleet_profile.tagName(outcome),
+            if (outcome == .failed) fleet_profile.tagName(outcome.failed.kind) else "none",
             @errorName(err),
         });
         return outcome;
@@ -483,7 +484,7 @@ fn sendReview(
         var failure = permission_auto_classifier.TransportFailure.ofHttpStatus(status_code, null);
         // Only AI Gateway's words are a gateway reason; TypeSafe's own server keeps the status alone.
         if (config.via_gateway) failure.gateway_reason = try refusal_reason.of(alloc, result.status, out.buffered(), config.api_key);
-        debug_trace.logf("permission", "event=auto_review_typesafe_transport result=failed kind={s} http_status={d}", .{ @tagName(failure.kind), status_code });
+        debug_trace.logf("permission", "event=auto_review_typesafe_transport result=failed kind={s} http_status={d}", .{ fleet_profile.tagName(failure.kind), status_code });
         return .{ .failed = failure };
     }
 
@@ -701,7 +702,7 @@ test "a jev answer one byte past its cap is a failed review, and one at the cap 
     // exactly the cap, or a check of the room alone, reads one of these
     // answers the wrong way.
     for ([_]FakeJevServer.Framing{ .content_length, .chunked, .close_delimited }) |framing| for ([_]usize{ jev_answer_max_bytes - 1, jev_answer_max_bytes, jev_answer_max_bytes + 1, jev_answer_max_bytes + 2 }) |len| {
-        errdefer std.debug.print("answer bytes: {d} framing: {s}\n", .{ len, @tagName(framing) });
+        errdefer std.debug.print("answer bytes: {d} framing: {s}\n", .{ len, fleet_profile.tagName(framing) });
         var server = try FakeJevServer.init(.padded_ok);
         defer server.deinit();
         server.padded_len = len;
@@ -732,7 +733,7 @@ test "a refused jev answer past its cap is refused by the cap, and one at the ca
     // The length check runs before the status check, on both routes: an
     // answer past the cap never reaches the gateway reason's reader.
     for ([_]bool{ false, true }) |via_gateway| for ([_]FakeJevServer.Framing{ .content_length, .chunked, .close_delimited }) |framing| for ([_]usize{ jev_answer_max_bytes, jev_answer_max_bytes + 1 }) |len| {
-        errdefer std.debug.print("answer bytes: {d} framing: {s} via_gateway: {}\n", .{ len, @tagName(framing), via_gateway });
+        errdefer std.debug.print("answer bytes: {d} framing: {s} via_gateway: {}\n", .{ len, fleet_profile.tagName(framing), via_gateway });
         var server = try FakeJevServer.init(.padded_internal_error);
         defer server.deinit();
         server.padded_len = len;

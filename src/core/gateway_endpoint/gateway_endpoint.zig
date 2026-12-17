@@ -13,6 +13,7 @@
 //! setting out: their host supplies the Gateway credential.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
@@ -26,43 +27,43 @@ const Allocator = std.mem.Allocator;
 /// The key after trimming, and the key file on disk, inclusive: the bound
 /// fx's own key file store uses.
 pub const max_key_bytes = 8 * 1024;
-pub const public_origin = "https://ai-gateway.vercel.sh";
+pub const public_origin = if (fleet_profile.enabled) "" else "https://ai-gateway.vercel.sh";
 pub const max_base_url_bytes = public_origin.len + 1;
 pub const max_loopback_bytes = "http://127.0.0.1:65535/".len;
 pub const max_key_file_name_bytes = 64;
 
 /// The path every Gateway chat request takes under the base URL.
-pub const chat_path = "/v4/ai/language-model";
+pub const chat_path = if (fleet_profile.enabled) "" else "/v4/ai/language-model";
 
 /// The JSON Schema patterns of the setting's members, which `settings_keys`
 /// publishes. `parse` accepts exactly the strings these accept; a test runs
 /// one table through both.
-pub const base_url_pattern = "^(https://ai-gateway\\.vercel\\.sh/?|" ++ loopback_pattern[1 .. loopback_pattern.len - 1] ++ ")$";
+pub const base_url_pattern = if (fleet_profile.enabled) "" else "^(https://ai-gateway\\.vercel\\.sh/?|" ++ loopback_pattern[1 .. loopback_pattern.len - 1] ++ ")$";
 pub const loopback_pattern = "^http://(127\\.0\\.0\\.1|\\[::1\\]):(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})/?$";
-pub const key_file_pattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.key$";
+pub const key_file_pattern = if (fleet_profile.enabled) "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.key$" else "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.key$";
 
 pub const LoadError = error{
-    GatewayEndpointInvalid,
-    GatewayEndpointAuthInvalid,
+    EndpointInvalid,
+    EndpointAuthInvalid,
     BearerFileMissing,
     BearerFileInsecure,
     BearerFileInvalid,
     BearerFileUnreadable,
     BearerFileTooLarge,
-    GatewayEndpointAddressConflict,
-    GatewayEndpointOriginInvalid,
-    GatewayEndpointBaseUrlInvalid,
-    GatewayEndpointKeyFileNameInvalid,
-    GatewayEndpointKeyFileMissing,
-    GatewayEndpointKeyFileNotRegular,
-    GatewayEndpointKeyFileNotOwned,
-    GatewayEndpointKeyFileInsecure,
-    GatewayEndpointKeyFileLinked,
-    GatewayEndpointKeyFileTooLarge,
-    GatewayEndpointKeyFileEmpty,
-    GatewayEndpointKeyFileMalformed,
-    GatewayEndpointKeyFileUnreadable,
-    GatewayEndpointUnsupported,
+    EndpointAddressConflict,
+    EndpointOriginInvalid,
+    EndpointBaseUrlInvalid,
+    EndpointKeyFileNameInvalid,
+    EndpointKeyFileMissing,
+    EndpointKeyFileNotRegular,
+    EndpointKeyFileNotOwned,
+    EndpointKeyFileInsecure,
+    EndpointKeyFileLinked,
+    EndpointKeyFileTooLarge,
+    EndpointKeyFileEmpty,
+    EndpointKeyFileMalformed,
+    EndpointKeyFileUnreadable,
+    EndpointUnsupported,
 };
 
 /// A short fixed-size string: a saved address or a key file name.
@@ -117,20 +118,20 @@ pub const Setting = union(enum) {
 // The setting. Pure: no I/O, no clock, no allocation.
 
 pub fn parse(value: std.json.Value) LoadError!Config {
-    if (value != .object) return error.GatewayEndpointInvalid;
-    const base_url = stringMember(value.object, "base_url") orelse return error.GatewayEndpointInvalid;
+    if (value != .object) return error.EndpointInvalid;
+    const base_url = stringMember(value.object, "base_url") orelse return error.EndpointInvalid;
     if (value.object.get("auth")) |auth| {
-        if (value.object.count() != 2) return error.GatewayEndpointAuthInvalid;
-        const name = parseBearerFile(auth) orelse return error.GatewayEndpointAuthInvalid;
+        if (value.object.count() != 2) return error.EndpointAuthInvalid;
+        const name = parseBearerFile(auth) orelse return error.EndpointAuthInvalid;
         const origin = if (std.mem.eql(u8, base_url, public_origin) or std.mem.eql(u8, base_url, public_origin ++ "/"))
             public_origin
         else
-            parseOrigin(base_url) orelse return error.GatewayEndpointOriginInvalid;
+            parseOrigin(base_url) orelse return error.EndpointOriginInvalid;
         return .{ .origin = .init(origin), .key_file = .init(name), .source = .bearer_file };
     }
-    const key_file = stringMember(value.object, "key_file") orelse return error.GatewayEndpointInvalid;
-    const origin = parseOrigin(base_url) orelse return error.GatewayEndpointBaseUrlInvalid;
-    if (!isKeyFileName(key_file)) return error.GatewayEndpointKeyFileNameInvalid;
+    const key_file = stringMember(value.object, "key_file") orelse return error.EndpointInvalid;
+    const origin = parseOrigin(base_url) orelse return error.EndpointBaseUrlInvalid;
+    if (!isKeyFileName(key_file)) return error.EndpointKeyFileNameInvalid;
     return .{ .origin = .init(origin), .key_file = .init(key_file) };
 }
 
@@ -185,9 +186,9 @@ pub fn isKeyFileName(name: []const u8) bool {
 /// interpret the key.
 pub fn validateKey(bytes: []const u8) LoadError![]const u8 {
     const key = std.mem.trim(u8, bytes, " \t\r\n");
-    if (key.len == 0) return error.GatewayEndpointKeyFileEmpty;
-    if (key.len > max_key_bytes) return error.GatewayEndpointKeyFileMalformed;
-    for (key) |c| if (c < 0x21 or c > 0x7e) return error.GatewayEndpointKeyFileMalformed;
+    if (key.len == 0) return error.EndpointKeyFileEmpty;
+    if (key.len > max_key_bytes) return error.EndpointKeyFileMalformed;
+    for (key) |c| if (c < 0x21 or c > 0x7e) return error.EndpointKeyFileMalformed;
     return key;
 }
 
@@ -215,9 +216,9 @@ fn fromProfile(alloc: Allocator, bytes: []const u8, base_url_override: ?[]const 
     const config = parse(value) catch |err| return .{ .unusable = err };
     if (config.source == .bearer_file) {
         var chat: [max_base_url_bytes + chat_path.len]u8 = undefined;
-        const expected = std.mem.print(&chat, "{s}{s}", .{ config.origin.slice(), chat_path }) catch return .{ .unusable = error.GatewayEndpointInvalid };
+        const expected = std.mem.print(&chat, "{s}{s}", .{ config.origin.slice(), chat_path }) catch return .{ .unusable = error.EndpointInvalid };
         if (conflicts(base_url_override, config.origin.slice()) or conflicts(chat_override, expected))
-            return .{ .unusable = error.GatewayEndpointAddressConflict };
+            return .{ .unusable = error.EndpointAddressConflict };
     }
     const base_url = switch (gateway_base_url.decide(base_url_override)) {
         .accepted => |url| std.mem.trimEnd(u8, url, "/"),
@@ -258,6 +259,7 @@ pub var test_setting: Setting = .off;
 
 /// The process's setting, read from the profile on first use and kept.
 pub fn current() *const Setting {
+    if (comptime fleet_profile.enabled) return &.off;
     if (comptime build_options.libfx) return &.off;
     if (builtin.is_test) return &test_setting;
     while (true) switch (cache_state.load(.acquire)) {
@@ -279,7 +281,7 @@ fn readSetting(alloc: Allocator) Setting {
     const text = bytes orelse return .off;
     defer alloc.free(text);
     // The addresses live as long as the process.
-    return fromProfile(alloc, text, io_mod.getenv(gateway_base_url.env_name), io_mod.getenv("FX_GATEWAY_CHAT_URL")) catch .{ .unusable = error.GatewayEndpointInvalid };
+    return fromProfile(alloc, text, io_mod.getenv(gateway_base_url.env_name), io_mod.getenv("FX_GATEWAY_CHAT_URL")) catch .{ .unusable = error.EndpointInvalid };
 }
 
 /// Whether the setting is in the profile, usable or not.
@@ -348,21 +350,21 @@ pub fn replacement(alloc: Allocator, name: []const u8, used: []const u8) (Alloca
 /// Caller wipes and frees the returned token.
 pub fn loadKeyFile(alloc: Allocator, name: []const u8) (Allocator.Error || LoadError)![]u8 {
     return readKeyFile(alloc, name) catch |err| switch (err) {
-        error.GatewayEndpointKeyFileMissing => error.BearerFileMissing,
-        error.GatewayEndpointKeyFileNotOwned, error.GatewayEndpointKeyFileInsecure, error.GatewayEndpointKeyFileLinked, error.GatewayEndpointKeyFileNotRegular => error.BearerFileInsecure,
-        error.GatewayEndpointKeyFileEmpty, error.GatewayEndpointKeyFileMalformed => error.BearerFileInvalid,
-        error.GatewayEndpointKeyFileTooLarge => error.BearerFileTooLarge,
-        error.GatewayEndpointKeyFileUnreadable => error.BearerFileUnreadable,
+        error.EndpointKeyFileMissing => error.BearerFileMissing,
+        error.EndpointKeyFileNotOwned, error.EndpointKeyFileInsecure, error.EndpointKeyFileLinked, error.EndpointKeyFileNotRegular => error.BearerFileInsecure,
+        error.EndpointKeyFileEmpty, error.EndpointKeyFileMalformed => error.BearerFileInvalid,
+        error.EndpointKeyFileTooLarge => error.BearerFileTooLarge,
+        error.EndpointKeyFileUnreadable => error.BearerFileUnreadable,
         else => err,
     };
 }
 
 fn readKeyFile(alloc: Allocator, name: []const u8) (Allocator.Error || LoadError)![]u8 {
-    if (comptime build_options.libfx) return error.GatewayEndpointUnsupported;
-    if (io_mod.getenv("FX_AUTH_MODE")) |mode| if (std.mem.eql(u8, mode, "host-managed")) return error.GatewayEndpointUnsupported;
-    if (!isKeyFileName(name)) return error.GatewayEndpointKeyFileNameInvalid;
-    if (comptime !key_file_store.supported) return error.GatewayEndpointUnsupported;
-    var folder = key_file_store.Folder.open(alloc) catch return error.GatewayEndpointKeyFileUnreadable;
+    if (comptime build_options.libfx) return error.EndpointUnsupported;
+    if (io_mod.getenv("FX_AUTH_MODE")) |mode| if (std.mem.eql(u8, mode, "host-managed")) return error.EndpointUnsupported;
+    if (!isKeyFileName(name)) return error.EndpointKeyFileNameInvalid;
+    if (comptime !key_file_store.supported) return error.EndpointUnsupported;
+    var folder = key_file_store.Folder.open(alloc) catch return error.EndpointKeyFileUnreadable;
     defer folder.close();
     return key_file_store.load(alloc, folder, name, .{});
 }
@@ -383,29 +385,39 @@ pub fn asLoadError(err: anyerror) ?LoadError {
 /// The text for one load failure, or null for an error this module does not
 /// name. `~/.fx` reads as `$FX_HOME` when it is set.
 pub noinline fn failureText(err: anyerror) ?[]const u8 {
+    if (comptime fleet_profile.enabled) {
+        return switch (err) {
+            error.BearerFileMissing => "The bearer token file is missing. Check auth.file in your profile.",
+            error.BearerFileInsecure => "Use a regular bearer token file you own with no links or extra access permissions. Run chmod 600 on the file.",
+            error.BearerFileInvalid => "The bearer token file must contain one nonempty token without spaces.",
+            error.BearerFileTooLarge => "The bearer token file is larger than 8192 bytes.",
+            error.BearerFileUnreadable => "Could not read the bearer token file. Check auth.file in your profile.",
+            else => null,
+        };
+    }
     if (comptime build_options.libfx) return null;
     return switch (err) {
-        error.GatewayEndpointInvalid => profile_paths.displayText(text_invalid),
+        error.EndpointInvalid => profile_paths.displayText(text_invalid),
         error.BearerFileMissing => "The bearer token file is missing. Check auth.file in your profile.",
         error.BearerFileInsecure => "Use a regular bearer token file you own with no links or extra access permissions. Run chmod 600 on the file.",
         error.BearerFileInvalid => "The bearer token file must contain one nonempty token without spaces.",
         error.BearerFileTooLarge => "The bearer token file is larger than 8192 bytes.",
         error.BearerFileUnreadable => "Could not read the bearer token file. Check auth.file in your profile.",
-        error.GatewayEndpointAuthInvalid => "Use gateway_endpoint.auth with type bearer and one .key file. Remove key_file and other token sources.",
-        error.GatewayEndpointOriginInvalid => "Set gateway_endpoint.base_url to " ++ public_origin ++ " or a loopback HTTP address with a port.",
-        error.GatewayEndpointAddressConflict => "Gateway address conflict: remove FX_GATEWAY_BASE_URL and FX_GATEWAY_CHAT_URL or match the profile address.",
-        error.GatewayEndpointBaseUrlInvalid => text_base_url_invalid,
-        error.GatewayEndpointKeyFileNameInvalid => text_key_file_name_invalid,
-        error.GatewayEndpointKeyFileMissing => text_key_file_missing,
-        error.GatewayEndpointKeyFileNotRegular => text_key_file_not_regular,
-        error.GatewayEndpointKeyFileNotOwned => text_key_file_not_owned,
-        error.GatewayEndpointKeyFileInsecure => text_key_file_insecure,
-        error.GatewayEndpointKeyFileLinked => text_key_file_linked,
-        error.GatewayEndpointKeyFileTooLarge => text_key_file_too_large,
-        error.GatewayEndpointKeyFileEmpty => text_key_file_empty,
-        error.GatewayEndpointKeyFileMalformed => text_key_file_malformed,
-        error.GatewayEndpointKeyFileUnreadable => text_key_file_unreadable,
-        error.GatewayEndpointUnsupported => text_unsupported,
+        error.EndpointAuthInvalid => "Use gateway_endpoint.auth with type bearer and one .key file. Remove key_file and other token sources.",
+        error.EndpointOriginInvalid => "Set gateway_endpoint.base_url to " ++ public_origin ++ " or a loopback HTTP address with a port.",
+        error.EndpointAddressConflict => "Gateway address conflict: remove FX_GATEWAY_BASE_URL and FX_GATEWAY_CHAT_URL or match the profile address.",
+        error.EndpointBaseUrlInvalid => text_base_url_invalid,
+        error.EndpointKeyFileNameInvalid => text_key_file_name_invalid,
+        error.EndpointKeyFileMissing => text_key_file_missing,
+        error.EndpointKeyFileNotRegular => text_key_file_not_regular,
+        error.EndpointKeyFileNotOwned => text_key_file_not_owned,
+        error.EndpointKeyFileInsecure => text_key_file_insecure,
+        error.EndpointKeyFileLinked => text_key_file_linked,
+        error.EndpointKeyFileTooLarge => text_key_file_too_large,
+        error.EndpointKeyFileEmpty => text_key_file_empty,
+        error.EndpointKeyFileMalformed => text_key_file_malformed,
+        error.EndpointKeyFileUnreadable => text_key_file_unreadable,
+        error.EndpointUnsupported => text_unsupported,
         else => null,
     };
 }
@@ -415,6 +427,7 @@ pub noinline fn failureText(err: anyerror) ?[]const u8 {
 /// running, so the person's network is not the cause. Null otherwise, such as
 /// for an `FX_GATEWAY_CHAT_URL` on another port. Lives as long as the process.
 pub fn unreachableText(url: []const u8) ?[]const u8 {
+    if (comptime fleet_profile.enabled) return null;
     const value = active() orelse return null;
     if (!std.mem.startsWith(u8, url, value.base_url)) return null;
     const rest = url[value.base_url.len..];
@@ -425,17 +438,19 @@ pub fn unreachableText(url: []const u8) ?[]const u8 {
 /// The line `fx login`, `/login` and `/provider` add while the setting is
 /// there, or null.
 pub fn inUseNote() ?[]const u8 {
+    if (comptime fleet_profile.enabled) return null;
     return if (isSet()) profile_paths.displayText(text_in_use) else null;
 }
 
 /// The line `fx logout` and `/logout` add while the setting is there, or null.
 pub fn logoutNote() ?[]const u8 {
+    if (comptime fleet_profile.enabled) return null;
     return if (isSet()) profile_paths.displayText(text_logout) else null;
 }
 
 /// The name `fx status` and `fx doctor` give the Gateway credential while
 /// the setting is there.
-pub const source_label = "gateway endpoint";
+pub const source_label = if (fleet_profile.enabled) "endpoint" else "gateway endpoint";
 
 const text_invalid = "gateway_endpoint in ~/.fx/settings.json needs base_url and either auth.file or key_file.";
 const text_base_url_invalid = "gateway_endpoint.base_url must be http://127.0.0.1:<port> or http://[::1]:<port>.";
@@ -533,7 +548,7 @@ test "the profile's setting is read with its addresses, and its absence is off" 
     const bad = try fromSettings(alloc,
         \\{"gateway_endpoint":{"base_url":"http://localhost:8787","key_file":"a.key"}}
     , null);
-    try std.testing.expectEqual(error.GatewayEndpointBaseUrlInvalid, bad.unusable);
+    try std.testing.expectEqual(error.EndpointBaseUrlInvalid, bad.unusable);
 }
 
 test "bearer token file requires a single source and a fixed Gateway address" {
@@ -546,7 +561,7 @@ test "bearer token file requires a single source and a fixed Gateway address" {
     try std.testing.expect(saved == .on);
     try std.testing.expectEqualStrings(public_origin, saved.on.base_url);
     try std.testing.expectEqualStrings(public_origin ++ chat_path, saved.on.chat_url);
-    try std.testing.expectEqual(error.GatewayEndpointAddressConflict, (try fromProfile(alloc, profile, null, "http://127.0.0.1:1234")).unusable);
+    try std.testing.expectEqual(error.EndpointAddressConflict, (try fromProfile(alloc, profile, null, "http://127.0.0.1:1234")).unusable);
     for ([_][]const u8{
         \\{"gateway_endpoint":{"base_url":"https://ai-gateway.vercel.sh","key_file":"a.key"}}
         ,
@@ -569,15 +584,15 @@ test "parse names what is wrong with the setting" {
     const alloc = std.testing.allocator;
     const Case = struct { json: []const u8, err: LoadError };
     for ([_]Case{
-        .{ .json = "[]", .err = error.GatewayEndpointInvalid },
-        .{ .json = "{\"key_file\":\"a.key\"}", .err = error.GatewayEndpointInvalid },
-        .{ .json = "{\"base_url\":\"http://127.0.0.1:1\"}", .err = error.GatewayEndpointInvalid },
-        .{ .json = "{\"base_url\":8787,\"key_file\":\"a.key\"}", .err = error.GatewayEndpointInvalid },
-        .{ .json = "{\"base_url\":\"http://localhost:8787\",\"key_file\":\"a.key\"}", .err = error.GatewayEndpointBaseUrlInvalid },
-        .{ .json = "{\"base_url\":\"http://[::1]:8787/v1\",\"key_file\":\"a.key\"}", .err = error.GatewayEndpointBaseUrlInvalid },
-        .{ .json = "{\"base_url\":\"http://127.0.0.1:8787?a=1\",\"key_file\":\"a.key\"}", .err = error.GatewayEndpointBaseUrlInvalid },
-        .{ .json = "{\"base_url\":\"http://127.0.0.1:8787#a\",\"key_file\":\"a.key\"}", .err = error.GatewayEndpointBaseUrlInvalid },
-        .{ .json = "{\"base_url\":\"http://127.0.0.1:8787\",\"key_file\":\"../a.key\"}", .err = error.GatewayEndpointKeyFileNameInvalid },
+        .{ .json = "[]", .err = error.EndpointInvalid },
+        .{ .json = "{\"key_file\":\"a.key\"}", .err = error.EndpointInvalid },
+        .{ .json = "{\"base_url\":\"http://127.0.0.1:1\"}", .err = error.EndpointInvalid },
+        .{ .json = "{\"base_url\":8787,\"key_file\":\"a.key\"}", .err = error.EndpointInvalid },
+        .{ .json = "{\"base_url\":\"http://localhost:8787\",\"key_file\":\"a.key\"}", .err = error.EndpointBaseUrlInvalid },
+        .{ .json = "{\"base_url\":\"http://[::1]:8787/v1\",\"key_file\":\"a.key\"}", .err = error.EndpointBaseUrlInvalid },
+        .{ .json = "{\"base_url\":\"http://127.0.0.1:8787?a=1\",\"key_file\":\"a.key\"}", .err = error.EndpointBaseUrlInvalid },
+        .{ .json = "{\"base_url\":\"http://127.0.0.1:8787#a\",\"key_file\":\"a.key\"}", .err = error.EndpointBaseUrlInvalid },
+        .{ .json = "{\"base_url\":\"http://127.0.0.1:8787\",\"key_file\":\"../a.key\"}", .err = error.EndpointKeyFileNameInvalid },
     }) |case| {
         const parsed = try std.json.parseFromSlice(std.json.Value, alloc, case.json, .{});
         defer parsed.deinit();
@@ -631,14 +646,14 @@ test "the parser and the published patterns agree on one table" {
 
 test "validateKey trims the ends and refuses empty, inner space and control bytes" {
     try std.testing.expectEqualStrings("vck_abc", try validateKey(" \tvck_abc\r\n"));
-    try std.testing.expectError(error.GatewayEndpointKeyFileEmpty, validateKey(" \r\n\t"));
-    try std.testing.expectError(error.GatewayEndpointKeyFileMalformed, validateKey("vck abc"));
-    try std.testing.expectError(error.GatewayEndpointKeyFileMalformed, validateKey("vck\nabc"));
-    try std.testing.expectError(error.GatewayEndpointKeyFileMalformed, validateKey("vck\x7fabc"));
+    try std.testing.expectError(error.EndpointKeyFileEmpty, validateKey(" \r\n\t"));
+    try std.testing.expectError(error.EndpointKeyFileMalformed, validateKey("vck abc"));
+    try std.testing.expectError(error.EndpointKeyFileMalformed, validateKey("vck\nabc"));
+    try std.testing.expectError(error.EndpointKeyFileMalformed, validateKey("vck\x7fabc"));
     var at_limit: [max_key_bytes]u8 = @splat('k');
     try std.testing.expectEqual(@as(usize, max_key_bytes), (try validateKey(&at_limit)).len);
     var over: [max_key_bytes + 1]u8 = @splat('k');
-    try std.testing.expectError(error.GatewayEndpointKeyFileMalformed, validateKey(&over));
+    try std.testing.expectError(error.EndpointKeyFileMalformed, validateKey(&over));
 }
 
 test "every load failure has its text" {
@@ -656,9 +671,9 @@ test "the notes and addresses follow the setting" {
     try std.testing.expect(baseUrl() == null and chatUrl() == null and inUseNote() == null and logoutNote() == null);
     try std.testing.expect(try loadKey(std.testing.allocator) == null);
 
-    test_setting = .{ .unusable = error.GatewayEndpointBaseUrlInvalid };
+    test_setting = .{ .unusable = error.EndpointBaseUrlInvalid };
     try std.testing.expect(isSet() and baseUrl() == null and inUseNote() != null);
-    try std.testing.expectError(error.GatewayEndpointBaseUrlInvalid, loadKey(std.testing.allocator));
+    try std.testing.expectError(error.EndpointBaseUrlInvalid, loadKey(std.testing.allocator));
 
     setForTest("http://127.0.0.1:8787", "a.key");
     try std.testing.expectEqualStrings("http://127.0.0.1:8787", baseUrl().?);
@@ -669,7 +684,7 @@ test "the notes and addresses follow the setting" {
 test "a connection that fails is named as the endpoint's only for the endpoint's own address" {
     defer resetForTest();
     try std.testing.expect(unreachableText("http://127.0.0.1:8787/v4/ai/language-model") == null);
-    test_setting = .{ .unusable = error.GatewayEndpointBaseUrlInvalid };
+    test_setting = .{ .unusable = error.EndpointBaseUrlInvalid };
     try std.testing.expect(unreachableText("http://127.0.0.1:8787/v4/ai/language-model") == null);
 
     setForTest("http://127.0.0.1:8787", "a.key");

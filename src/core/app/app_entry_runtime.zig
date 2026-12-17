@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const doctor_areas = @import("../cli/doctor_areas.zig");
 const agents = @import("../agents/agents.zig");
@@ -576,7 +577,7 @@ fn markFdsCloseOnExec() void {
     const linux = std.os.linux;
     const rc = linux.close_range(3, @bitCast(@as(u32, std.math.maxInt(u32))), .{ .UNSHARE = false, .CLOEXEC = true });
     const err = linux.errno(rc);
-    if (err != .SUCCESS) debug_trace.logf("upgrade", "event=relaunch_cloexec_failed errno={s}", .{@tagName(err)});
+    if (err != .SUCCESS) debug_trace.logf("upgrade", "event=relaunch_cloexec_failed errno={s}", .{fleet_profile.tagName(err)});
 }
 
 test "a relaunch marks inherited fds close-on-exec" {
@@ -700,7 +701,7 @@ fn replaceProcessDefault(replacement: Replacement, keep_fd: ?i32) std.process.Re
         .prepared => |launch| {
             // The main thread may be blocked in I/O. Use only the prebuilt vectors here.
             const rc = std.c.execve(launch.argv[0].?, launch.argv.ptr, launch.envp.ptr);
-            debug_trace.logf("upgrade", "event=deadline_exec_failed errno={s}", .{@tagName(std.posix.errno(rc))});
+            debug_trace.logf("upgrade", "event=deadline_exec_failed errno={s}", .{fleet_profile.tagName(std.posix.errno(rc))});
             return error.SystemResources;
         },
     }
@@ -2190,7 +2191,7 @@ fn runWithOuterCleanup(comptime App: type, alloc: Allocator, args: []const [:0]c
 test "a command that ends on an error reports it in plain words" {
     const alloc = std.testing.allocator;
     const cases = [_]struct { err: anyerror, stderr: []const u8 }{
-        .{ .err = error.InvalidGatewaySseEvent, .stderr = "fx: unreadable reply\n" },
+        .{ .err = error.InvalidSseEvent, .stderr = "fx: unreadable reply\n" },
         .{ .err = error.NoSpaceLeft, .stderr = "fx: the disk is full\n" },
         .{ .err = error.ProviderRequestLimitReached, .stderr = "fx: provider request limit reached\n" },
         .{ .err = error.OutputWriteFailed, .stderr = "fx: couldn't write the output\n" },

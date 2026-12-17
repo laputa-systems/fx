@@ -1,6 +1,7 @@
 const std = @import("std");
 const text_utils = @import("../core/shared/text_utils.zig");
 const build_options = @import("build_options");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const jsonrpc = @import("jsonrpc.zig");
 const core_types = @import("../core/shared/types.zig");
 const io_mod = @import("../core/shared/io.zig");
@@ -419,7 +420,9 @@ pub fn writeInitializeResponse(w: *std.Io.Writer, capabilities: AgentCapabilitie
     try writeJsonStr(build_options.app_version, w);
     try w.writeAll("},");
     try w.writeAll("\"authMethods\":");
-    if (capabilities.google_login != .none) {
+    if (comptime fleet_profile.enabled) {
+        try w.writeAll("[]");
+    } else if (capabilities.google_login != .none) {
         try w.writeByte('[');
         if (capabilities.google_login == .plan_and_key) try w.writeAll(
             \\{"type":"terminal","id":"google","name":"Sign in with Google (AI Ultra)","args":["login","google"]},
@@ -873,6 +876,21 @@ test "writeInitializeResponse offers the terminal login a client can run" {
     try std.testing.expectEqualStrings("terminal", method.get("type").?.string);
     try std.testing.expectEqualStrings("login", method.get("args").?.array.items[0].string);
     try std.testing.expect(method.get("name").?.string.len > 0);
+}
+
+test "fleet profile offers no ACP authentication methods" {
+    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    try writeInitializeResponse(&out.writer, .{
+        .image_prompts = true,
+        .terminal_auth = true,
+        .google_login = .plan_and_key,
+    });
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, out.writer.buffered(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 0), parsed.value.object.get("authMethods").?.array.items.len);
 }
 
 test "writeInitializeResponse offers no auth method to a client that runs no terminal auth" {

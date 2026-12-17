@@ -1,6 +1,7 @@
 //! Runs the hooks that match one event and merges their answers into one outcome.
 
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const event = @import("event.zig");
 const answer = @import("answer.zig");
 const config = @import("config.zig");
@@ -199,7 +200,7 @@ pub const Engine = struct {
                 .failure => |failed| try arena.print("hook {s} {s} failed ({s}) in {d} ms", .{
                     hook.id,
                     ev.name.fileName(),
-                    @tagName(failed.kind),
+                    fleet_profile.tagName(failed.kind),
                     elapsed,
                 }),
                 // A hook that changed never starts, so it continues above and never reaches this line.

@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const testing_listener = @import("../shared/testing_listener.zig");
@@ -38,7 +39,7 @@ else
     struct {};
 
 const Allocator = std.mem.Allocator;
-const teams_endpoint = "https://api.vercel.com/v2/teams";
+const teams_endpoint = if (fleet_profile.enabled) "" else "https://api.vercel.com/v2/teams";
 /// A team list page returns full team objects, so it can far exceed the
 /// OAuth transport's default response limit.
 const teams_response_max_bytes: usize = 4 * 1024 * 1024;
@@ -416,9 +417,9 @@ fn checkTeamBatch(
 /// written terminal-safe. The caller owns the returned text.
 pub fn teamUnansweredText(alloc: Allocator, team_label: []const u8, http_status: u16) Allocator.Error![]u8 {
     if (http_status == 0) {
-        return alloc.print("fx could not reach AI Gateway to check {f}. fx switched to it; check your network connection if your next prompt fails.", .{text_utils.terminalSafe(team_label)});
+        return alloc.print(comptime fleet_profile.neutralizeText("fx could not reach AI Gateway to check {f}. fx switched to it; check your network connection if your next prompt fails."), .{text_utils.terminalSafe(team_label)});
     }
-    return alloc.print("AI Gateway did not answer for {f} (HTTP {d}). fx switched to it and retries on your next prompt.", .{ text_utils.terminalSafe(team_label), http_status });
+    return alloc.print(comptime fleet_profile.neutralizeText("AI Gateway did not answer for {f} (HTTP {d}). fx switched to it and retries on your next prompt."), .{ text_utils.terminalSafe(team_label), http_status });
 }
 
 /// Why fx kept the team and the provider when a team pick must also switch
@@ -427,9 +428,9 @@ pub fn teamUnansweredText(alloc: Allocator, team_label: []const u8, http_status:
 /// caller owns the returned text.
 pub fn teamUnansweredSwitchText(alloc: Allocator, team_label: []const u8, http_status: u16) Allocator.Error![]u8 {
     if (http_status == 0) {
-        return alloc.print("fx could not reach AI Gateway to check {f}, so it did not switch to AI Gateway. Check your network connection or firewall. The current team and provider are unchanged.", .{text_utils.terminalSafe(team_label)});
+        return alloc.print(comptime fleet_profile.neutralizeText("fx could not reach AI Gateway to check {f}, so it did not switch to AI Gateway. Check your network connection or firewall. The current team and provider are unchanged."), .{text_utils.terminalSafe(team_label)});
     }
-    return alloc.print("AI Gateway did not answer for {f} (HTTP {d}), so fx did not switch to AI Gateway. Try again in a moment. The current team and provider are unchanged.", .{ text_utils.terminalSafe(team_label), http_status });
+    return alloc.print(comptime fleet_profile.neutralizeText("AI Gateway did not answer for {f} (HTTP {d}), so fx did not switch to AI Gateway. Try again in a moment. The current team and provider are unchanged."), .{ text_utils.terminalSafe(team_label), http_status });
 }
 
 test "a team AI Gateway did not answer for gets the same words with and without an HTTP status" {
@@ -2219,20 +2220,20 @@ pub fn newLoginKeptText(alloc: Allocator, target: ?Team) Allocator.Error![]u8 {
     const team = target orelse return alloc.dupe(u8, "Vercel lists no team for the new login, so " ++ kept);
     const name = text_utils.terminalSafe(team.name);
     const slug = text_utils.terminalSafe(team.slug);
-    const prefix = "{f} ({f}) cannot use AI Gateway: ";
+    const prefix = comptime fleet_profile.neutralizeText("{f} ({f}) cannot use AI Gateway: ");
     const not_checked = "fx could not check {f} ({f}) for the new login: ";
-    const not_answered = "AI Gateway did not answer, or fx could not read its answer, so ";
+    const not_answered = comptime fleet_profile.neutralizeText("AI Gateway did not answer, or fx could not read its answer, so ");
     const try_again = " Try fx login again later.";
     return switch (team.state) {
         .refused => |refused| switch (refused.reason) {
             .no_access => alloc.print(prefix ++ "the new login has no access to the team (HTTP {d}). " ++ kept, .{ name, slug, refused.http_status }),
-            .login_not_accepted_here => alloc.print(prefix ++ "AI Gateway did not accept the new login for the team (HTTP {d}). " ++ kept, .{ name, slug, refused.http_status }),
-            .no_models => alloc.print(prefix ++ "AI Gateway lists no models for the team. " ++ kept, .{ name, slug }),
-            .refused => alloc.print(prefix ++ "AI Gateway refused the team (HTTP {d}). " ++ kept, .{ name, slug, refused.http_status }),
+            .login_not_accepted_here => alloc.print(prefix ++ comptime fleet_profile.neutralizeText("AI Gateway did not accept the new login for the team (HTTP {d}). ") ++ kept, .{ name, slug, refused.http_status }),
+            .no_models => alloc.print(prefix ++ comptime fleet_profile.neutralizeText("AI Gateway lists no models for the team. ") ++ kept, .{ name, slug }),
+            .refused => alloc.print(prefix ++ comptime fleet_profile.neutralizeText("AI Gateway refused the team (HTTP {d}). ") ++ kept, .{ name, slug, refused.http_status }),
         },
         .needs_team_sign_in => |needs| alloc.print("{f} ({f}) needs its own {s}sign-in for the new login, so " ++ kept ++ " Choose the team in the /login team list of fx to sign in to it.", .{ name, slug, if (needs.saml) "SAML " else "" }),
         .busy => |busy| if (busy.http_status != 0)
-            alloc.print(not_checked ++ "AI Gateway answered HTTP {d} on every try, so " ++ kept ++ try_again, .{ name, slug, busy.http_status })
+            alloc.print(not_checked ++ comptime fleet_profile.neutralizeText("AI Gateway answered HTTP {d} on every try, so ") ++ kept ++ try_again, .{ name, slug, busy.http_status })
         else
             alloc.print(not_checked ++ not_answered ++ kept ++ try_again, .{ name, slug }),
         .unchecked => alloc.print(not_checked ++ not_answered ++ kept ++ try_again, .{ name, slug }),
@@ -3145,8 +3146,8 @@ fn writeStdoutSink(_: ?*anyopaque, text: []const u8) anyerror!void {
 }
 
 fn pickTeamFromLines(alloc: Allocator, teams: []const Team, default_index: usize, file: std.Io.File, sink: TeamSink) !usize {
-    try sink.write(sink.ctx, "\nSelect a Vercel team for AI Gateway:\n");
-    try sink.write(sink.ctx, "Model requests will use the selected team; Gateway access may still require billing or API setup.\n\n");
+    try sink.write(sink.ctx, comptime fleet_profile.neutralizeText("\nSelect a Vercel team for AI Gateway:\n"));
+    try sink.write(sink.ctx, comptime fleet_profile.neutralizeText("Model requests will use the selected team; Gateway access may still require billing or API setup.\n\n"));
     for (teams, 0..) |team, i| {
         const marker = if (i == default_index) " (default)" else "";
         const mark = team_readiness.rowMark(team.state);
@@ -3205,8 +3206,8 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
         rows[i] = try teamPickerRow(alloc, team, current_index == i);
         filled += 1;
     }
-    const heading = "\nSelect a Vercel team for AI Gateway:\n" ++
-        "Model requests will use the selected team; Gateway access may still require billing or API setup.\n\n";
+    const heading = comptime fleet_profile.neutralizeText("\nSelect a Vercel team for AI Gateway:\n") ++
+        fleet_profile.neutralizeText("Model requests will use the selected team; Gateway access may still require billing or API setup.\n\n");
     return try pickRow(alloc, heading, rows, default_index) orelse LoginError.InvalidTeamSelection;
 }
 

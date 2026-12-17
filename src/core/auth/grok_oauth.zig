@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const base64_decode = @import("../shared/base64_decode.zig");
 const credentials = @import("credentials.zig");
 const browser_callback = @import("browser_callback.zig");
@@ -26,11 +27,11 @@ const token_url = "https://auth.x.ai/oauth2/token";
 const issuer_url = "https://auth.x.ai";
 const userinfo_url = "https://auth.x.ai/oauth2/userinfo";
 const revoke_url = "https://auth.x.ai/oauth2/revoke";
-const e2e_token_url_env = "FX_TEST_GROK_TOKEN_URL";
-const e2e_issuer_url_env = "FX_TEST_GROK_ISSUER_URL";
-const e2e_userinfo_url_env = "FX_TEST_GROK_USERINFO_URL";
-const e2e_revoke_url_env = "FX_TEST_GROK_REVOKE_URL";
-const browser_scope = "openid profile email offline_access grok-cli:access api:access";
+const e2e_token_url_env = fleet_profile.neutralizeText("FX_TEST_GROK_TOKEN_URL");
+const e2e_issuer_url_env = fleet_profile.neutralizeText("FX_TEST_GROK_ISSUER_URL");
+const e2e_userinfo_url_env = fleet_profile.neutralizeText("FX_TEST_GROK_USERINFO_URL");
+const e2e_revoke_url_env = fleet_profile.neutralizeText("FX_TEST_GROK_REVOKE_URL");
+const browser_scope = fleet_profile.neutralizeText("openid profile email offline_access grok-cli:access api:access");
 const browser_login_timeout_seconds: i64 = 5 * 60;
 
 pub const RefreshMode = union(enum) {
@@ -90,17 +91,17 @@ const BrowserLoginContext = struct {
         defer callback.deinit();
         defer callback.callback.deinit(alloc);
         callback.respond(if (saved) .ok else .failed) catch |err| {
-            debug_trace.logf("auth", "Grok completion response failed err={s}", .{@errorName(err)});
+            debug_trace.logf("auth", comptime fleet_profile.neutralizeText("Grok completion response failed err={s}"), .{@errorName(err)});
         };
     }
 
     fn submitManualCode(self: *BrowserLoginContext, alloc: Allocator, input: []const u8) !void {
         const code = std.mem.trim(u8, input, " \t\r\n");
         if (code.len == 0 or code.len > login_flow.max_manual_code_bytes) {
-            return error.InvalidGrokAuthorizationCode;
+            return error.InvalidSecondaryAuthorizationCode;
         }
         for (code) |byte| {
-            if (byte < 0x21 or byte > 0x7e) return error.InvalidGrokAuthorizationCode;
+            if (byte < 0x21 or byte > 0x7e) return error.InvalidSecondaryAuthorizationCode;
         }
         const owned = try alloc.dupe(u8, code);
         errdefer secret.zeroAndFree(alloc, owned);
@@ -237,7 +238,7 @@ fn pollBrowserToken(
     cancel_flag: *std.atomic.Value(bool),
     deadline: std.Io.Clock.Timestamp,
 ) !oauth.PollResult {
-    if (comptime host_target.is_wasm) return error.GrokOAuthUnavailable;
+    if (comptime host_target.is_wasm) return error.SecondaryLoginUnavailable;
     if (cancel_flag.load(.seq_cst)) return error.Cancelled;
     const context: *BrowserLoginContext = @ptrCast(@alignCast(raw.?));
     const manual_code = context.takeManualCode();
@@ -248,7 +249,7 @@ fn pollBrowserToken(
         callback.deinit();
     };
     const code = manual_code orelse code: {
-        const listener = if (context.listener) |*server| server else return error.GrokOAuthCallbackListenerFailed;
+        const listener = if (context.listener) |*server| server else return error.SecondaryLoginCallbackListenerFailed;
         accepted = (try awaitBrowserCallback(
             alloc,
             listener,
@@ -300,7 +301,7 @@ fn awaitBrowserCallback(
         cancel_flag,
         "https://accounts.x.ai",
     ) catch |err| switch (err) {
-        error.OAuthCallbackListenerFailed => error.GrokOAuthCallbackListenerFailed,
+        error.OAuthCallbackListenerFailed => error.SecondaryLoginCallbackListenerFailed,
         else => err,
     };
 }
@@ -312,7 +313,7 @@ fn classifyBrowserCallback(
 ) browser_callback.ParseResult(BrowserCallback) {
     const context: *BrowserCallbackParserContext = @ptrCast(@alignCast(raw.?));
     const callback = parseBrowserCallbackTarget(alloc, target, context.expected_state) catch |err| switch (err) {
-        error.InvalidGrokOAuthCallback => return .unrelated,
+        error.InvalidSecondaryLoginCallback => return .unrelated,
         else => return .{ .failed = err },
     };
     return .{ .accepted = callback };
@@ -326,14 +327,14 @@ fn completeSignIn(
     _: []const u8,
     token: *oauth.TokenSet,
 ) !login_flow.SignInCompletion {
-    const refresh_token = token.refresh_token orelse return error.GrokRefreshTokenMissing;
+    const refresh_token = token.refresh_token orelse return error.SecondaryRefreshTokenMissing;
     // The sign-in's own transport, which a cancel stops, so Esc returns at once.
     const account_id = try fetchAccountId(alloc, transport, token.access_token, false);
     errdefer alloc.free(account_id);
     const duration_ms = std.math.mul(i64, token.expires_in, std.time.ms_per_s) catch
-        return error.InvalidGrokOAuthResponse;
+        return error.InvalidSecondaryLoginResponse;
     const expires_at_ms = std.math.add(i64, io_mod.milliTimestamp(), duration_ms) catch
-        return error.InvalidGrokOAuthResponse;
+        return error.InvalidSecondaryLoginResponse;
     const completion: login_flow.SignInCompletion = .{ .grok = .{
         .access_token = token.access_token,
         .refresh_token = refresh_token,
@@ -373,12 +374,12 @@ pub fn runLogin(
         runtime.keepDiscarded(alloc, .grok);
         runtime.deinit(alloc);
     }
-    if (!try startSignIn(&runtime, alloc, transport)) return error.GrokLoginBusy;
+    if (!try startSignIn(&runtime, alloc, transport)) return error.SecondaryLoginBusy;
 
     const authorization_url = (try runtime.browserUrlAlloc(alloc)) orelse
-        return error.GrokAuthorizationUrlMissing;
+        return error.SecondaryAuthorizationUrlMissing;
     defer alloc.free(authorization_url);
-    try writeStdout("Open this URL to sign in with Grok:\n");
+    try writeStdout(comptime fleet_profile.neutralizeText("Open this URL to sign in with Grok:\n"));
     try writeStdout(authorization_url);
     try writeStdout("\n\nWaiting for browser authorization...\n");
     try writeStdout("Paste the code shown by xAI and press enter if the browser doesn't return.\n");
@@ -454,7 +455,7 @@ const StdinManualCodeReader = struct {
         // the line's end that this read drops.
         login_flow.noteStdinBytes(chunk[0..read_len]);
         const line_end = std.mem.findScalar(u8, chunk[0..read_len], '\n') orelse read_len;
-        if (line_end > self.buffer.len - self.len) return error.GrokAuthorizationCodeTooLong;
+        if (line_end > self.buffer.len - self.len) return error.SecondaryAuthorizationCodeTooLong;
         @memcpy(self.buffer[self.len..][0..line_end], chunk[0..line_end]);
         self.len += line_end;
         if (line_end < read_len) {
@@ -475,7 +476,7 @@ const StdinManualCodeReader = struct {
     }
 };
 
-const sign_out = subscription_logout.Provider(grok_session, .grok, revokeToken, "Grok");
+const sign_out = subscription_logout.Provider(grok_session, .grok, revokeToken, fleet_profile.neutralizeText("Grok"));
 /// Deletes the saved Grok login, then revokes its refresh token at xAI.
 pub const logout = sign_out.logout;
 pub const logoutLocally = sign_out.logoutLocally;
@@ -512,7 +513,7 @@ pub fn loadAccess(
     if (rotate) {
         try refreshSession(alloc, transport, &mutation, &session);
     } else if (mode == .replace_rejected) {
-        debug_trace.logf("auth", "Grok refresh skipped reason=saved_login_replaced", .{});
+        debug_trace.logf("auth", comptime fleet_profile.neutralizeText("Grok refresh skipped reason=saved_login_replaced"), .{});
     }
     return takeAccess(&session);
 }
@@ -544,7 +545,7 @@ fn refreshSession(
     try form.append(&body.writer, "client_id", client_id);
     try form.append(&body.writer, "refresh_token", session.refresh_token);
     appendTeamPrincipal(alloc, &form, &body.writer, session.access_token) catch |err| switch (err) {
-        error.InvalidGrokAccessToken => {
+        error.InvalidSecondaryAccessToken => {
             _ = try settleFailedRefresh(alloc, mutation, session.*, .saved_login_unusable, null);
             return error.CredentialRefreshRejected;
         },
@@ -568,7 +569,7 @@ fn refreshSession(
     };
     errdefer replacement.deinit(alloc);
     mutation.save(alloc, replacement) catch |err| {
-        debug_trace.logf("auth", "Grok refresh save failed err={s}", .{@errorName(err)});
+        debug_trace.logf("auth", comptime fleet_profile.neutralizeText("Grok refresh save failed err={s}"), .{@errorName(err)});
         const rotated = if (xai_rotated) replacement.refresh_token else null;
         const settled = try settleFailedRefresh(alloc, mutation, session.*, .save_failed, rotated);
         // The kept login holds the rotated token, so a later refresh can use it.
@@ -588,10 +589,10 @@ fn refreshSession(
 fn refreshFailure(err: anyerror) login_plan.RefreshFailure {
     return switch (err) {
         error.CredentialRefreshRejected => .issuer_refused,
-        error.GrokAccountChanged => .account_changed,
-        error.InvalidGrokOAuthResponse,
-        error.InvalidGrokUserInfoResponse,
-        error.InvalidGrokAccessToken,
+        error.SecondaryAccountChanged => .account_changed,
+        error.InvalidSecondaryLoginResponse,
+        error.InvalidSecondaryUserInfoResponse,
+        error.InvalidSecondaryAccessToken,
         => .malformed_reply,
         else => .temporary,
     };
@@ -608,7 +609,7 @@ fn settleFailedRefresh(
     rotated: ?[]u8,
 ) !login_plan.SavedLoginPlan {
     const saved_login = login_plan.afterFailedRefresh(failure, rotated != null);
-    debug_trace.logf("auth", "Grok refresh failed reason={t} saved_login={t}", .{ failure, saved_login });
+    debug_trace.logf("auth", comptime fleet_profile.neutralizeText("Grok refresh failed reason={t} saved_login={t}"), .{ failure, saved_login });
     switch (saved_login) {
         .clear => try retireRefreshSession(mutation),
         .keep => {},
@@ -618,7 +619,7 @@ fn settleFailedRefresh(
             var kept = saved;
             kept.refresh_token = rotated.?;
             mutation.save(alloc, kept) catch |err| {
-                debug_trace.logf("auth", "Grok rotated refresh token not saved err={s}", .{@errorName(err)});
+                debug_trace.logf("auth", comptime fleet_profile.neutralizeText("Grok rotated refresh token not saved err={s}"), .{@errorName(err)});
                 return error.CredentialRefreshPersistenceUncertain;
             };
         },
@@ -635,7 +636,7 @@ fn refreshReplacement(
     const account_id = try fetchAccountId(alloc, transport, token.access_token, true);
     errdefer alloc.free(account_id);
     if (!std.mem.eql(u8, account_id, current.account_id)) {
-        return error.GrokAccountChanged;
+        return error.SecondaryAccountChanged;
     }
     const expires_at_ms = try refreshedExpiresAtMs(token.expires_in);
     // The reply keeps the rotated token until every check has passed, so a
@@ -656,15 +657,15 @@ fn refreshReplacement(
 }
 
 /// When a refreshed login whose reply gave `expires_in` seconds expires, or
-/// `error.InvalidGrokOAuthResponse` for no lifetime, one of zero or less, or
+/// `error.InvalidSecondaryLoginResponse` for no lifetime, one of zero or less, or
 /// one that overflows an i64 in milliseconds from now.
 fn refreshedExpiresAtMs(expires_in: ?i64) !i64 {
-    const seconds = expires_in orelse return error.InvalidGrokOAuthResponse;
-    if (seconds <= 0) return error.InvalidGrokOAuthResponse;
+    const seconds = expires_in orelse return error.InvalidSecondaryLoginResponse;
+    if (seconds <= 0) return error.InvalidSecondaryLoginResponse;
     const duration_ms = std.math.mul(i64, seconds, std.time.ms_per_s) catch
-        return error.InvalidGrokOAuthResponse;
+        return error.InvalidSecondaryLoginResponse;
     return std.math.add(i64, io_mod.milliTimestamp(), duration_ms) catch
-        return error.InvalidGrokOAuthResponse;
+        return error.InvalidSecondaryLoginResponse;
 }
 
 fn retireRefreshSession(mutation: *grok_session.Mutation) !void {
@@ -703,27 +704,27 @@ fn requestRefreshToken(
     // A redirect's body is not the token endpoint's answer, so its
     // `invalid_grant` must not end the saved login (RULES.md R4.8).
     if (response.redirected()) {
-        debug_trace.logf("auth", "Grok refresh request redirected status={d}", .{response.status});
-        return error.GrokOAuthRequestFailed;
+        debug_trace.logf("auth", comptime fleet_profile.neutralizeText("Grok refresh request redirected status={d}"), .{response.status});
+        return error.SecondaryLoginRequestFailed;
     }
     if (response.disposition != .accepted) {
-        debug_trace.logf("auth", "Grok refresh request rejected status={d}", .{response.status});
+        debug_trace.logf("auth", comptime fleet_profile.neutralizeText("Grok refresh request rejected status={d}"), .{response.status});
         if (response.refusedByIssuer() and std.mem.find(u8, response.body, "\"invalid_grant\"") != null) {
             return error.CredentialRefreshRejected;
         }
-        return error.GrokOAuthRequestFailed;
+        return error.SecondaryLoginRequestFailed;
     }
     const bytes = response.takeBody();
     defer secret.zeroAndFree(alloc, bytes);
     var wiping: secret.Wiping = .init(alloc);
     var parsed = try std.json.parseFromSlice(std.json.Value, wiping.allocator(), bytes, .{});
     defer parsed.deinit();
-    if (parsed.value != .object) return error.InvalidGrokOAuthResponse;
+    if (parsed.value != .object) return error.InvalidSecondaryLoginResponse;
     const object = parsed.value.object;
     const access_token = try dupeRequiredString(alloc, object, "access_token");
     errdefer secret.zeroAndFree(alloc, access_token);
     const refresh_token = if (object.get("refresh_token")) |value| blk: {
-        if (value != .string or value.string.len == 0) return error.InvalidGrokOAuthResponse;
+        if (value != .string or value.string.len == 0) return error.InvalidSecondaryLoginResponse;
         break :blk try alloc.dupe(u8, value.string);
     } else null;
     errdefer if (refresh_token) |token| secret.zeroAndFree(alloc, token);
@@ -781,7 +782,7 @@ fn requestTokenAtWithBounds(
     );
     defer secret.zeroAndFree(alloc, bytes);
     return oauth.parseBrowserTokenSet(alloc, bytes) catch |err| switch (err) {
-        error.InvalidOAuthResponse => return error.InvalidGrokOAuthResponse,
+        error.InvalidOAuthResponse => return error.InvalidSecondaryLoginResponse,
         else => return err,
     };
 }
@@ -789,7 +790,7 @@ fn requestTokenAtWithBounds(
 fn configuredEndpoint(alloc: Allocator, env_name: []const u8, default_url: []const u8) ![]u8 {
     return oauth.configuredEndpoint(alloc, env_name, default_url) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidE2EGrokEndpoint,
+        else => return error.InvalidE2ESecondaryEndpoint,
     };
 }
 
@@ -816,17 +817,17 @@ fn fetchAccountId(
         .outlives_cancel = outlives_cancel,
     });
     defer response.deinit(alloc);
-    if (response.disposition != .accepted) return error.GrokUserInfoRequestFailed;
+    if (response.disposition != .accepted) return error.SecondaryUserInfoRequestFailed;
     // The reply can quote the access token, so every block the parse gives back is wiped (R4.8).
     var wiping: secret.Wiping = .init(alloc);
     var parsed = std.json.parseFromSlice(std.json.Value, wiping.allocator(), response.body, .{}) catch
-        return error.InvalidGrokUserInfoResponse;
+        return error.InvalidSecondaryUserInfoResponse;
     defer parsed.deinit();
-    if (parsed.value != .object) return error.InvalidGrokUserInfoResponse;
+    if (parsed.value != .object) return error.InvalidSecondaryUserInfoResponse;
     const account_id = dupeRequiredString(alloc, parsed.value.object, "sub") catch
-        return error.InvalidGrokUserInfoResponse;
+        return error.InvalidSecondaryUserInfoResponse;
     errdefer alloc.free(account_id);
-    if (!grok_session.validAccountId(account_id)) return error.InvalidGrokUserInfoResponse;
+    if (!grok_session.validAccountId(account_id)) return error.InvalidSecondaryUserInfoResponse;
     return account_id;
 }
 
@@ -835,7 +836,7 @@ const team_principal_type = "Team";
 /// The Grok Team `access_token` was issued for, from its `principal_type`
 /// and `principal_id` claims, or null for a personal account or a token
 /// without them. A Team token with no usable id is
-/// `error.InvalidGrokAccessToken`. The token comes straight from xAI's token
+/// `error.InvalidSecondaryAccessToken`. The token comes straight from xAI's token
 /// endpoint over TLS, so its signature is not checked here. Caller owns the
 /// returned id. (`tests/tla/grok_oauth/GrokIdentity.tla` UsableSignInCompletes)
 fn teamPrincipalId(alloc: Allocator, access_token: []const u8) !?[]u8 {
@@ -861,9 +862,9 @@ fn teamPrincipalId(alloc: Allocator, access_token: []const u8) !?[]u8 {
     const principal_type = claims.get("principal_type") orelse claims.get("principalType") orelse return null;
     if (principal_type != .string or !std.mem.eql(u8, principal_type.string, team_principal_type)) return null;
     const principal_id = claims.get("principal_id") orelse claims.get("principalId") orelse
-        return error.InvalidGrokAccessToken;
+        return error.InvalidSecondaryAccessToken;
     if (principal_id != .string or !grok_session.validAccountId(principal_id.string)) {
-        return error.InvalidGrokAccessToken;
+        return error.InvalidSecondaryAccessToken;
     }
     return try alloc.dupe(u8, principal_id.string);
 }
@@ -913,15 +914,15 @@ fn requestAcceptedWithBounds(
     });
     defer response.deinit(alloc);
     if (response.disposition != .accepted) {
-        debug_trace.logf("auth", "Grok OAuth request rejected url={s}", .{url});
-        return error.GrokOAuthRequestFailed;
+        debug_trace.logf("auth", comptime fleet_profile.neutralizeText("Grok OAuth request rejected url={s}"), .{url});
+        return error.SecondaryLoginRequestFailed;
     }
     return response.takeBody();
 }
 
 fn dupeRequiredString(alloc: Allocator, object: std.json.ObjectMap, key: []const u8) ![]u8 {
-    const value = object.get(key) orelse return error.InvalidGrokOAuthResponse;
-    if (value != .string or value.string.len == 0) return error.InvalidGrokOAuthResponse;
+    const value = object.get(key) orelse return error.InvalidSecondaryLoginResponse;
+    if (value != .string or value.string.len == 0) return error.InvalidSecondaryLoginResponse;
     return alloc.dupe(u8, value.string);
 }
 
@@ -963,29 +964,29 @@ fn parseBrowserCallbackTarget(
 ) !BrowserCallback {
     const prefix = "/callback?";
     if (!std.mem.startsWith(u8, target, prefix) or std.mem.findScalar(u8, target, '#') != null) {
-        return error.InvalidGrokOAuthCallback;
+        return error.InvalidSecondaryLoginCallback;
     }
     const query = target[prefix.len..];
     if (queryValueAlloc(alloc, query, "error")) |denial| {
         alloc.free(denial);
         const denial_state = queryValueAlloc(alloc, query, "state") catch
-            return error.InvalidGrokOAuthCallback;
+            return error.InvalidSecondaryLoginCallback;
         defer secret.zeroAndFree(alloc, denial_state);
-        if (!std.mem.eql(u8, denial_state, expected_state)) return error.GrokOAuthStateMismatch;
-        return error.GrokAuthorizationFailed;
+        if (!std.mem.eql(u8, denial_state, expected_state)) return error.SecondaryLoginStateMismatch;
+        return error.SecondaryAuthorizationFailed;
     } else |_| {}
     const code = try queryValueAlloc(alloc, query, "code");
     errdefer secret.zeroAndFree(alloc, code);
     const state = try queryValueAlloc(alloc, query, "state");
     defer secret.zeroAndFree(alloc, state);
-    if (!std.mem.eql(u8, state, expected_state)) return error.GrokOAuthStateMismatch;
+    if (!std.mem.eql(u8, state, expected_state)) return error.SecondaryLoginStateMismatch;
     return .{ .code = code };
 }
 
 fn queryValueAlloc(alloc: Allocator, query: []const u8, key: []const u8) ![]u8 {
     return oauth.queryValueNonEmptyAlloc(alloc, query, key) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidGrokOAuthCallback,
+        else => return error.InvalidSecondaryLoginCallback,
     };
 }
 
@@ -1059,7 +1060,7 @@ test "Grok account identity rejects unsafe userinfo bytes" {
         }
     };
     try std.testing.expectError(
-        error.InvalidGrokUserInfoResponse,
+        error.InvalidSecondaryUserInfoResponse,
         fetchAccountId(
             std.testing.allocator,
             .{ .execute_fn = State.execute },
@@ -1141,7 +1142,7 @@ test "a Grok Team token without a usable principal_id is refused" {
         const token = try testAccessToken(alloc, payload);
         defer alloc.free(token);
         var userinfo: TestUserInfo = .{ .refuse_all = true };
-        try std.testing.expectError(error.InvalidGrokAccessToken, fetchAccountId(alloc, userinfo.transport(), token, false));
+        try std.testing.expectError(error.InvalidSecondaryAccessToken, fetchAccountId(alloc, userinfo.transport(), token, false));
         try std.testing.expectEqual(@as(usize, 0), userinfo.requests);
     }
 }
@@ -1202,7 +1203,7 @@ test "a Grok Team refresh names its Team, and a personal one names no principal"
 
     const unusable = try testAccessToken(alloc, "{\"principal_type\":\"Team\",\"principal_id\":\"team test\"}");
     defer alloc.free(unusable);
-    try std.testing.expectError(error.InvalidGrokAccessToken, appendTeamPrincipal(alloc, &form, &body.writer, unusable));
+    try std.testing.expectError(error.InvalidSecondaryAccessToken, appendTeamPrincipal(alloc, &form, &body.writer, unusable));
 }
 
 test "reading the Team from a Grok access token gives back no block that still holds its claims" {
@@ -1230,12 +1231,12 @@ test "reading the Team from a Grok access token gives back no block that still h
     }
     {
         var scan: testing_allocator.ReleaseScan = .{ .needle = "SECRET_MARK" };
-        try std.testing.expectError(error.InvalidGrokAccessToken, teamPrincipalId(scan.allocator(), unusable));
+        try std.testing.expectError(error.InvalidSecondaryAccessToken, teamPrincipalId(scan.allocator(), unusable));
         try scan.expectWiped();
     }
 }
 
-const quoted_grok_token = "SECRET_MARK_grok_access";
+const quoted_grok_token = fleet_profile.neutralizeText("SECRET_MARK_grok_access");
 
 /// A userinfo endpoint that answers `body` to a request that sends
 /// `quoted_grok_token`.
@@ -1282,7 +1283,7 @@ test "a Grok account lookup whose reply fails its parse after the access token g
     const escaped = "\\u0053" ++ quoted_grok_token[1..];
     var userinfo: QuotingUserInfo = .{ .body = "{\"echo\":\"" ++ escaped ++ "\",\"sub\":" };
     try std.testing.expectError(
-        error.InvalidGrokUserInfoResponse,
+        error.InvalidSecondaryUserInfoResponse,
         fetchAccountId(scan.allocator(), userinfo.transport(), quoted_grok_token, false),
     );
     try scan.expectWiped();
@@ -1326,7 +1327,7 @@ fn fuzzTeamPrincipal(_: void, smith: *std.testing.Smith) !void {
     }
 
     const team_id = teamPrincipalId(alloc, token.written()) catch |err| {
-        try std.testing.expect(err == error.InvalidGrokAccessToken);
+        try std.testing.expect(err == error.InvalidSecondaryAccessToken);
         if (want) |expected| try std.testing.expect(expected == .refused);
         return;
     } orelse {
@@ -1419,7 +1420,7 @@ test "a Grok refresh that gets a redirect fails as a request and keeps the login
     const body = "{\"error\":\"invalid_grant\"}";
     for ([_]u16{ 302, 307 }) |status| {
         var redirect: RefusingTokenEndpoint = .{ .status = status, .body = body };
-        try std.testing.expectError(error.GrokOAuthRequestFailed, requestRefreshToken(std.testing.allocator, redirect.provider(), "grant_type=refresh_token"));
+        try std.testing.expectError(error.SecondaryLoginRequestFailed, requestRefreshToken(std.testing.allocator, redirect.provider(), "grant_type=refresh_token"));
         try std.testing.expectEqual(@as(usize, 1), redirect.requests);
     }
     var refusal: RefusingTokenEndpoint = .{ .status = 400, .body = body };
@@ -1436,7 +1437,7 @@ fn savedSession(alloc: Allocator) !grok_session.Session {
         .access_token = access_token,
         .refresh_token = refresh_token,
         .expires_at_ms = 0,
-        .account_id = try alloc.dupe(u8, "acct_grok"),
+        .account_id = try alloc.dupe(u8, comptime fleet_profile.neutralizeText("acct_grok")),
     };
 }
 
@@ -1464,7 +1465,7 @@ test "Grok refresh frees each token once and leaves the rotated token in the rep
             // refreshSession releases the reply the same way after a failure.
             defer token.deinit(alloc);
             try std.testing.expectError(
-                error.InvalidGrokOAuthResponse,
+                error.InvalidSecondaryLoginResponse,
                 refreshReplacement(alloc, .{ .execute_fn = UserInfo.execute }, &token, current),
             );
             // The plan saves the rotated token from the reply (`settleFailedRefresh`).
@@ -1518,7 +1519,7 @@ fn fuzzRefreshReply(_: void, smith: *std.testing.Smith) !void {
             return .{ .disposition = .accepted, .body = text };
         }
     };
-    var issuer = Issuer{ .reply = body.written(), .account = if (smith.value(bool)) "acct_grok" else "acct_other" };
+    var issuer = Issuer{ .reply = body.written(), .account = if (smith.value(bool)) comptime fleet_profile.neutralizeText("acct_grok") else "acct_other" };
     const transport: oauth_transport.Provider = .{ .context = &issuer, .execute_fn = Issuer.execute };
 
     var token = requestRefreshToken(alloc, transport, "grant_type=refresh_token") catch return;
@@ -1603,7 +1604,7 @@ test "Grok browser callback classifier rejects mismatched state" {
         "/callback?code=stale&state=other",
     );
     switch (stale_success) {
-        .failed => |err| try std.testing.expectEqual(error.GrokOAuthStateMismatch, err),
+        .failed => |err| try std.testing.expectEqual(error.SecondaryLoginStateMismatch, err),
         else => return error.ExpectedFailedCallback,
     }
 
@@ -1613,7 +1614,7 @@ test "Grok browser callback classifier rejects mismatched state" {
         "/callback?error=access_denied&state=other",
     );
     switch (stale_denial) {
-        .failed => |err| try std.testing.expectEqual(error.GrokOAuthStateMismatch, err),
+        .failed => |err| try std.testing.expectEqual(error.SecondaryLoginStateMismatch, err),
         else => return error.ExpectedFailedCallback,
     }
 }
@@ -1626,7 +1627,7 @@ test "Grok browser callback classifier reports a current denial" {
         "/callback?error=access_denied&state=expected",
     );
     switch (denied) {
-        .failed => |err| try std.testing.expectEqual(error.GrokAuthorizationFailed, err),
+        .failed => |err| try std.testing.expectEqual(error.SecondaryAuthorizationFailed, err),
         else => return error.ExpectedFailedCallback,
     }
 }
@@ -1641,7 +1642,7 @@ test "Grok browser callback requires the exact path and state" {
     try std.testing.expectEqualStrings("auth code", callback.code);
 
     try std.testing.expectError(
-        error.GrokOAuthStateMismatch,
+        error.SecondaryLoginStateMismatch,
         parseBrowserCallbackTarget(
             std.testing.allocator,
             "/callback?code=auth&state=other",
@@ -1649,7 +1650,7 @@ test "Grok browser callback requires the exact path and state" {
         ),
     );
     try std.testing.expectError(
-        error.InvalidGrokOAuthCallback,
+        error.InvalidSecondaryLoginCallback,
         parseBrowserCallbackTarget(
             std.testing.allocator,
             "/other?code=auth&state=expected",
@@ -1746,17 +1747,17 @@ test "a Grok refresh reply, code exchange, or revocation gives back no block tha
 
 /// A HOME holding an expired Grok login, until `deinit`. `self` must stay in
 /// place while it is installed.
-const ExpiredGrokLogin = struct {
+const ExpiredSecondaryLogin = struct {
     alloc: Allocator,
     tmp: std.testing.TmpDir,
     env: std.process.Environ.Map,
     home: []u8,
 
-    const account = "acct_grok_kept";
+    const account = fleet_profile.neutralizeText("acct_grok_kept");
     const saved_access = "fxsentinel-l1g7-1-saved-access";
     const saved_refresh = "fxsentinel-l1g7-2-saved-refresh";
 
-    fn install(self: *ExpiredGrokLogin, alloc: Allocator) !void {
+    fn install(self: *ExpiredSecondaryLogin, alloc: Allocator) !void {
         self.* = .{ .alloc = alloc, .tmp = std.testing.tmpDir(.{}), .env = .init(alloc), .home = &.{} };
         errdefer self.tmp.cleanup();
         errdefer self.env.deinit();
@@ -1775,15 +1776,15 @@ const ExpiredGrokLogin = struct {
     }
 
     /// The saved login, owned by the caller, or null when it was deleted.
-    fn saved(self: *const ExpiredGrokLogin) !?grok_session.Session {
+    fn saved(self: *const ExpiredSecondaryLogin) !?grok_session.Session {
         return grok_session.load(self.alloc);
     }
 
-    fn authPath(self: *const ExpiredGrokLogin) ![]u8 {
-        return std.Io.Dir.path.join(self.alloc, &.{ self.home, ".fx", "grok-auth.json" });
+    fn authPath(self: *const ExpiredSecondaryLogin) ![]u8 {
+        return std.Io.Dir.path.join(self.alloc, &.{ self.home, ".fx", comptime fleet_profile.neutralizeText("grok-auth.json") });
     }
 
-    fn deinit(self: *ExpiredGrokLogin) void {
+    fn deinit(self: *ExpiredSecondaryLogin) void {
         io_mod.resetEnvironForTest();
         self.env.deinit();
         self.alloc.free(self.home);
@@ -1827,7 +1828,7 @@ const FakeXai = struct {
             };
         }
         self.userinfo_calls += 1;
-        const same_account = "{\"sub\":\"" ++ ExpiredGrokLogin.account ++ "\"}";
+        const same_account = "{\"sub\":\"" ++ ExpiredSecondaryLogin.account ++ "\"}";
         switch (self.userinfo) {
             .same_account => {},
             .unavailable => return .{ .disposition = .rejected, .status = 503, .body = try alloc.dupe(u8, "service unavailable") },
@@ -1856,24 +1857,24 @@ fn expectGrokRefreshError(xai: *FakeXai, want: anyerror) !void {
 
 test "a Grok refresh whose user info answers 503 after xAI rotated the token keeps the login and saves the rotated token" {
     const alloc = std.testing.allocator;
-    var login: ExpiredGrokLogin = undefined;
+    var login: ExpiredSecondaryLogin = undefined;
     try login.install(alloc);
     defer login.deinit();
     var xai: FakeXai = .{ .token_reply = FakeXai.rotated_reply, .userinfo = .unavailable };
 
-    try expectGrokRefreshError(&xai, error.GrokUserInfoRequestFailed);
+    try expectGrokRefreshError(&xai, error.SecondaryUserInfoRequestFailed);
     try std.testing.expectEqual(@as(usize, 1), xai.userinfo_calls);
     var kept = (try login.saved()) orelse return error.TestExpectedSavedLogin;
     defer kept.deinit(alloc);
     try std.testing.expectEqualStrings(FakeXai.rotated_refresh, kept.refresh_token);
     // The new access token's account is unconfirmed, so the login keeps the old one.
-    try std.testing.expectEqualStrings(ExpiredGrokLogin.saved_access, kept.access_token);
-    try std.testing.expectEqualStrings(ExpiredGrokLogin.account, kept.account_id);
+    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_access, kept.access_token);
+    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.account, kept.account_id);
 }
 
 test "a Grok refresh whose user info times out after xAI rotated the token keeps the login and saves the rotated token" {
     const alloc = std.testing.allocator;
-    var login: ExpiredGrokLogin = undefined;
+    var login: ExpiredSecondaryLogin = undefined;
     try login.install(alloc);
     defer login.deinit();
     var xai: FakeXai = .{ .token_reply = FakeXai.rotated_reply, .userinfo = .timeout };
@@ -1882,26 +1883,26 @@ test "a Grok refresh whose user info times out after xAI rotated the token keeps
     var kept = (try login.saved()) orelse return error.TestExpectedSavedLogin;
     defer kept.deinit(alloc);
     try std.testing.expectEqualStrings(FakeXai.rotated_refresh, kept.refresh_token);
-    try std.testing.expectEqualStrings(ExpiredGrokLogin.saved_access, kept.access_token);
+    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_access, kept.access_token);
 }
 
 test "a Grok refresh whose user info answers 503 without a rotation keeps the login as saved" {
     const alloc = std.testing.allocator;
-    var login: ExpiredGrokLogin = undefined;
+    var login: ExpiredSecondaryLogin = undefined;
     try login.install(alloc);
     defer login.deinit();
     var xai: FakeXai = .{ .token_reply = FakeXai.unrotated_reply, .userinfo = .unavailable };
 
-    try expectGrokRefreshError(&xai, error.GrokUserInfoRequestFailed);
+    try expectGrokRefreshError(&xai, error.SecondaryUserInfoRequestFailed);
     var kept = (try login.saved()) orelse return error.TestExpectedSavedLogin;
     defer kept.deinit(alloc);
-    try std.testing.expectEqualStrings(ExpiredGrokLogin.saved_refresh, kept.refresh_token);
-    try std.testing.expectEqualStrings(ExpiredGrokLogin.saved_access, kept.access_token);
+    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_refresh, kept.refresh_token);
+    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_access, kept.access_token);
 }
 
 test "a Grok refresh whose every save fails keeps the saved login as it was" {
     const alloc = std.testing.allocator;
-    var login: ExpiredGrokLogin = undefined;
+    var login: ExpiredSecondaryLogin = undefined;
     try login.install(alloc);
     defer login.deinit();
     const auth_path = try login.authPath();
@@ -1911,13 +1912,13 @@ test "a Grok refresh whose every save fails keeps the saved login as it was" {
     try expectGrokRefreshError(&xai, error.CredentialRefreshPersistenceUncertain);
     var kept = (try login.saved()) orelse return error.TestExpectedSavedLogin;
     defer kept.deinit(alloc);
-    try std.testing.expectEqualStrings(ExpiredGrokLogin.saved_access, kept.access_token);
-    try std.testing.expectEqualStrings(ExpiredGrokLogin.saved_refresh, kept.refresh_token);
+    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_access, kept.access_token);
+    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_refresh, kept.refresh_token);
 }
 
 test "a Grok refresh whose first save fails keeps the login with the rotated token" {
     const alloc = std.testing.allocator;
-    var login: ExpiredGrokLogin = undefined;
+    var login: ExpiredSecondaryLogin = undefined;
     try login.install(alloc);
     defer login.deinit();
     var xai: FakeXai = .{ .token_reply = FakeXai.rotated_reply };
@@ -1930,7 +1931,7 @@ test "a Grok refresh whose first save fails keeps the login with the rotated tok
     var kept = (try login.saved()) orelse return error.TestExpectedSavedLogin;
     defer kept.deinit(alloc);
     try std.testing.expectEqualStrings(FakeXai.rotated_refresh, kept.refresh_token);
-    try std.testing.expectEqualStrings(ExpiredGrokLogin.saved_access, kept.access_token);
+    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_access, kept.access_token);
 }
 
 test "a Grok refresh that rotates the token with an unusable lifetime keeps the login with the rotated token" {
@@ -1946,22 +1947,22 @@ test "a Grok refresh that rotates the token with an unusable lifetime keeps the 
         rotated ++ ",\"expires_in\":\"3600\"}",
     };
     for (replies) |reply| {
-        var login: ExpiredGrokLogin = undefined;
+        var login: ExpiredSecondaryLogin = undefined;
         try login.install(alloc);
         defer login.deinit();
         var xai: FakeXai = .{ .token_reply = reply };
 
-        try expectGrokRefreshError(&xai, error.InvalidGrokOAuthResponse);
+        try expectGrokRefreshError(&xai, error.InvalidSecondaryLoginResponse);
         var kept = (try login.saved()) orelse return error.TestExpectedSavedLogin;
         defer kept.deinit(alloc);
         try std.testing.expectEqualStrings(FakeXai.rotated_refresh, kept.refresh_token);
-        try std.testing.expectEqualStrings(ExpiredGrokLogin.saved_access, kept.access_token);
+        try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_access, kept.access_token);
     }
 }
 
 test "a Grok refresh that xAI refuses with invalid_grant deletes the saved login" {
     const alloc = std.testing.allocator;
-    var login: ExpiredGrokLogin = undefined;
+    var login: ExpiredSecondaryLogin = undefined;
     try login.install(alloc);
     defer login.deinit();
     var xai: FakeXai = .{ .token_status = 400, .token_reply = "{\"error\":\"invalid_grant\"}" };

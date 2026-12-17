@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const observation = @import("../agent/runtime/observation.zig");
 const auto_classifier_context = @import("auto_classifier_context.zig");
@@ -589,7 +590,7 @@ const SendReport = struct {
             .review = self.review,
             .model = self.model,
             .payload = self.payload,
-            .result = @tagName(result),
+            .result = fleet_profile.tagName(result),
             .elapsed_ms = elapsed_ms,
             .answer = answer,
         });
@@ -909,8 +910,8 @@ pub const Reviewer = struct {
             "permission",
             "event=auto_review_compose_start origin={s} view={s} source_model={s} reviewer_model={s} pending_calls={d} trusted_root_bytes={d} target_call_id={s}",
             .{
-                @tagName(review_turn.origin),
-                @tagName(view),
+                fleet_profile.tagName(review_turn.origin),
+                fleet_profile.tagName(view),
                 review_turn.model,
                 self.model,
                 review_turn.pending_assistant.tool_calls.len,
@@ -1129,7 +1130,7 @@ pub const Reviewer = struct {
             };
             if (observed) |call| call.emit(.{ .model_end = switch (transport_outcome) {
                 .completion => |owned| .{ .id = call.id, .completion = owned.completion, .cancelled = cancel_flag.load(.seq_cst) },
-                .failed => |failure| .{ .id = call.id, .error_name = if (failure.error_name.len > 0) failure.error_name else @tagName(failure.kind) },
+                .failed => |failure| .{ .id = call.id, .error_name = if (failure.error_name.len > 0) failure.error_name else fleet_profile.tagName(failure.kind) },
                 .cancelled => .{ .id = call.id, .error_name = "cancelled", .cancelled = true },
             } });
             switch (transport_outcome) {
@@ -1147,7 +1148,7 @@ pub const Reviewer = struct {
                         debug_trace.logf(
                             "permission",
                             "event=auto_review_transport_stop kind={s} error={s} http_status={d} sends={d} target_call_id={s}",
-                            .{ @tagName(failure.kind), failure.error_name, failure.http_status, attempt, review_turn.target_call_id },
+                            .{ fleet_profile.tagName(failure.kind), failure.error_name, failure.http_status, attempt, review_turn.target_call_id },
                         );
                         return .{ .invalid = failedReason(failure) };
                     }
@@ -1155,7 +1156,7 @@ pub const Reviewer = struct {
                     debug_trace.logf(
                         "permission",
                         "event=auto_review_transport_retry kind={s} error={s} http_status={d} next_try={?d} target_call_id={s}",
-                        .{ @tagName(failure.kind), failure.error_name, failure.http_status, retries.plan.nextTry(), review_turn.target_call_id },
+                        .{ fleet_profile.tagName(failure.kind), failure.error_name, failure.http_status, retries.plan.nextTry(), review_turn.target_call_id },
                     );
                     try retries.wait(cancel_flag);
                     send_deadline = reviewAttemptDeadline(self.timeout_ms);
@@ -1206,7 +1207,7 @@ pub const Reviewer = struct {
                     debug_trace.logf(
                         "permission",
                         "event=auto_review_format_retry reason={s} tool_calls={d} content_bytes={d} target_call_id={s}",
-                        .{ @tagName(parsed.invalid), owned.completion.tool_calls.len, if (owned.completion.content) |content| content.len else 0, review_turn.target_call_id },
+                        .{ fleet_profile.tagName(parsed.invalid), owned.completion.tool_calls.len, if (owned.completion.content) |content| content.len else 0, review_turn.target_call_id },
                     );
                     recovery_available = false;
                     attempt += 1;
@@ -1235,8 +1236,8 @@ pub const Reviewer = struct {
         var second = try self.decide(alloc, prompt, reviewAttemptDeadline(self.timeout_ms), .unchecked, retries);
         defer second.deinit(alloc);
         const result: []const u8 = switch (second) {
-            .valid => |valid| @tagName(valid.decision),
-            .invalid => |reason| @tagName(reason),
+            .valid => |valid| fleet_profile.tagName(valid.decision),
+            .invalid => |reason| fleet_profile.tagName(reason),
             .evidence_incomplete => "evidence_incomplete",
         };
         debug_trace.logf(
@@ -1277,7 +1278,7 @@ pub const Reviewer = struct {
         debug_trace.logf(
             "permission",
             "event=auto_review_caution_unproven reason={s} target_call_id={s}",
-            .{ @tagName(check), request.review_turn.target_call_id },
+            .{ fleet_profile.tagName(check), request.review_turn.target_call_id },
         );
         const rationale = try alloc.dupe(u8, unproven_caution_rationale);
         outcome.deinit(alloc);
@@ -1316,7 +1317,7 @@ fn checkCautionProof(
 
     const category_value = object.get("category") orelse return .missing_category;
     if (category_value != .string) return .missing_category;
-    const category = std.meta.stringToEnum(CautionCategory, category_value.string) orelse
+    const category = fleet_profile.stringToEnum(CautionCategory, category_value.string) orelse
         return .missing_category;
 
     const evidence_value = object.get("evidence") orelse return .missing_evidence;
@@ -2042,7 +2043,11 @@ fn reviewSignInNotForProvider(
 
 /// The trace names only the sign-in's kind, never the credential.
 fn refuseSignIn(source: ?types.CredentialSource) ParseOutcome {
-    debug_trace.logf("permission", "event=auto_review_refused reason=sign_in_not_for_provider source={?t}", .{source});
+    if (comptime fleet_profile.enabled) {
+        debug_trace.logf("permission", "event=auto_review_refused reason=sign_in_not_for_provider source={s}", .{if (source) |value| types.credentialSourceTag(value) else "none"});
+    } else {
+        debug_trace.logf("permission", "event=auto_review_refused reason=sign_in_not_for_provider source={?t}", .{source});
+    }
     return .{ .invalid = .provider_context_missing };
 }
 
@@ -2230,7 +2235,7 @@ fn writeCommandEnvironment(
     environment: command_environment.Environment,
     action_complete: *bool,
 ) !void {
-    try writer.print("environment: {s}\n", .{@tagName(environment)});
+    try writer.print("environment: {s}\n", .{fleet_profile.tagName(environment)});
     const shell_path: []const u8, const startup: []const u8 = switch (environment) {
         .legacy, .workspace_clean => return,
         .user => |path| .{ path, "read first; aliases and functions defined in the user startup files apply and can change what the command runs" },
@@ -2303,11 +2308,11 @@ fn serializeEvidence(
             try writeBoundedField(&out.writer, alloc, "cwd", command.resolved_cwd, max_action_field_bytes, &action_complete);
             try out.writer.print(
                 "background: {}\ntarget_os: {s}\n",
-                .{ command.background, @tagName(command.target_os) },
+                .{ command.background, fleet_profile.tagName(command.target_os) },
             );
             try writeCommandEnvironment(&out.writer, alloc, command.environment, &action_complete);
             if (command.monitor_kind != .none) {
-                try out.writer.print("monitor_kind: {s}\n", .{@tagName(command.monitor_kind)});
+                try out.writer.print("monitor_kind: {s}\n", .{fleet_profile.tagName(command.monitor_kind)});
                 if (command.monitor_every) |every| {
                     try writeBoundedField(&out.writer, alloc, "every", every, max_action_field_bytes, &action_complete);
                 }
@@ -2325,7 +2330,7 @@ fn serializeEvidence(
             try writeBoundedField(&out.writer, alloc, "path", file.display_path, max_action_field_bytes, &action_complete);
             try out.writer.print(
                 "preimage: {s}\nadditions: {d}\ndeletions: {d}\n",
-                .{ @tagName(file.preimage), file.additions, file.deletions },
+                .{ fleet_profile.tagName(file.preimage), file.additions, file.deletions },
             );
             const review_start_bytes = out.written().len;
             const total_rows = file.review.rowCount();
@@ -2339,7 +2344,7 @@ fn serializeEvidence(
                 defer viewport.deinit(alloc);
                 for (viewport.lines, 0..) |line, line_index| {
                     try checkBudget(deadline, cancel_flag);
-                    try out.writer.print(review_row_label_prefix ++ "{s}]: ", .{@tagName(line.op)});
+                    try out.writer.print(review_row_label_prefix ++ "{s}]: ", .{fleet_profile.tagName(line.op)});
                     try writeBoundedValue(&out.writer, alloc, line.text, max_review_evidence_bytes, &action_complete);
                     try out.writer.writeByte('\n');
                     if (out.written().len - review_start_bytes >
@@ -2586,7 +2591,7 @@ fn buildReviewUserMessage(
     try checkBudget(deadline, cancel_flag);
     try review_data.writer.print(
         "review_context_kind: {s}\nreview_origin: {s}\ntarget_tool_call_id: ",
-        .{ @tagName(view), @tagName(turn.origin) },
+        .{ fleet_profile.tagName(view), fleet_profile.tagName(turn.origin) },
     );
     try text_utils.writeJsonCompact(turn.target_call_id, &review_data.writer);
     try review_data.writer.writeAll(
@@ -2862,7 +2867,7 @@ fn buildTestReviewPayload(
         if (!first) try out.writer.writeByte(',');
         first = false;
         try out.writer.writeAll("{\"role\":");
-        try text_utils.writeJsonCompact(@tagName(message.role), &out.writer);
+        try text_utils.writeJsonCompact(fleet_profile.tagName(message.role), &out.writer);
         if (message.content) |content| {
             try out.writer.writeAll(",\"content\":");
             try text_utils.writeJsonCompact(content, &out.writer);
@@ -2880,7 +2885,7 @@ fn buildTestReviewPayload(
     }
     for (follow_up) |message| {
         try out.writer.writeAll(",{\"role\":");
-        try text_utils.writeJsonCompact(@tagName(message.role), &out.writer);
+        try text_utils.writeJsonCompact(fleet_profile.tagName(message.role), &out.writer);
         if (message.tool_call_id) |id| {
             try out.writer.writeAll(",\"tool_call_id\":");
             try text_utils.writeJsonCompact(id, &out.writer);
@@ -2932,7 +2937,7 @@ fn parseArguments(alloc: std.mem.Allocator, arguments_json: []const u8) !ParseOu
     const decision_value = object.get("decision") orelse
         return .{ .invalid = .arguments_decision };
     if (decision_value != .string) return .{ .invalid = .arguments_decision };
-    const decision = std.meta.stringToEnum(Decision, decision_value.string) orelse
+    const decision = fleet_profile.stringToEnum(Decision, decision_value.string) orelse
         return .{ .invalid = .arguments_decision };
 
     return .{ .valid = .{
@@ -4687,7 +4692,7 @@ test "stored answers with a planted token stay out of the trace when held" {
     var outcome = try runStoredReview(&fixture, true);
     defer outcome.deinit(alloc);
     try expectHeldUnread(outcome);
-    try std.testing.expect(std.mem.find(u8, @tagName(outcome.invalid), leak_token) == null);
+    try std.testing.expect(std.mem.find(u8, fleet_profile.tagName(outcome.invalid), leak_token) == null);
 
     const written = try trace.readAll();
     defer alloc.free(written);
@@ -5901,7 +5906,7 @@ test "review response uses the structured decision despite commentary" {
         });
         defer result.deinit(std.testing.allocator);
         try std.testing.expect(result == .valid);
-        try std.testing.expectEqualStrings(decision, @tagName(result.valid.decision));
+        try std.testing.expectEqualStrings(decision, fleet_profile.tagName(result.valid.decision));
     }
 }
 
@@ -7000,7 +7005,7 @@ test "command evidence names the shell and whether the user startup definitions 
         try std.testing.expect(evidence.action_complete);
         const expected = try alloc.print(
             "target_os: macos\nenvironment: {s}\nshell: {s}\nstartup_files: {s}\naction_evidence_incomplete: false\n",
-            .{ @tagName(case.environment), case.shell, case.startup },
+            .{ fleet_profile.tagName(case.environment), case.shell, case.startup },
         );
         defer alloc.free(expected);
         try std.testing.expect(std.mem.find(u8, evidence.text, expected) != null);
@@ -7146,7 +7151,7 @@ fn expectCommandEnvironmentEvidence(
     // turn into another field.
     for (text) |byte| try std.testing.expect(byte == '\n' or (byte >= 0x20 and byte != 0x7f));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\nenvironment: "));
-    const environment_line = try alloc.print("\nenvironment: {s}\n", .{@tagName(environment)});
+    const environment_line = try alloc.print("\nenvironment: {s}\n", .{fleet_profile.tagName(environment)});
     defer alloc.free(environment_line);
     try std.testing.expect(std.mem.find(u8, text, environment_line) != null);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\naction_evidence_incomplete: "));
@@ -7208,4 +7213,15 @@ test "command environment evidence keeps its lines on fuzzed shells" {
             "\x00/\xff\xfe/zsh",
         }) ++ @import("fuzz_corpus").command_environment_evidence.*),
     });
+}
+
+
+test "fleet profile refuses every built-in reviewer owner and admits a configured owner" {
+    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
+    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.gateway, .ai_gateway_api_key).?);
+    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.codex, .chatgpt_subscription).?);
+    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.grok, .grok_subscription).?);
+    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.google, .gemini_api_key).?);
+    const configured = model_provider.parse("openrouter").?;
+    try std.testing.expect(refusedSignIn(configured, .configured) == null);
 }

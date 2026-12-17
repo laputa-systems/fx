@@ -3,6 +3,7 @@
 //! request started and when it settled.
 
 const std = @import("std");
+const fleet_profile = @import("../../config/fleet_profile.zig");
 const types = @import("../../shared/types.zig");
 const agent_stream_provider = @import("../stream_provider.zig");
 const served_model = @import("../../config/served_model.zig");
@@ -75,14 +76,14 @@ pub fn ofResult(
             record.served_by = checked(completion.resolved_provider);
             record.served_model = servedAnswer(model, completion.served_model);
             record.routed_model = checked(completion.routed_model);
-            if (completion.finish_reason) |reason| record.finish = @tagName(reason);
+            if (completion.finish_reason) |reason| record.finish = fleet_profile.tagName(reason);
             record.input_tokens = completion.usage.input_tokens;
             record.output_tokens = completion.usage.output_tokens;
             if (stop_requested) record.outcome = .cancelled;
         },
         .failed => |*failure| {
             record.outcome = .failed;
-            record.failure = @tagName(failure.kind);
+            record.failure = fleet_profile.tagName(failure.kind);
             if (failure.retry_after_seconds) |seconds| record.retry_after_s = std.math.cast(u32, seconds);
         },
     }

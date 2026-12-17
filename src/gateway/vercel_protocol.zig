@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const collections = @import("../core/shared/collections.zig");
 const fmt_rt = @import("../core/shared/fmt_rt.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
@@ -133,10 +134,10 @@ pub fn buildGatewayRequestBodyWithVerifiedImagesAndBudget(
     budget: BuildBudget,
 ) ![]u8 {
     if (messages.len == 0 or messages[messages.len - 1].role != .user) {
-        return error.InvalidGatewayHistory;
+        return error.InvalidConversationHistory;
     }
     if (messages[messages.len - 1].images.len != 0) {
-        return error.InvalidGatewayHistory;
+        return error.InvalidConversationHistory;
     }
     try validateToolMessageHistory(alloc, messages);
     return buildGatewayRequestBodyValidated(
@@ -210,7 +211,7 @@ pub fn buildGatewayPendingToolReviewRequestBodyWithMaxOutputTokens(
 ) ![]u8 {
     const budget = BuildBudget{ .deadline = deadline, .cancel_flag = cancel_flag };
     stream_provider.validate_prompt_lanes(instructions, messages) catch
-        return error.InvalidGatewayHistory;
+        return error.InvalidConversationHistory;
     const expanded = try expandPendingToolReviewMessages(
         alloc,
         messages,
@@ -376,7 +377,7 @@ fn buildGatewayRequestBodyValidated(
     for (messages) |message| {
         if (message.role == .system) {
             // Only a context note follows the conversation's start (D93).
-            if (saw_conversation and !message.context_note) return error.InvalidGatewayHistory;
+            if (saw_conversation and !message.context_note) return error.InvalidConversationHistory;
         } else {
             saw_conversation = true;
         }
@@ -478,7 +479,7 @@ pub fn withRequestUserAgent(
     body: []const u8,
     user_agent: []const u8,
 ) ![]u8 {
-    if (body.len == 0 or body[body.len - 1] != '}') return error.InvalidGatewayRequestBody;
+    if (body.len == 0 or body[body.len - 1] != '}') return error.InvalidRequestBody;
 
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
@@ -518,9 +519,9 @@ fn validatePendingToolReviewMessages(
     budget: BuildBudget,
 ) !void {
     try budget.check();
-    if (messages.len < 1 or target_call_id.len == 0) return error.InvalidGatewayHistory;
+    if (messages.len < 1 or target_call_id.len == 0) return error.InvalidConversationHistory;
     const pending = messages[messages.len - 1];
-    if (pending.role != .assistant or pending.tool_calls.len == 0) return error.InvalidGatewayHistory;
+    if (pending.role != .assistant or pending.tool_calls.len == 0) return error.InvalidConversationHistory;
     try validateToolMessageHistory(alloc, messages[0 .. messages.len - 1]);
     try budget.check();
     var index = try validateAssistantToolCalls(alloc, pending.tool_calls);
@@ -532,7 +533,7 @@ fn validatePendingToolReviewMessages(
         try budget.check();
         if (std.mem.eql(u8, call.id, target_call_id)) target_matches += 1;
     }
-    if (target_matches != 1) return error.InvalidGatewayHistory;
+    if (target_matches != 1) return error.InvalidConversationHistory;
 }
 
 pub fn writeProviderOptions(writer: *std.Io.Writer, options: model_capabilities.ResolvedProviderOptions) !void {
@@ -706,7 +707,7 @@ pub fn validateToolMessageHistory(alloc: std.mem.Allocator, messages: []const Ch
     var i: usize = 0;
     while (i < messages.len) {
         const msg = messages[i];
-        if (msg.role == .tool) return error.InvalidGatewayHistory;
+        if (msg.role == .tool) return error.InvalidConversationHistory;
         if (msg.role != .assistant or msg.tool_calls.len == 0) {
             i += 1;
             continue;
@@ -733,16 +734,16 @@ fn validateAssistantToolResultBlock(
     var result_count: usize = 0;
     var j = start_index;
     while (result_count < calls.len) : (j += 1) {
-        if (j >= messages.len) return error.InvalidGatewayHistory;
+        if (j >= messages.len) return error.InvalidConversationHistory;
         const result = messages[j];
-        if (result.role != .tool) return error.InvalidGatewayHistory;
-        const tool_call_id = result.tool_call_id orelse return error.InvalidGatewayHistory;
-        const tool_name = result.tool_name orelse return error.InvalidGatewayHistory;
-        if (result.content == null) return error.InvalidGatewayHistory;
+        if (result.role != .tool) return error.InvalidConversationHistory;
+        const tool_call_id = result.tool_call_id orelse return error.InvalidConversationHistory;
+        const tool_name = result.tool_name orelse return error.InvalidConversationHistory;
+        if (result.content == null) return error.InvalidConversationHistory;
 
-        const matched_index = index.get(tool_call_id) orelse return error.InvalidGatewayHistory;
-        if (seen[matched_index]) return error.InvalidGatewayHistory;
-        if (!std.mem.eql(u8, calls[matched_index].name, tool_name)) return error.InvalidGatewayHistory;
+        const matched_index = index.get(tool_call_id) orelse return error.InvalidConversationHistory;
+        if (seen[matched_index]) return error.InvalidConversationHistory;
+        if (!std.mem.eql(u8, calls[matched_index].name, tool_name)) return error.InvalidConversationHistory;
         seen[matched_index] = true;
         result_count += 1;
     }
@@ -757,7 +758,7 @@ fn indexToolCalls(alloc: std.mem.Allocator, calls: []const ToolCall) !CallIndex 
     try index.ensureTotalCapacity(alloc, calls.len);
     for (calls, 0..) |call, i| {
         const entry = index.getOrPutAssumeCapacity(call.id);
-        if (entry.found_existing) return error.InvalidGatewayHistory;
+        if (entry.found_existing) return error.InvalidConversationHistory;
         entry.value_ptr.* = i;
     }
     return index;
@@ -765,13 +766,13 @@ fn indexToolCalls(alloc: std.mem.Allocator, calls: []const ToolCall) !CallIndex 
 
 fn validateAssistantToolCalls(alloc: std.mem.Allocator, calls: []const ToolCall) !CallIndex {
     for (calls) |call| {
-        if (call.id.len == 0 or call.name.len == 0 or call.arguments_json.len == 0) return error.InvalidGatewayHistory;
+        if (call.id.len == 0 or call.name.len == 0 or call.arguments_json.len == 0) return error.InvalidConversationHistory;
         const integrity = if (call.provenance == .provider_executed)
             try types.ToolArgumentIntegrity.classifySerialized(alloc, call.arguments_json)
         else
             try types.ToolArgumentIntegrity.classifyFunctionInput(alloc, call.arguments_json);
         if (integrity != .valid) {
-            return error.InvalidGatewayHistory;
+            return error.InvalidConversationHistory;
         }
     }
     return indexToolCalls(alloc, calls);
@@ -841,7 +842,7 @@ test "non-object function arguments cannot enter a Gateway request" {
             .{ .role = .tool, .tool_call_id = "call", .tool_name = "read_file", .content = "not executed", .tool_result_status = .failure },
         };
         const body = buildGatewayRequestBody(std.testing.allocator, "[]", &messages) catch |err| {
-            try std.testing.expectEqual(error.InvalidGatewayHistory, err);
+            try std.testing.expectEqual(error.InvalidConversationHistory, err);
             continue;
         };
         defer std.testing.allocator.free(body);
@@ -1362,7 +1363,7 @@ fn fuzzCompactionBlock(_: void, smith: *std.testing.Smith) anyerror!void {
     const sent = try std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{});
     const content = sent.object.get("prompt").?.array.items[0].object.get("content").?.array.items;
     const kind = block.get("type").?.string;
-    const provider_key = @tagName(expected);
+    const provider_key = fleet_profile.tagName(expected);
     const id_key = if (expected == .openai) "itemId" else "signature";
     const id = block.get("providerOptions").?.object.get(provider_key).?.object.get(id_key).?.string;
     for (content) |part| {
@@ -1539,7 +1540,7 @@ fn writeReplayMessages(
     defer alloc.free(entries);
     @memset(entries, .{});
     for (results) |*result| {
-        const index = calls.get(result.tool_call_id orelse return error.InvalidGatewayHistory) orelse return error.InvalidGatewayHistory;
+        const index = calls.get(result.tool_call_id orelse return error.InvalidConversationHistory) orelse return error.InvalidConversationHistory;
         entries[index].result = result;
     }
     const content = message.content orelse "";
@@ -1616,7 +1617,7 @@ fn writeReplayMessages(
             try writeToolCallPart(writer, message.tool_calls[index], metadata, ids);
             if (!provider_call) local_call = true;
             if (sent != 0 or (!local_call and results.len > 1)) {
-                try batch.append(alloc, (entry.result orelse return error.InvalidGatewayHistory).*);
+                try batch.append(alloc, (entry.result orelse return error.InvalidConversationHistory).*);
             }
         } else return error.InvalidProviderState;
         wrote_part = true;
@@ -1632,7 +1633,7 @@ fn writeReplayMessages(
         if (entry.seen) continue;
         if (wrote_part) try writer.writeByte(',');
         try writeToolCallPart(writer, call, null, ids);
-        if (sent != 0) try batch.append(alloc, (entry.result orelse return error.InvalidGatewayHistory).*);
+        if (sent != 0) try batch.append(alloc, (entry.result orelse return error.InvalidConversationHistory).*);
         wrote_part = true;
     }
     try writer.writeAll("]}");
@@ -1786,16 +1787,16 @@ pub fn parseGatewayCompletion(alloc: std.mem.Allocator, body: []const u8) !Gatew
     defer parsed.deinit();
 
     const root = parsed.value;
-    if (root != .object) return error.InvalidGatewayResponse;
+    if (root != .object) return error.InvalidProviderResponse;
 
-    const choices = root.object.get("choices") orelse return error.InvalidGatewayResponse;
-    if (choices != .array or choices.array.items.len == 0) return error.InvalidGatewayResponse;
+    const choices = root.object.get("choices") orelse return error.InvalidProviderResponse;
+    if (choices != .array or choices.array.items.len == 0) return error.InvalidProviderResponse;
 
     const choice = choices.array.items[0];
-    if (choice != .object) return error.InvalidGatewayResponse;
+    if (choice != .object) return error.InvalidProviderResponse;
 
-    const message_value = choice.object.get("message") orelse return error.InvalidGatewayResponse;
-    if (message_value != .object) return error.InvalidGatewayResponse;
+    const message_value = choice.object.get("message") orelse return error.InvalidProviderResponse;
+    if (message_value != .object) return error.InvalidProviderResponse;
 
     var output: GatewayCompletion = .{};
     if (message_value.object.get("content")) |content| {
@@ -1806,7 +1807,7 @@ pub fn parseGatewayCompletion(alloc: std.mem.Allocator, body: []const u8) !Gatew
     if (choice.object.get("finish_reason")) |finish_reason| {
         if (finish_reason == .string and finish_reason.string.len > 0) {
             output.finish_reason = types.ProviderFinishReason.parse_legacy(finish_reason.string) orelse
-                return error.InvalidGatewayResponse;
+                return error.InvalidProviderResponse;
         }
     }
 
@@ -1833,7 +1834,7 @@ pub fn parseGatewayCompletion(alloc: std.mem.Allocator, body: []const u8) !Gatew
                 const args = fn_value.object.get("arguments") orelse continue;
                 if (name != .string or args != .string) continue;
                 if (try types.ToolArgumentIntegrity.classifySerialized(alloc, args.string) == .malformed_json) {
-                    return error.InvalidGatewayResponse;
+                    return error.InvalidProviderResponse;
                 }
                 const id_copy = try alloc.dupe(u8, id.string);
                 errdefer alloc.free(id_copy);
@@ -2340,7 +2341,7 @@ test "required gateway request validates history" {
     };
 
     try std.testing.expectError(
-        error.InvalidGatewayHistory,
+        error.InvalidConversationHistory,
         buildGatewayRequiredToolRequestBodyWithOptionsAndOutputLimit(alloc, "[]", &messages, .{}, 4096),
     );
 }
@@ -2352,7 +2353,7 @@ test "gateway request rejects system messages after conversation" {
     };
 
     try std.testing.expectError(
-        error.InvalidGatewayHistory,
+        error.InvalidConversationHistory,
         buildGatewayRequestBody(std.testing.allocator, "[]", &messages),
     );
 }
@@ -2400,7 +2401,7 @@ test "pending tool review closes the exact assistant step with synthetic pending
     try std.testing.expect(std.mem.find(u8, body, "\"maxOutputTokens\":2048") != null);
     try std.testing.expect(std.mem.find(u8, body, "\"reasoning\":\"minimal\"") != null);
     try std.testing.expectError(
-        error.InvalidGatewayHistory,
+        error.InvalidConversationHistory,
         buildGatewayRequestBody(std.testing.allocator, "[]", &messages),
     );
 }
@@ -2450,7 +2451,7 @@ test "pending tool review puts the reviewer's read turns after the placeholder r
     // A read result without its call breaks the history, so the review fails closed.
     const orphan_result = [_]ChatMessage{read_turns[1]};
     try std.testing.expectError(
-        error.InvalidGatewayHistory,
+        error.InvalidConversationHistory,
         buildGatewayPendingToolReviewRequestBodyWithMaxOutputTokens(
             std.testing.allocator,
             "[]",
@@ -2495,7 +2496,7 @@ test "pending review and model requests enforce the same prompt lanes" {
         };
         try std.testing.expectError(error.InvalidProviderPrompt, request.validatePrompt());
         try std.testing.expectError(
-            error.InvalidGatewayHistory,
+            error.InvalidConversationHistory,
             buildGatewayPendingToolReviewRequestBodyWithMaxOutputTokens(
                 std.testing.allocator,
                 "[]",
@@ -2528,7 +2529,7 @@ test "pending tool review rejects missing or duplicate target ids" {
     };
 
     try std.testing.expectError(
-        error.InvalidGatewayHistory,
+        error.InvalidConversationHistory,
         buildGatewayPendingToolReviewRequestBodyWithMaxOutputTokens(
             std.testing.allocator,
             "[]",
@@ -2543,7 +2544,7 @@ test "pending tool review rejects missing or duplicate target ids" {
         ),
     );
     try std.testing.expectError(
-        error.InvalidGatewayHistory,
+        error.InvalidConversationHistory,
         buildGatewayPendingToolReviewRequestBodyWithMaxOutputTokens(
             std.testing.allocator,
             "[]",
@@ -2597,11 +2598,11 @@ test "pending tool review context leaves out the pending call and keeps its shap
     for (cases) |case| {
         errdefer std.debug.print("failed case: {s}\n", .{case.name});
         try std.testing.expectError(
-            error.InvalidGatewayHistory,
+            error.InvalidConversationHistory,
             pendingToolReviewContext(std.testing.allocator, case.messages, case.target, deadline, &cancel),
         );
         try std.testing.expectError(
-            error.InvalidGatewayHistory,
+            error.InvalidConversationHistory,
             expandPendingToolReviewMessages(std.testing.allocator, case.messages, case.target, deadline, &cancel),
         );
     }
@@ -3095,7 +3096,7 @@ test "gateway request validation rejects unpaired tool result" {
         .{ .role = .tool, .content = "orphan", .tool_call_id = "call_1", .tool_name = "read_file" },
     };
 
-    try std.testing.expectError(error.InvalidGatewayHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
+    try std.testing.expectError(error.InvalidConversationHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
 }
 
 test "gateway request validation rejects malformed tool call arguments" {
@@ -3110,7 +3111,7 @@ test "gateway request validation rejects malformed tool call arguments" {
         .{ .role = .tool, .content = "contents", .tool_call_id = "call_1", .tool_name = "read_file" },
     };
 
-    try std.testing.expectError(error.InvalidGatewayHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
+    try std.testing.expectError(error.InvalidConversationHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
 }
 
 test "gateway request validation rejects duplicate-key tool call arguments" {
@@ -3125,7 +3126,7 @@ test "gateway request validation rejects duplicate-key tool call arguments" {
         .{ .role = .tool, .content = "contents", .tool_call_id = "call_1", .tool_name = "read_file" },
     };
 
-    try std.testing.expectError(error.InvalidGatewayHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
+    try std.testing.expectError(error.InvalidConversationHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
 }
 
 test "gateway request validation preserves argument parser allocation failure" {
@@ -3155,7 +3156,7 @@ test "gateway request validation rejects assistant tool call without result" {
         .{ .role = .assistant, .content = "next" },
     };
 
-    try std.testing.expectError(error.InvalidGatewayHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
+    try std.testing.expectError(error.InvalidConversationHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
 }
 
 test "gateway request validation accepts out-of-order tool results by id" {
@@ -3204,7 +3205,7 @@ test "gateway request validation rejects duplicate tool result ids" {
         .{ .role = .tool, .content = "duplicate", .tool_call_id = "call_1", .tool_name = "read_file" },
     };
 
-    try std.testing.expectError(error.InvalidGatewayHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
+    try std.testing.expectError(error.InvalidConversationHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
 }
 
 test "gateway request validation rejects mismatched tool result names" {
@@ -3219,7 +3220,7 @@ test "gateway request validation rejects mismatched tool result names" {
         .{ .role = .tool, .content = "contents", .tool_call_id = "call_1", .tool_name = "write_file" },
     };
 
-    try std.testing.expectError(error.InvalidGatewayHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
+    try std.testing.expectError(error.InvalidConversationHistory, buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto));
 }
 
 test "parseGatewayCompletion duplicates returned strings" {
@@ -3267,7 +3268,7 @@ test "parseGatewayCompletion rejects malformed legacy tool arguments" {
         "]}}]}";
 
     try std.testing.expectError(
-        error.InvalidGatewayResponse,
+        error.InvalidProviderResponse,
         parseGatewayCompletion(std.testing.allocator, body),
     );
 }
@@ -3279,7 +3280,7 @@ test "parseGatewayCompletion rejects duplicate-key legacy tool arguments" {
         "]}}]}";
 
     try std.testing.expectError(
-        error.InvalidGatewayResponse,
+        error.InvalidProviderResponse,
         parseGatewayCompletion(std.testing.allocator, body),
     );
 }

@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const gateway_client = @import("../../gateway/client.zig");
 const permission_auto_classifier = @import("../../core/permissions/auto_classifier.zig");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
@@ -218,7 +219,7 @@ fn sendGatewayReview(
         debug_trace.logf(
             "permission",
             "event=auto_review_transport result=failed kind={s} http_status={d}",
-            .{ @tagName(failure.kind), failure.http_status },
+            .{ fleet_profile.tagName(failure.kind), failure.http_status },
         );
         return .{ .failed = failure };
     }
@@ -226,7 +227,7 @@ fn sendGatewayReview(
         debug_trace.logf(
             "permission",
             "event=auto_review_transport result=failed kind={s} reason={s}",
-            .{ @tagName(failure.kind), failure.error_name },
+            .{ fleet_profile.tagName(failure.kind), failure.error_name },
         );
         return .{ .failed = failure };
     }
@@ -234,7 +235,7 @@ fn sendGatewayReview(
         "permission",
         "event=auto_review_transport result=completion finish_reason={s} tool_calls={d} content_bytes={d}",
         .{
-            if (stream.completion.finish_reason) |reason| @tagName(reason) else "absent",
+            if (stream.completion.finish_reason) |reason| fleet_profile.tagName(reason) else "absent",
             stream.completion.tool_calls.len,
             if (stream.completion.content) |content| content.len else 0,
         },
@@ -263,7 +264,7 @@ fn mapTransportError(
     debug_trace.logf(
         "permission",
         "event=auto_review_transport result=failed kind={s} reason=transport_error error={s}",
-        .{ @tagName(failure.kind), @errorName(err) },
+        .{ fleet_profile.tagName(failure.kind), @errorName(err) },
     );
     return .{ .failed = failure };
 }

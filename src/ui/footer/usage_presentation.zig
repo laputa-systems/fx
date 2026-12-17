@@ -5,6 +5,7 @@
 //! content-sized columns that drop on narrow terminals before clipping names.
 
 const std = @import("std");
+const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const usage = @import("../../usage/usage.zig");
 const usage_menu = @import("../../core/session/usage_menu.zig");
 const display_width = @import("../../core/shared/display_width.zig");
@@ -149,9 +150,9 @@ pub fn isPlan(p: Projection) bool {
 /// The service the numbers come from, for messages.
 fn serviceName(p: Projection) []const u8 {
     if (isCodex(p)) return "ChatGPT";
-    if (isGrok(p)) return "Grok";
+    if (isGrok(p)) return comptime fleet_profile.neutralizeText("Grok");
     if (isGoogle(p)) return "Google";
-    return "AI Gateway";
+    return comptime fleet_profile.neutralizeText("AI Gateway");
 }
 
 /// Whether there are tables to move around in; otherwise only Esc applies.
@@ -620,8 +621,8 @@ fn composeHeading(alloc: Allocator, p: Projection, limit: usize) !std.ArrayList(
 }
 
 fn headingSourceText(buf: []u8, p: Projection) []const u8 {
-    const s = p.snapshot orelse return "AI Gateway";
-    if (s.label.len == 0) return "AI Gateway";
+    const s = p.snapshot orelse return comptime fleet_profile.neutralizeText("AI Gateway");
+    if (s.label.len == 0) return comptime fleet_profile.neutralizeText("AI Gateway");
     if (codexProfile(p)) |profile| if (profile.name) |name| {
         var label_buf: [128]u8 = undefined;
         var name_buf: [64]u8 = undefined;
@@ -633,9 +634,9 @@ fn headingSourceText(buf: []u8, p: Projection) []const u8 {
 
 /// Whose numbers these are, or on a detail screen which model.
 fn headingLeft(buf: []u8, p: Projection) []const u8 {
-    const s = p.snapshot orelse return "AI Gateway";
+    const s = p.snapshot orelse return comptime fleet_profile.neutralizeText("AI Gateway");
     if (s.status == .unavailable) return switch (s.status.unavailable) {
-        .no_gateway_sign_in => "not signed in to AI Gateway",
+        .no_gateway_sign_in => comptime fleet_profile.neutralizeText("not signed in to AI Gateway"),
         .no_team => "fx login has no team",
         .unsupported_provider => "this provider's usage isn't shown yet",
         .refresh_needed, .google_refresh_needed => "the sign-in needs a refresh",
@@ -699,12 +700,12 @@ fn failureText(buf: []u8, p: Projection, failure: usage.Failure) []const u8 {
 fn composeMessage(alloc: Allocator, p: Projection, limit: usize) !std.ArrayList(u8) {
     var fetching_buf: [48]u8 = undefined;
     const text: []const u8 = blk: {
-        const s = p.snapshot orelse break :blk "fetching usage from AI Gateway";
+        const s = p.snapshot orelse break :blk comptime fleet_profile.neutralizeText("fetching usage from AI Gateway");
         break :blk switch (s.status) {
             .unavailable => |u| switch (u) {
-                .no_gateway_sign_in => "(use /login, or set AI_GATEWAY_API_KEY)",
+                .no_gateway_sign_in => comptime fleet_profile.neutralizeText("(use /login, or set AI_GATEWAY_API_KEY)"),
                 .no_team => "(use /login to pick a team)",
-                .unsupported_provider => "(use /provider and pick AI Gateway to see AI Gateway usage)",
+                .unsupported_provider => comptime fleet_profile.neutralizeText("(use /provider and pick AI Gateway to see AI Gateway usage)"),
                 .refresh_needed, .google_refresh_needed => "(send a message to renew it, then reopen /usage)",
                 .google_api_key => "(use /provider google plan to see plan usage)",
             },
@@ -1225,14 +1226,14 @@ fn grokUsage(p: Projection) ?usage.grok.Usage {
     return s.grok_usage;
 }
 
-const GrokSections = struct {
+const SecondarySections = struct {
     note: bool = false,
     limit: bool = false,
     products: usize = 0,
     no_products: bool = false,
 };
 
-fn grokRows(sections: GrokSections) usize {
+fn grokRows(sections: SecondarySections) usize {
     var rows: usize = 2 + 2; // heading, blank; plan header and row
     if (sections.note) rows += 2;
     if (sections.limit) rows += 3;
@@ -1243,11 +1244,11 @@ fn grokRows(sections: GrokSections) usize {
 
 /// A team's usage page or missing billing replaces the limit and product
 /// tables. A short terminal drops the products; the plan stays.
-fn grokSections(p: Projection, visible_rows: usize) GrokSections {
+fn grokSections(p: Projection, visible_rows: usize) SecondarySections {
     const u = grokUsage(p) orelse return .{};
     if (grokTeamUrl(u) != null or !u.hasBilling()) return .{ .note = true };
     const matched = if (u.products.len > 0) usage_menu.filterCount(usage_menu.grokProductFilter(u.products, p.query)) else 0;
-    var sections: GrokSections = .{
+    var sections: SecondarySections = .{
         .limit = u.used_percent != null,
         .products = matched,
         .no_products = u.products.len > 0 and matched == 0,
@@ -1289,7 +1290,7 @@ fn composeGrokLimitRow(alloc: Allocator, p: Projection, limit: usize) !std.Array
     var used_buf: [16]u8 = undefined;
     var resets_buf: [24]u8 = undefined;
     const cells = [_]Cell{
-        .{ .text = "grok", .width = 7, .left = true },
+        .{ .text = comptime fleet_profile.neutralizeText("grok"), .width = 7, .left = true },
         .{ .text = if (u.period) |kind| switch (kind) {
             .weekly => "7d",
             .monthly => "month",
@@ -2702,7 +2703,7 @@ test "a short Codex terminal drops habits, records, surfaces, then scrolls the m
 
 fn grokSnapshot(status: usage.Status, value: ?usage.grok.Usage) !usage.Snapshot {
     var snapshot = try testSnapshot(status, false, &.{});
-    snapshot.label = "grok (xAI)";
+    snapshot.label = comptime fleet_profile.neutralizeText("grok (xAI)");
     snapshot.scope = .grok;
     snapshot.grok_usage = value;
     snapshot.grok_at_ms = test_now - 2 * std.time.ms_per_min;
@@ -2713,11 +2714,11 @@ const test_grok: usage.grok.Usage = .{
     .used_percent = 42.7,
     .period = .weekly,
     .resets_at_ms = test_now + 3 * std.time.ms_per_day + 4 * std.time.ms_per_hour,
-    .products = &.{ .{ .name = "grok build", .used_percent = 61.2 }, .{ .name = "chat", .used_percent = 3 } },
+    .products = &.{ .{ .name = fleet_profile.neutralizeText("grok build"), .used_percent = 61.2 }, .{ .name = "chat", .used_percent = 3 } },
     .prepaid_cents = 1250,
     .on_demand_used_cents = 300,
     .on_demand_cap_cents = 10000,
-    .settings = .{ .plan = "SuperGrok Heavy", .on_demand_enabled = true },
+    .settings = .{ .plan = fleet_profile.neutralizeText("SuperGrok Heavy"), .on_demand_enabled = true },
 };
 
 test "a Grok plan shows its period's use, products, credits and pay-as-you-go" {

@@ -2,6 +2,7 @@
 //! parses response bodies; the caller owns all I/O.
 
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const fmt_rt = @import("../core/shared/fmt_rt.zig");
 const collections = @import("../core/shared/collections.zig");
 const sort_utils = @import("../core/shared/sort_utils.zig");
@@ -212,7 +213,7 @@ pub fn reportPath(buf: []u8, scope: Scope, first: i64, last: i64) ![]const u8 {
     const filter = switch (scope) {
         .member => "metered_scope=user",
         .api_key => "api_key_id=self",
-        .codex, .grok, .google => return error.NotAiGateway,
+        .codex, .grok, .google => return error.NotUsageProvider,
     };
     return fmt_rt.bufPrint(buf, "/v1/report?start_date={s}&end_date={s}&group_by=model&{s}", .{
         try formatDay(&a, first),
@@ -332,7 +333,7 @@ pub fn parseBudget(gpa: Allocator, body: []const u8) ParseError!?Budget {
     return .{
         .limit = try money(budget.object.get("limitAmount") orelse return error.InvalidResponse),
         .spent = try money(budget.object.get("currentSpend") orelse return error.InvalidResponse),
-        .period = std.meta.stringToEnum(RefreshPeriod, period_value.string) orelse return error.InvalidResponse,
+        .period = fleet_profile.stringToEnum(RefreshPeriod, period_value.string) orelse return error.InvalidResponse,
     };
 }
 
@@ -393,7 +394,7 @@ test "paths pick the filter for how fx is signed in" {
         "/ai-gateway/usage-report?teamId=team_1&scope=user&start=2026-10-11&end=2026-10-11",
         try budgetPath(&buf, "team_1", day),
     );
-    try testing.expectError(error.NotAiGateway, reportPath(&buf, .codex, day, day));
+    try testing.expectError(error.NotUsageProvider, reportPath(&buf, .codex, day, day));
 }
 
 test "paths refuse a day past the year 9999 instead of panicking" {

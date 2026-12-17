@@ -2,6 +2,7 @@ const std = @import("std");
 const stream_provider = @import("../agent/stream_provider.zig");
 const model_provider = @import("../config/model_provider.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const provider_catalog = @import("../auth/provider_catalog.zig");
 const gateway_provider = @import("gateway_provider.zig");
 const web_search_provider = @import("../tooling/web_search_provider.zig");
@@ -61,16 +62,25 @@ fn emptyModelCapabilities(_: []const u8) model_capabilities.Capabilities {
 }
 
 pub const Set = struct {
-    gateway: Bundle,
-    codex: Bundle,
-    grok: Bundle,
-    google: Bundle,
+    gateway: Bundle = .{},
+    codex: Bundle = .{},
+    grok: Bundle = .{},
+    google: Bundle = .{},
     definitions: []const @import("../config/configured_provider.zig").Definition = &.{},
     /// Builds a configured provider's bundle; `configured_context` is passed through.
     configured_fn: ?*const fn (?*anyopaque, *const @import("../config/configured_provider.zig").Definition) Bundle = null,
     configured_context: ?*anyopaque = null,
 
     pub fn select(self: Set, provider: model_provider.ProviderId) Bundle {
+        if (comptime fleet_profile.enabled) {
+            if (provider != .configured) return .{};
+            const factory = self.configured_fn orelse return .{};
+            const registry = @import("../config/configured_provider.zig").Registry{ .definitions = self.definitions };
+            const bound = provider.bind(registry) catch return .{};
+            const definition = registry.get(bound.label()).?;
+            fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url) catch return .{};
+            return named(factory(self.configured_context, definition), definition.id);
+        }
         return switch (provider) {
             // Built-in labels have static storage.
             .gateway => named(self.gateway, provider.label()),
@@ -258,4 +268,44 @@ test "a custom connection's stream carries its id for the trace" {
     try std.testing.expectEqualStrings("local-llama", selected.agent_stream.?.trace_name);
     // The name borrows the definition, not the caller's provider value.
     try std.testing.expect(selected.agent_stream.?.trace_name.ptr == definitions[0].id.ptr);
+}
+
+test "fleet profile resolves only approved configured bundles and fails closed otherwise" {
+    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
+    const configured_provider = @import("../config/configured_provider.zig");
+    const empty = Set{};
+    for ([_]model_provider.ProviderId{ .gateway, .codex, .grok, .google }) |id| {
+        const bundle = empty.select(id);
+        try std.testing.expect(bundle.agent_stream == null);
+        try std.testing.expect(bundle.permission_reviewer == null);
+    }
+    const unapproved = empty.select(model_provider.parse("local").?);
+    try std.testing.expect(unapproved.agent_stream == null);
+    try std.testing.expect(unapproved.permission_reviewer == null);
+
+    const Fake = struct {
+        fn bundle(_: ?*anyopaque, _: *const configured_provider.Definition) Bundle {
+            return .{ .capabilities = .{ .fx_search = true } };
+        }
+    };
+    const definitions = [_]configured_provider.Definition{.{
+        .id = "openrouter",
+        .protocol = .@"openai-chat-completions",
+        .base_url = "https://openrouter.ai/api/v1",
+        .auth = .none,
+        .mod_name = null,
+    }};
+    const set = Set{ .definitions = &definitions, .configured_fn = Fake.bundle };
+    const approved = try model_provider.parse("openrouter").?.bind(.{ .definitions = &definitions });
+    try std.testing.expect(set.select(approved).capabilities.fx_search);
+    const omlx_definitions = [_]configured_provider.Definition{.{
+        .id = "omlx",
+        .protocol = .@"openai-chat-completions",
+        .base_url = "http://127.0.0.1:8000/v1",
+        .auth = .none,
+        .mod_name = null,
+    }};
+    const omlx_set = Set{ .definitions = &omlx_definitions, .configured_fn = Fake.bundle };
+    const omlx = try model_provider.parse("omlx").?.bind(.{ .definitions = &omlx_definitions });
+    try std.testing.expect(omlx_set.select(omlx).capabilities.fx_search);
 }

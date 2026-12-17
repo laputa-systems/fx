@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const types = @import("../shared/types.zig");
 const text_utils = @import("../shared/text_utils.zig");
@@ -6,9 +7,9 @@ const subscription_session = @import("subscription_session.zig");
 
 const store = subscription_session.Store(.{
     .auth_file_name = profile_paths.grok_auth_file_name,
-    .mutation_lock_file_name = "grok-auth.lock",
-    .trace_label = "Grok",
-}, error.InvalidGrokAuthSession, error.GrokOAuthUnavailable);
+    .mutation_lock_file_name = fleet_profile.neutralizeText("grok-auth.lock"),
+    .trace_label = fleet_profile.neutralizeText("Grok"),
+}, error.InvalidSecondaryAuthSession, error.SecondaryLoginUnavailable);
 
 pub const Session = store.Session;
 pub const Mutation = store.Mutation;
@@ -34,5 +35,5 @@ test "Grok account identity is bounded and safe for HTTP headers" {
     const invalid =
         \\{"version":1,"access_token":"access","refresh_token":"refresh","expires_at_ms":1234,"account_id":"acct\ninjected"}
     ;
-    try std.testing.expectError(error.InvalidGrokAuthSession, store.parse(std.testing.allocator, invalid));
+    try std.testing.expectError(error.InvalidSecondaryAuthSession, store.parse(std.testing.allocator, invalid));
 }

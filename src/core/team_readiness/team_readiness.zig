@@ -13,6 +13,7 @@
 //! only the standard library. Its callers carry out its answers.
 //! `tests/tla/team_readiness/TeamPick.tla` models it (design A, `list_check`).
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 
 /// Requests fx sends for one team's model list before it stops asking
 /// (`tests/tla/team_readiness/TeamPick.tla` RetriesBounded, MaxTries).
@@ -172,13 +173,13 @@ pub fn defaultIndex(rows: anytype, saved: ?usize) usize {
 pub fn rowMark(state: State) []const u8 {
     return switch (state) {
         .usable, .unchecked => "",
-        .busy => "AI Gateway busy",
+        .busy => comptime fleet_profile.neutralizeText("AI Gateway busy"),
         .needs_team_sign_in => |needs| if (needs.saml) "needs SSO sign-in" else "needs sign-in",
         .refused => |refused| switch (refused.reason) {
             .no_access => "no access",
             .login_not_accepted_here => "no access (HTTP 401)",
             .no_models => "no models",
-            .refused => "refused by AI Gateway",
+            .refused => comptime fleet_profile.neutralizeText("refused by AI Gateway"),
         },
     };
 }

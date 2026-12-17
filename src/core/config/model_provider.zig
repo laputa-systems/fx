@@ -3,6 +3,7 @@ const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
 
 const configured_provider = @import("configured_provider.zig");
+const fleet_profile = @import("fleet_profile.zig");
 const durable_model = @import("../shared/durable_model.zig");
 
 /// The most bytes `routeKey` makes for a model id fx keeps
@@ -67,6 +68,12 @@ pub const ProviderId = union(enum) {
 
     /// Borrows the inline name; built-in names have static storage.
     pub fn label(self: *const ProviderId) []const u8 {
+        if (comptime fleet_profile.enabled) {
+            return switch (self.*) {
+                .configured => |*value| value.bytes[0..value.len],
+                else => "unsupported",
+            };
+        }
         return switch (self.*) {
             .gateway => "gateway",
             .codex => "codex",
@@ -87,7 +94,10 @@ pub const ProviderId = union(enum) {
 
     pub fn jsonStringify(self: ProviderId, writer: anytype) !void {
         if (self == .configured) {
-            const binding = self.configured.binding orelse return error.WriteFailed;
+            const binding = self.configured.binding orelse {
+                if (comptime fleet_profile.enabled) return writer.write(self.label());
+                return error.WriteFailed;
+            };
             const encoded = std.fmt.bytesToHex(binding, .lower);
             try writer.write(.{ .name = self.label(), .binding = encoded[0..] });
         } else try writer.write(self.label());
@@ -105,10 +115,16 @@ pub const ProviderId = union(enum) {
 
     /// A name from a flag or settings that has no definition is unknown; a
     /// saved session's bound name whose definition is gone was removed.
-    pub fn bind(self: ProviderId, registry: configured_provider.Registry) error{ UnknownConfiguredProvider, ConfiguredProviderChanged, ConfiguredProviderRemoved }!ProviderId {
-        if (self != .configured) return self;
-        const definition = registry.get(self.label()) orelse
+    pub fn bind(self: ProviderId, registry: configured_provider.Registry) (error{ UnknownConfiguredProvider, ConfiguredProviderChanged, ConfiguredProviderRemoved } || fleet_profile.AdmissionError)!ProviderId {
+        if (self != .configured) {
+            if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
+            return self;
+        }
+        const definition = registry.get(self.label()) orelse {
+            if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
             return if (self.configured.binding != null) error.ConfiguredProviderRemoved else error.UnknownConfiguredProvider;
+        };
+        try fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url);
         const binding = definition.binding_identity();
         if (self.configured.binding) |expected| {
             if (!std.mem.eql(u8, &binding, &expected)) return error.ConfiguredProviderChanged;
@@ -184,16 +200,25 @@ fn configured_with_name(value: []const u8) ProviderId {
 }
 
 pub fn parse(value: []const u8) ?ProviderId {
-    if (std.ascii.eqlIgnoreCase(value, "gateway")) return .gateway;
-    if (std.ascii.eqlIgnoreCase(value, "codex")) return .codex;
-    if (std.ascii.eqlIgnoreCase(value, "grok")) return .grok;
-    if (std.ascii.eqlIgnoreCase(value, "google")) return .google;
+    if (comptime fleet_profile.enabled) {
+        configured_provider.validate_id(value) catch return null;
+        return configured_with_name(value);
+    } else {
+        if (std.ascii.eqlIgnoreCase(value, "gateway")) return .gateway;
+        if (std.ascii.eqlIgnoreCase(value, "codex")) return .codex;
+        if (std.ascii.eqlIgnoreCase(value, "grok")) return .grok;
+        if (std.ascii.eqlIgnoreCase(value, "google")) return .google;
+    }
     configured_provider.validate_id(value) catch return null;
     return configured_with_name(value);
 }
 
 pub fn parse_saved(value: std.json.Value) error{InvalidProviderBinding}!ProviderId {
     if (value == .string) {
+        if (comptime fleet_profile.enabled) {
+            configured_provider.validate_id(value.string) catch return error.InvalidProviderBinding;
+            return configured_with_name(value.string);
+        }
         const provider = parse(value.string) orelse return error.InvalidProviderBinding;
         if (provider == .configured) return error.InvalidProviderBinding;
         return provider;
@@ -202,7 +227,10 @@ pub fn parse_saved(value: std.json.Value) error{InvalidProviderBinding}!Provider
     const name = value.object.get("name") orelse return error.InvalidProviderBinding;
     const encoded = value.object.get("binding") orelse return error.InvalidProviderBinding;
     if (name != .string or encoded != .string or encoded.string.len != 64) return error.InvalidProviderBinding;
-    var provider = if (configured_provider.is_late_reserved_id(name.string)) blk: {
+    var provider = if (comptime fleet_profile.enabled) blk: {
+        configured_provider.validate_id(name.string) catch return error.InvalidProviderBinding;
+        break :blk configured_with_name(name.string);
+    } else if (configured_provider.is_late_reserved_id(name.string)) blk: {
         configured_provider.validate_id(name.string) catch return error.InvalidProviderBinding;
         break :blk configured_with_name(name.string);
     } else blk: {
@@ -235,6 +263,7 @@ test "a host that manages provider routes manages every route but Gateway" {
 
 pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSource) bool {
     const selected = source orelse return false;
+    if (comptime fleet_profile.enabled) return provider == .configured and selected == .configured;
     if (selected == .host_managed) return true;
     return switch (provider) {
         .gateway => selected != .chatgpt_subscription and selected != .grok_subscription and selected != .gemini_api_key and selected != .google_subscription and selected != .configured,
@@ -338,4 +367,41 @@ test "provider parsing recognizes builtins and validated configured names" {
     try std.testing.expect(parse("openai-codex").? == .configured);
     try std.testing.expect(parse("bad/name") == null);
     try std.testing.expect(parse("") == null);
+}
+
+
+test "fleet profile binds only approved configured connections and refuses saved built-ins" {
+    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var registry = try configured_provider.Registry.parse_json(alloc,
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}},
+        \\ "openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"none"}},
+        \\ "omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}}}
+    );
+    defer registry.deinit(alloc);
+    for ([_][]const u8{ "opencode-go", "openrouter", "omlx" }) |id| {
+        const saved = try parse_saved(.{ .string = id });
+        const bound = try saved.bind(registry);
+        try std.testing.expectEqualStrings(id, bound.label());
+        try std.testing.expect(authorizesCredential(bound, .configured));
+    }
+    const hex_binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |id| {
+        const saved = try parse_saved(.{ .string = id });
+        try std.testing.expect(saved == .configured);
+        try std.testing.expectError(error.FleetProviderUnavailable, saved.bind(registry));
+        const saved_json = try alloc.print("{{\"name\":\"{s}\",\"binding\":\"{s}\"}}", .{ id, hex_binding });
+        defer alloc.free(saved_json);
+        var parsed = try std.json.parseFromSlice(ProviderId, alloc, saved_json, .{});
+        defer parsed.deinit();
+        try std.testing.expect(parsed.value == .configured);
+        try std.testing.expectEqualStrings(id, parsed.value.label());
+        try std.testing.expectError(error.FleetProviderUnavailable, parsed.value.bind(registry));
+    }
+    try std.testing.expect(!authorizesCredential(.gateway, .ai_gateway_api_key));
+    try std.testing.expect(!authorizesCredential(.codex, .chatgpt_subscription));
+    try std.testing.expect(!authorizesCredential(.grok, .grok_subscription));
+    try std.testing.expect(!authorizesCredential(.google, .gemini_api_key));
+    const configured = parse("openrouter").?;
+    try std.testing.expect(!authorizesCredential(configured, .host_managed));
 }

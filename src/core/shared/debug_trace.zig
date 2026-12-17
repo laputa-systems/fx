@@ -1,5 +1,6 @@
 const std = @import("std");
 const build_options = @import("build_options");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const io_mod = @import("io.zig");
 const profile_paths = @import("profile_paths.zig");
 
@@ -103,7 +104,29 @@ const op_event_sep: u8 = 0x07;
 const op_err: u8 = 0x7f;
 const scope_inline_marker: u8 = 0x7f;
 
-const scope_blob: []const u8 =
+const scope_blob: []const u8 = if (fleet_profile.enabled)
+    "session\x00auth\x00mcp\x00input\x00core\x00hooks\x00" ++
+    "host\x00mailbox\x00agent\x00permission\x00planner\x00subagent\x00" ++
+    "worker\x00acp\x00workspace\x00tool\x00mcp-owner\x00convert\x00" ++
+    "clipboard\x00scroll\x00recovery\x00monitor\x00theme\x00full_transcript_cache\x00" ++
+    "terminal_host\x00route_pass\x00config\x00ui_activity\x00resize\x00mcp-call\x00" ++
+    "restart\x00render\x00frame_plan\x00shell\x00images\x00keychain\x00" ++
+    "cache_warming\x00catalog\x00remote run\x00pacer\x00doctor\x00context\x00" ++
+    "notifications\x00full_transcript\x00profile\x00indexer\x00stream\x00skills\x00" ++
+    "terminal\x00terminal_client\x00interrupt\x00toolbox\x00native_clear\x00transcript_window\x00" ++
+    "terminal_store\x00mods\x00frame_schedule\x00frame_commit\x00transcript\x00balance\x00" ++
+    "provider\x00prompt_history\x00sse\x00stored_api_key\x00stored_key\x00remote setup\x00" ++
+    "rex_rule\x00command_auth\x00ask\x00cli_ask\x00ui_observer\x00history\x00" ++
+    "command_output\x00stats\x00herdr\x00context_compaction\x00compaction\x00program_status\x00" ++
+    "program_resume\x00shortcuts\x00transcript.replaceable_flip\x00paint\x00host_config\x00app\x00" ++
+    "frame_diff\x00shutdown\x00frame_layout\x00managed-execution\x00proxy\x00frozen_prefix\x00" ++
+    "transcript_cap\x00replace\x00rex_rename\x00record\x00command_helper\x00sandbox\x00" ++
+    "net\x00process_group\x00self_exe\x00web_search\x00reconstructive\x00bootstrap\x00" ++
+    "shortcut\x00approval\x00trace\x00cli\x00process_tree\x00review_record\x00" ++
+    "wiring\x00process\x00network\x00tools\x00undo\x00prompt\x00" ++
+    "event_loop\x00frame_owner_violation\x00question\x00transcript.block_gap\x00transcript.sgr_drop_partial_tail\x00paint.rows\x00" ++
+    "transcript_retention\x00transcript.visual_epoch_reset\x00transcript.raw_class\x00transcript.stream_new_turn\x00"
+else
     "session\x00auth\x00mcp\x00input\x00core\x00hooks\x00" ++
     "host\x00mailbox\x00agent\x00permission\x00gateway\x00subagent\x00" ++
     "worker\x00acp\x00workspace\x00tool\x00mcp-owner\x00convert\x00" ++
@@ -125,7 +148,6 @@ const scope_blob: []const u8 =
     "wiring\x00process\x00network\x00tools\x00undo\x00prompt\x00" ++
     "event_loop\x00frame_owner_violation\x00question\x00transcript.block_gap\x00transcript.sgr_drop_partial_tail\x00paint.rows\x00" ++
     "transcript_retention\x00transcript.visual_epoch_reset\x00transcript.raw_class\x00transcript.stream_new_turn\x00";
-
 const scope_count: usize = 124;
 
 const scope_offsets: [scope_count + 1]u16 = blk: {
@@ -143,6 +165,27 @@ const scope_offsets: [scope_count + 1]u16 = blk: {
     offsets[count] = @intCast(scope_blob.len);
     break :blk offsets;
 };
+
+fn scopeHash(scope: []const u8) u32 {
+    var hash: u32 = 2166136261;
+    for (scope) |c| {
+        hash ^= c;
+        hash *%= 16777619;
+    }
+    return hash;
+}
+
+fn neutralScope(scope: []const u8) []const u8 {
+    if (comptime !fleet_profile.enabled) return scope;
+    const hash = scopeHash(scope);
+    if (hash == comptime scopeHash("gateway")) return "planner";
+    if (hash == comptime scopeHash("gemini_api_key")) return "stored_api_key";
+    if (hash == comptime scopeHash("token_pass")) return "route_pass";
+    if (hash == comptime scopeHash("upgrade")) return "restart";
+    if (hash == comptime scopeHash("usage")) return "stats";
+    if (hash == comptime scopeHash("credits")) return "balance";
+    return scope;
+}
 
 fn findScopeId(comptime scope: []const u8) ?u8 {
     if (scope.len == 0) return null;
@@ -377,19 +420,25 @@ fn compilePackedTemplate(comptime scope: []const u8, comptime event: ?[]const u8
     const info = @typeInfo(Args).@"struct";
     if (!info.is_tuple or info.field_types.len > max_packed_args) return null;
     if (!isPrintableAscii(scope)) return null;
-    if (event) |ev| {
+    const effective_event: ?[]const u8 = if (event) |ev|
+        (if (comptime fleet_profile.enabled) fleet_profile.neutralizeText(ev) else ev)
+    else
+        null;
+    if (effective_event) |ev| {
         if (!isPrintableAscii(ev)) return null;
     }
 
-    const parsed = parseFormatBody(fmt, info.field_types) orelse return null;
+    const effective_fmt = comptime if (fleet_profile.enabled) fleet_profile.neutralizeText(fmt) else fmt;
+    const parsed = parseFormatBody(effective_fmt, info.field_types) orelse return null;
     const raw_slice = parsed.raw[0..parsed.raw_len];
-    const scope_id = findScopeId(scope);
-    const scope_hdr_len: usize = if (scope_id != null) 1 else 1 + scope.len + 1;
-    const ev_hdr_len: usize = if (event) |ev| ev.len + 1 else 0;
+    const effective_scope = neutralScope(scope);
+    const scope_id = findScopeId(effective_scope);
+    const scope_hdr_len: usize = if (scope_id != null) 1 else 1 + effective_scope.len + 1;
+    const ev_hdr_len: usize = if (effective_event) |ev| ev.len + 1 else 0;
 
     var out: [scope_hdr_len + ev_hdr_len + parsed.raw_len]u8 = undefined;
-    var out_len: usize = writeScopeHeader(&out, scope, scope_id);
-    if (event) |ev| {
+    var out_len: usize = writeScopeHeader(&out, effective_scope, scope_id);
+    if (effective_event) |ev| {
         @memcpy(out[out_len .. out_len + ev.len], ev);
         out_len += ev.len;
         out[out_len] = op_event_sep;
@@ -416,7 +465,7 @@ fn compilePackedTemplate(comptime scope: []const u8, comptime event: ?[]const u8
         arr[final_len] = 0;
         break :blk arr;
     };
-    verifyPackedTemplate(final_const[0..final_len], scope, event, raw_slice);
+    verifyPackedTemplate(final_const[0..final_len], effective_scope, effective_event, raw_slice);
     const static = struct {
         const bytes: [final_len:0]u8 = final_const;
     };
@@ -501,7 +550,7 @@ inline fn packWords(comptime t: CompiledTemplate, args: anytype) [t.word_count]u
                 wi += 2;
             },
             .enum_tag => {
-                const s: []const u8 = @tagName(val);
+                const s: []const u8 = if (comptime fleet_profile.enabled) "?" else fleet_profile.tagName(val);
                 words[wi] = @intFromPtr(s.ptr);
                 words[wi + 1] = s.len;
                 wi += 2;
@@ -549,9 +598,10 @@ pub fn logf(comptime scope: []const u8, comptime fmt: []const u8, args: anytype)
 
 pub fn logfDynamic(scope: []const u8, comptime fmt: []const u8, args: anytype) void {
     if (comptime !trace_compiled_in) return;
+    const effective_fmt = comptime if (fleet_profile.enabled) fleet_profile.neutralizeText(fmt) else fmt;
     var line: TraceLine = undefined;
-    if (!line.begin(scope)) return;
-    line.print(fmt, args);
+    if (!line.begin(neutralScope(scope))) return;
+    line.print(effective_fmt, args);
     line.end();
 }
 
@@ -571,14 +621,16 @@ pub fn eventf(comptime scope: []const u8, comptime event: []const u8, ctx: Trace
         }
         return;
     }
-    eventfDynamic(scope, event, ctx, fmt, args);
+    const effective_event = comptime if (fleet_profile.enabled) fleet_profile.neutralizeText(event) else event;
+    eventfDynamic(scope, effective_event, ctx, fmt, args);
 }
 
 pub fn eventfDynamic(scope: []const u8, event: []const u8, ctx: TraceContext, comptime fmt: []const u8, args: anytype) void {
     if (comptime !trace_compiled_in) return;
+    const effective_fmt = comptime if (fleet_profile.enabled) fleet_profile.neutralizeText(fmt) else fmt;
     var line: TraceLine = undefined;
-    if (!line.beginEvent(scope, event, ctx, fmt.len != 0)) return;
-    if (fmt.len != 0) line.print(fmt, args);
+    if (!line.beginEvent(neutralScope(scope), event, ctx, effective_fmt.len != 0)) return;
+    if (effective_fmt.len != 0) line.print(effective_fmt, args);
     line.end();
 }
 
@@ -1037,6 +1089,9 @@ fn isEnabled() bool {
 
 pub fn isScopeEnabled(scope: []const u8) bool {
     if (comptime !trace_compiled_in) return false;
+    if (comptime fleet_profile.enabled) {
+        if (!std.mem.eql(u8, neutralScope(scope), scope)) return false;
+    }
     if (!enabled_atomic.load(.acquire)) return false;
     const zio = io_mod.getIo();
     state_mutex.lockUncancelable(zio);
@@ -1643,7 +1698,7 @@ test "a trace line is written and does not take the cancel that its task is wait
 fn protectionAfterLog(io: std.Io, before: std.Io.CancelProtection) std.Io.CancelProtection {
     const original = io.swapCancelProtection(before);
     defer _ = io.swapCancelProtection(original);
-    logf("test", "protection is {s}", .{@tagName(before)});
+    logf("test", "protection is {s}", .{fleet_profile.tagName(before)});
     return io.swapCancelProtection(before);
 }
 

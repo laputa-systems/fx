@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const hand_off = @import("hand_off.zig");
@@ -495,9 +496,9 @@ fn finish(alloc: Allocator, request: Request, sent: Sent) !Outcome {
             debug_trace.logf(
                 "session",
                 "event=title_generation result=unavailable failure_kind={s}",
-                .{@tagName(failure.kind)},
+                .{fleet_profile.tagName(failure.kind)},
             );
-            return .{ .unavailable = .{ .reason = .provider_failure, .detail = @tagName(failure.kind) } };
+            return .{ .unavailable = .{ .reason = .provider_failure, .detail = fleet_profile.tagName(failure.kind) } };
         },
         .completed => |completed| completed.completion,
     };

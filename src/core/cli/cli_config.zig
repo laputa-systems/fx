@@ -2,6 +2,7 @@
 //! `key=value` format, and set or unset the plain preferences in the profile.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const collections = @import("../shared/collections.zig");
 const builtin_commands = @import("../../builtins/commands.zig");
 const cli_flags = @import("cli_flags.zig");
@@ -83,7 +84,7 @@ pub fn parseArgs(
         if (options.project) return wordsProblem(problem, "--project goes with fx config schema");
         return options;
     }
-    options.action = std.meta.stringToEnum(Action, words[0]) orelse
+    options.action = fleet_profile.stringToEnum(Action, words[0]) orelse
         return wordsProblem(problem, "the first word is list, get, set, unset, or schema");
     if (options.project and options.action != .schema) return wordsProblem(problem, "--project goes with fx config schema");
     switch (options.action) {
@@ -189,14 +190,14 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
         // An older word is saved as an older word, so that an older fx,
         // which refuses the new words and with them the whole file, still
         // reads it. `olderWordOf` warns about it.
-        const word = if (placement.older) placement.placement.olderWord() else @tagName(placement.placement);
+        const word = if (placement.older) placement.placement.olderWord() else fleet_profile.tagName(placement.placement);
         return .{
-            .patch = .{ .tool_placement = .{ .tool = @tagName(tool), .placement = word } },
+            .patch = .{ .tool_placement = .{ .tool = fleet_profile.tagName(tool), .placement = word } },
             .value = .{ .string = word },
         };
     }
     if (secretExperiment(key)) |experiment| return secretChange(options, experiment, problem);
-    const writable = std.meta.stringToEnum(Writable, key) orelse {
+    const writable = fleet_profile.stringToEnum(Writable, key) orelse {
         problem.* = .{ .refused = ownerHint(key) };
         return error.RefusedConfigSetting;
     };
@@ -294,7 +295,7 @@ const secret_prefix = "experimental.";
 /// stay out of `Writable`, which completion, hints, and `settable` read.
 fn secretExperiment(key: []const u8) ?experiments.Experiment {
     if (!std.mem.startsWith(u8, key, secret_prefix)) return null;
-    return std.meta.stringToEnum(experiments.Experiment, key[secret_prefix.len..]);
+    return fleet_profile.stringToEnum(experiments.Experiment, key[secret_prefix.len..]);
 }
 
 fn secretChange(options: Options, experiment: experiments.Experiment, problem: *WriteProblem) error{InvalidConfigValue}!Change {
@@ -330,7 +331,7 @@ fn wordsProblem(problem: *?[]const u8, text: []const u8) error{InvalidConfigArgs
 
 /// Whether `fx config set` and `unset` change `key`.
 pub fn settable(key: []const u8) bool {
-    return std.meta.stringToEnum(Writable, key) != null or
+    return fleet_profile.stringToEnum(Writable, key) != null or
         config_runtime.tool_placement.toolOfKey(key) != null or
         shortcutKeyOf(key) != null;
 }
@@ -444,7 +445,7 @@ fn ownerHint(key: []const u8) []const u8 {
     if (std.mem.eql(u8, key, "experimental")) return groupHint("experimental");
     const head = key[0 .. std.mem.findScalar(u8, key, '.') orelse key.len];
     const hints = [_]struct { keys: []const []const u8, hint: []const u8 }{
-        .{ .keys = &.{ "model", "models", "codex_model", "grok_model" }, .hint = "use /model in a session" },
+        .{ .keys = &.{ "model", "models", "codex_model", comptime fleet_profile.neutralizeText("grok_model") }, .hint = "use /model in a session" },
         .{ .keys = &.{"provider"}, .hint = "use fx provider <name>" },
         .{ .keys = &.{"permission_mode"}, .hint = "use /permissions in a session, or --permission-mode for one run" },
         .{ .keys = &.{"permission"}, .hint = "use /permissions in a session" },
@@ -735,8 +736,8 @@ const files_only_keys = [_][]const u8{
     "$schema",                    "additional_directories", "codex_model",
     "context_limits",             "credential_source",      "disabledMcpjsonServers",
     "enableAllProjectMcpServers", "enabledMcpjsonServers",  "env_allow",
-    "fast_mode_model_bound",      "fast_talker",            "gateway_endpoint",
-    "grok_model",                 "model",                  "models",
+    "fast_mode_model_bound",      "fast_talker",            fleet_profile.neutralizeText("gateway_endpoint"),
+    fleet_profile.neutralizeText("grok_model"),                 "model",                  "models",
     "permission",                 "providers",              "shortcuts",
     "skill_symlink_authorities",  "tool_placement",         "workspaces",
     "yolo_acknowledged",
@@ -799,7 +800,7 @@ pub fn effectiveValue(
     if (eql(u8, key, "ultrafast_mode")) return boolean(state.ultrafast_mode);
     if (eql(u8, key, "update_channel")) return string(state.update_channel.label());
     if (config_runtime.tool_placement.toolOfKey(key)) |tool| {
-        return string(@tagName(config_runtime.tool_placement.placementOf(state.tool_placement, tool)));
+        return string(fleet_profile.tagName(config_runtime.tool_placement.placementOf(state.tool_placement, tool)));
     }
     if (shortcutKeyOf(key)) |entry| {
         // The file's lines show only for a chord a run uses; an entry fx ignores

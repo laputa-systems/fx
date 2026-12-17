@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
+const fleet_profile = @import("fleet_profile.zig");
 const settings_keys = @import("settings_keys.zig");
 const settings_store = @import("settings_store.zig");
 const shortcut_rules = @import("../shortcuts/shortcuts.zig");
@@ -162,7 +163,9 @@ fn writeKey(jw: *std.json.Stringify, key: settings_keys.Key) !void {
         .object => {
             try field(jw, "type", "object");
             if (key.fields().len > 0) try writeFields(jw, key.fields());
-            if (std.mem.eql(u8, key.name, "gateway_endpoint")) try writeGatewaySources(jw);
+            if (comptime !fleet_profile.enabled) {
+                if (comptime !fleet_profile.enabled) { if (std.mem.eql(u8, key.name, "gateway_endpoint")) try writeGatewaySources(jw); }
+            }
         },
         .shortcuts => {
             // Chord names are not listed here: the key grammar decides which are valid,
@@ -224,7 +227,7 @@ fn writeFields(jw: *std.json.Stringify, fields: []const settings_keys.Field) !vo
                 .additionalProperties = false,
                 .properties = .{
                     .type = .{ .@"const" = "bearer" },
-                    .file = .{ .type = "string", .pattern = gateway_endpoint.key_file_pattern, .maxLength = gateway_endpoint.max_key_file_name_bytes },
+                    .file = .{ .type = "string", .pattern = if (comptime fleet_profile.enabled) "" else gateway_endpoint.key_file_pattern, .maxLength = if (comptime fleet_profile.enabled) 64 else gateway_endpoint.max_key_file_name_bytes },
                 },
             });
             continue;

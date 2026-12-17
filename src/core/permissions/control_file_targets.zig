@@ -4,6 +4,7 @@
 //! in `tool_admission.zig` applies the rule. It reads no file and keeps no state.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const io_mod = @import("../shared/io.zig");
 const json_depth = @import("../shared/json_depth.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -35,7 +36,7 @@ pub const authority_keys = [_][]const u8{
     "skill_symlink_authorities",
     "env_allow",
     "yolo_acknowledged",
-    "gateway_endpoint",
+    fleet_profile.neutralizeText("gateway_endpoint"),
     "credential_source",
     "sandbox_team",
     "sandbox_project",

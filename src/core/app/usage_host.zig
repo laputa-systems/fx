@@ -3,6 +3,7 @@
 //! reads with.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const usage = @import("../../usage/usage.zig");
 const client = @import("../../gateway/client.zig");
@@ -27,7 +28,7 @@ const types = @import("../shared/types.zig");
 
 const Allocator = std.mem.Allocator;
 
-const vercel_api_origin = "https://api.vercel.com";
+const vercel_api_origin = if (fleet_profile.enabled) "" else "https://api.vercel.com";
 /// Test-only: a file holding the current time in milliseconds, so the E2E
 /// driver can move `/usage`'s clock. Unset in normal use.
 const clock_file_env = "FX_TEST_USAGE_CLOCK_FILE";
@@ -103,14 +104,14 @@ pub fn credential(auth: *const auth_runtime.Runtime, label_buf: *LabelBuffer) ?u
     const current = auth.gatewayCredential() orelse {
         const selected = auth.selected_credential;
         debug_trace.logf("usage", "no gateway credential: source={s} selected={} needs_refresh={}", .{
-            if (auth.credentialSource()) |source| @tagName(source) else "none",
+            if (auth.credentialSource()) |source| fleet_profile.tagName(source) else "none",
             selected != null,
             if (selected) |c| c.needsRefreshAt(io_mod.milliTimestamp()) else false,
         });
         return null;
     };
     const mapped = fromParts(current.source, current.api_key, current.gateway_team, current.team_slug, current.account, label_buf);
-    if (mapped == null) debug_trace.logf("usage", "gateway credential not usable: source={s}", .{@tagName(current.source)});
+    if (mapped == null) debug_trace.logf("usage", "gateway credential not usable: source={s}", .{fleet_profile.tagName(current.source)});
     return mapped;
 }
 
@@ -313,23 +314,26 @@ fn providerId(provider: usage.Provider) model_provider.ProviderId {
     };
 }
 
-const chatgpt_origin = "https://chatgpt.com";
+const chatgpt_origin = if (fleet_profile.enabled) "" else "https://chatgpt.com";
 
 /// `https://chatgpt.com`, or a loopback origin set by E2E tests.
 fn chatgptOrigin() []const u8 {
+    if (comptime fleet_profile.enabled) return "";
     const override = io_mod.getenv("FX_TEST_CHATGPT_ORIGIN") orelse return chatgpt_origin;
     return if (client.isLoopbackHttpUrl(override)) override else chatgpt_origin;
 }
 
-const grok_origin = "https://cli-chat-proxy.grok.com/v1";
+const grok_origin = if (fleet_profile.enabled) "" else "https://cli-chat-proxy.grok.com/v1";
 
 /// The Grok CLI proxy, or a loopback origin set by E2E tests.
 fn grokOrigin() []const u8 {
+    if (comptime fleet_profile.enabled) return "";
     const override = io_mod.getenv("FX_TEST_GROK_ORIGIN") orelse return grok_origin;
     return if (client.isLoopbackHttpUrl(override)) override else grok_origin;
 }
 
 fn vercelApiOrigin() []const u8 {
+    if (comptime fleet_profile.enabled) return "";
     const issuer = oauth_session.configuredIssuerUrl() catch return vercel_api_origin;
     return if (oauth_session.isLoopbackE2EIssuer(issuer)) issuer else vercel_api_origin;
 }
@@ -374,7 +378,7 @@ fn send(
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             debug_trace.logf("usage", "usage fetch failed service={s} reason={s}", .{
-                @tagName(request.service),
+                fleet_profile.tagName(request.service),
                 @errorName(err),
             });
             // The size cap is fx's own limit, so classify does not sort it.
@@ -383,7 +387,7 @@ fn send(
         },
     };
     debug_trace.logf("usage", "usage fetch service={s} status={d}", .{
-        @tagName(request.service),
+        fleet_profile.tagName(request.service),
         @backingInt(result.status),
     });
     return .{ .status = @backingInt(result.status), .body = result.body };

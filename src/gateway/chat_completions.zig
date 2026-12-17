@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const codec = @import("chat_completions_protocol.zig");
 const definitions = @import("../core/config/configured_provider.zig");
 const streams = @import("../core/agent/stream_provider.zig");
@@ -89,10 +90,10 @@ fn build(raw: ?*anyopaque, alloc: Allocator, request: streams.RequestData) ![]u8
 /// another endpoint. Caller owns the result.
 pub fn build_for(definition: *const definitions.Definition, alloc: Allocator, request: streams.RequestData) ![]u8 {
     const identity = bound_identity(definition);
-    if (debug_trace.isScopeEnabled("gateway")) {
+    if (debug_trace.isScopeEnabled(comptime fleet_profile.neutralizeText("gateway"))) {
         for (request.messages) |message| if (message.provider_replay) |replay| {
             if (!replay.matches(.{ .provider = identity, .model = request.model })) {
-                debug_trace.logf("gateway", "provider_replay_omitted reason=source_mismatch", .{});
+                debug_trace.logf(comptime fleet_profile.neutralizeText("gateway"), "provider_replay_omitted reason=source_mismatch", .{});
                 break;
             }
         };
@@ -160,7 +161,7 @@ fn effort_fields(metadata: ?definitions.ModelMetadata, effort: ?types.ReasoningE
 
 pub fn project_replay(alloc: Allocator, replay: ?types.ProviderReplay, calls: []const types.ToolCall, text: bool, reasoning: bool) !?types.ProviderReplay {
     const selected = try codec.project_replay(alloc, replay, calls, text, reasoning);
-    if (replay != null and selected == null) debug_trace.logf("gateway", "provider_replay_omitted reason={s}", .{if (reasoning) "associated_calls_removed" else "reasoning_removed"});
+    if (replay != null and selected == null) debug_trace.logf(comptime fleet_profile.neutralizeText("gateway"), "provider_replay_omitted reason={s}", .{if (reasoning) "associated_calls_removed" else "reasoning_removed"});
     return selected;
 }
 
@@ -319,7 +320,7 @@ fn load_models(definition: *const definitions.Definition, alloc: Allocator, canc
     var served = try transport.fetchModelIds(alloc, definition, cancel_flag);
     switch (served) {
         .failure => |failure| {
-            debug_trace.logf("gateway", "event=configured_models_unavailable connection={s} reason={t}", .{ definition.id, failure });
+            debug_trace.logf(comptime fleet_profile.neutralizeText("gateway"), "event=configured_models_unavailable connection={s} reason={t}", .{ definition.id, failure });
             return .{ .entries = entries, .failure = failure };
         },
         .ids => |*ids| {

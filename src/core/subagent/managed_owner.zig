@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const builtin = @import("builtin");
 const testing_allocator = @import("../shared/testing_allocator.zig");
@@ -480,7 +481,7 @@ pub const Owner = struct {
         // message changes no rule (`tests/tla/subagent/SteerQueue.tla`
         // RefusalChangesNothing and AcceptedSetsRule).
         if (rule) |value| if (!self.setRunningReportRule(child_id, value)) {
-            debug_trace.logf("subagent", "report rule not set child_id={s} rule={s}: no running work", .{ child_id, @tagName(value) });
+            debug_trace.logf("subagent", "report rule not set child_id={s} rule={s}: no running work", .{ child_id, fleet_profile.tagName(value) });
         };
         debug_trace.eventf("subagent", "feedback_queued", .{}, "child_id={s} work_id={s} operation={s}", .{ child_id, work_id, operation_id });
         return .{ .receipt = .queued };
@@ -499,7 +500,7 @@ pub const Owner = struct {
         var lock = self.state_store.acquireLock();
         defer lock.release();
         return self.state_store.setRunningReportRule(child_id, rule) catch |err| {
-            debug_trace.logf("subagent", "report rule not set child_id={s} rule={s} err={s}", .{ child_id, @tagName(rule), @errorName(err) });
+            debug_trace.logf("subagent", "report rule not set child_id={s} rule={s} err={s}", .{ child_id, fleet_profile.tagName(rule), @errorName(err) });
             return false;
         };
     }
@@ -2082,7 +2083,7 @@ fn runOneSnapshot(slot: *Slot, snapshot: *const RunSnapshot, work_id: []u8) OneO
         .{
             slot.child_id,
             work_id,
-            @tagName(admission.provider),
+            fleet_profile.tagName(admission.provider),
             admission.model,
             admission.effort.label(),
         },

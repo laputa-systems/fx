@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const agents = @import("../agents/agents.zig");
 const session_sink = @import("../session/session_sink.zig");
@@ -1183,7 +1184,7 @@ pub fn Bindings(comptime App: type) type {
             app.ensureModelCache();
             // A host abort can settle the fetch before queued input reaches the worker.
             app.cooperativeTransportPulse(agent) catch |err| {
-                debug_trace.logf("gateway", "model catalog transport pulse failed err={s}", .{@errorName(err)});
+                debug_trace.logf(comptime fleet_profile.neutralizeText("gateway"), "model catalog transport pulse failed err={s}", .{@errorName(err)});
                 return error.Cancelled;
             };
             if (agent.worker.isCancelRequested()) return error.Cancelled;
@@ -1838,7 +1839,7 @@ pub fn Bindings(comptime App: type) type {
                         switch (failure.source) {
                             .fx_login => "Run /login to repair this source.",
                             .chatgpt_subscription => "Reconnect Codex through /login to repair this source.",
-                            .grok_subscription => "Reconnect Grok through /login to repair this source.",
+                            .grok_subscription => comptime fleet_profile.neutralizeText("Reconnect Grok through /login to repair this source."),
                             .google_subscription => "Reconnect Google through /login to repair this source.",
                             .vercel_oidc_token, .ai_gateway_api_key, .stored_key, .gemini_api_key => "Run /provider to repair this source.",
                             .host_managed => credentials.host_managed_auth_message,

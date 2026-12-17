@@ -39,6 +39,7 @@ const themes = @import("../themes/themes.zig");
 const copy_targets = @import("copy_targets.zig");
 const picker_state = @import("../input/picker_state.zig");
 const config_runtime = @import("../config/config_runtime.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const runner = @import("../runner/runner.zig");
 const host_target = @import("../hosts/target.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
@@ -592,6 +593,7 @@ pub fn Handlers(comptime App: type) type {
         /// ended (`collectFeedbackFacts`). While an open still runs, another
         /// starts nothing. A test app with no jobs opens in place.
         fn handleFeedback(app: *App) !void {
+            if (comptime fleet_profile.enabled) return;
             if (comptime !@hasDecl(App, "urlOpener")) return writeFeedbackNotice(app, false);
             if (comptime @hasField(App, "host_calls")) {
                 var call = try app_host_calls.OpenUrl.init(app.urlOpener(), feedback_runtime.url);
@@ -607,6 +609,7 @@ pub fn Handlers(comptime App: type) type {
 
         /// Says how `/feedback`'s open went, once it ended.
         pub fn collectFeedbackFacts(app: *App) !void {
+            if (comptime fleet_profile.enabled) return;
             if (comptime !@hasField(App, "host_calls")) return;
             var call = app.host_calls.feedback_open.take() orelse return;
             defer call.deinit();
@@ -614,6 +617,7 @@ pub fn Handlers(comptime App: type) type {
         }
 
         fn writeFeedbackNotice(app: *App, opened: bool) !void {
+            if (comptime fleet_profile.enabled) return;
             if (opened) {
                 try status_note.showOn(app, .{
                     .topic = "",
@@ -987,7 +991,7 @@ pub fn Handlers(comptime App: type) type {
                         );
                         return true;
                     };
-                    debug_trace.logf("permission", "event=rule_management_prepare_done kind={s}", .{@tagName(prepared.key.kind)});
+                    debug_trace.logf("permission", "event=rule_management_prepare_done kind={s}", .{fleet_profile.tagName(prepared.key.kind)});
                     const existing = session_permission_state.ruleForKey(
                         snapshot,
                         prepared.key,
@@ -1133,6 +1137,10 @@ pub fn Handlers(comptime App: type) type {
 
         pub fn commandShowUsage(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
+            if (comptime fleet_profile.enabled) {
+                try app.writeDomainNotice(.{ .topic = "usage", .tone = .warning, .body = "Usage is unavailable in this build profile." }, true);
+                return;
+            }
             if (comptime !@hasField(App, "usage_dashboard")) {
                 try app.writeDomainNotice(.{
                     .topic = "usage",
@@ -1164,12 +1172,14 @@ pub fn Handlers(comptime App: type) type {
 
         /// Tab and ←→: lists `period` in the model table; never fetches.
         pub fn refreshUsageMenu(app: *App, period: usage.Period) !void {
+            if (comptime fleet_profile.enabled) return;
             if (comptime !@hasField(App, "usage_dashboard")) return;
             if (app.input_runtime.usage_menu.setPeriod(period)) app.shell.render_requests.request(.footer);
         }
 
         /// `ctrl+r`: fetches unless a fetch is already running, then redraws.
         pub fn reloadUsageMenu(app: *App, period: usage.Period) !void {
+            if (comptime fleet_profile.enabled) return;
             if (comptime !@hasField(App, "usage_dashboard")) return;
             _ = period;
             _ = app.usage_dashboard.refresh();
@@ -1180,6 +1190,7 @@ pub fn Handlers(comptime App: type) type {
         /// periodic refresh when due, and redraws when the dashboard changed
         /// or the minute turned ("updated 2m ago", and today at midnight).
         pub fn collectUsageDashboardFacts(app: *App) !bool {
+            if (comptime fleet_profile.enabled) return false;
             if (comptime !@hasField(App, "usage_dashboard")) return false;
             const menu = &app.input_runtime.usage_menu;
             if (!menu.active) return false;
@@ -1193,6 +1204,7 @@ pub fn Handlers(comptime App: type) type {
         }
 
         pub fn closeUsageMenu(app: *App, reason: []const u8) void {
+            if (comptime fleet_profile.enabled) return;
             const closed = if (comptime @hasDecl(@TypeOf(app.input_runtime), "closeUsageMenuClearingQuery"))
                 app.input_runtime.closeUsageMenuClearingQuery(app.alloc, reason)
             else blk: {
@@ -1206,6 +1218,7 @@ pub fn Handlers(comptime App: type) type {
         }
 
         fn installUsageSnapshot(app: *App) !void {
+            if (comptime fleet_profile.enabled) return;
             // Read the generation first, so a fetch finishing in between
             // still triggers a redraw.
             const generation = app.usage_dashboard.generationCount();
@@ -2060,6 +2073,10 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandSubmitFeedback(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
+            if (comptime fleet_profile.enabled) {
+                try app.writeDomainNotice(.{ .topic = "feedback", .tone = .warning, .body = "Feedback is unavailable in this build profile." }, true);
+                return;
+            }
             try handleFeedback(app);
         }
 
@@ -2100,6 +2117,10 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandShowCredits(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
+            if (comptime fleet_profile.enabled) {
+                try app.writeDomainNotice(.{ .topic = "credits", .tone = .warning, .body = "Credits are unavailable in this build profile." }, true);
+                return;
+            }
             // The lookup runs in a `std.Io` task so a slow Gateway or issuer
             // never holds the input loop; `collectCreditsFacts` writes its result.
             if (comptime @hasField(App, "credits_lookup") and !@import("builtin").single_threaded) {
@@ -2124,6 +2145,7 @@ pub fn Handlers(comptime App: type) type {
         };
 
         fn creditsLookupArgs(app: *App) CreditsLookupArgs {
+            if (comptime fleet_profile.enabled) return .{ .input = .{ .credential = null, .credential_source = null, .tenant = null }, .renewal = null };
             // A due token still names the session; the task renews it before
             // asking for credits.
             const queued = app.auth.queuedPromptCredential();
@@ -2146,6 +2168,7 @@ pub fn Handlers(comptime App: type) type {
         }
 
         fn startCreditsLookup(app: *App) !void {
+            if (comptime fleet_profile.enabled) return;
             const args = creditsLookupArgs(app);
             const started = app.credits_lookup.start(app.creditsProvider(), args.input, args.renewal, tokenPassEpoch(app)) catch |err| {
                 if (err == error.OutOfMemory) return err;
@@ -2169,6 +2192,7 @@ pub fn Handlers(comptime App: type) type {
         /// Writes the `/credits` result once its background lookup finishes,
         /// after adopting a credential the lookup renewed.
         pub fn collectCreditsFacts(app: *App) !void {
+            if (comptime fleet_profile.enabled) return;
             if (comptime !@hasField(App, "credits_lookup")) return;
             var result = app.credits_lookup.take() orelse return;
             defer result.deinit();
@@ -2197,6 +2221,7 @@ pub fn Handlers(comptime App: type) type {
         /// Writes the credits notice, and records what it says about Token
         /// Pass when it belongs to the current credential.
         fn writeCreditsNotice(app: *App, snapshot: output_contracts.CreditsSnapshot, reply_for: ReplyFor) !void {
+            if (comptime fleet_profile.enabled) return;
             const text = snapshot.renderInteractiveBody(app.alloc) catch {
                 try app.writeDomainNotice(.{
                     .topic = "credits",
@@ -2241,6 +2266,10 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandHandleUltrafast(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
+            if (comptime fleet_profile.enabled) {
+                try app.writeDomainNotice(.{ .topic = "model", .tone = .warning, .body = "Ultrafast mode is unavailable in this build profile." }, true);
+                return;
+            }
             try session_commands.Commands(App).handleUltrafast(app, agents.screenAgentOf(app), rest);
         }
 
@@ -2645,7 +2674,7 @@ fn applyStatuslineItemNow(app: anytype, item: config_runtime.StatuslineItem, ena
             try persistUserPreferences(app, "statusline", patch, runtime_changed);
             const message = try app.alloc.print(
                 "{s}: {s}",
-                .{ @tagName(item), if (enabled) "on" else "off" },
+                .{ fleet_profile.tagName(item), if (enabled) "on" else "off" },
             );
             defer app.alloc.free(message);
             try status_note.showNamedOn(app, .{ .topic = "statusline", .tone = .neutral, .body = message });
@@ -2673,7 +2702,7 @@ const SoundLevel = enum {
     max,
 
     fn label(self: SoundLevel) []const u8 {
-        return @tagName(self);
+        return fleet_profile.tagName(self);
     }
 };
 
@@ -2724,9 +2753,9 @@ fn handleNotificationsCommand(app: anytype, rest: []const u8) !void {
     if (runtime_changed and try app_agent_runtime.holdScreenConfigChange(app, .{
         .setting = .sound_level,
         .source = "settings",
-        .old_value = @tagName(previous),
-        .new_value = @tagName(level),
-        .value = @tagName(level),
+        .old_value = fleet_profile.tagName(previous),
+        .new_value = fleet_profile.tagName(level),
+        .value = fleet_profile.tagName(level),
     })) return;
     try applySoundLevelNow(app, level);
 }
@@ -2957,7 +2986,7 @@ pub fn settingsCatalogSnapshotFrom(app: anytype, screen_capabilities: ?model_cap
         snapshot.supports_fast_mode = capabilities.supports_fast_mode;
         snapshot.supports_ultrafast_mode = capabilities.supports_ultrafast_mode;
     }
-    if (comptime @hasField(App, "permission_engine")) snapshot.permission_mode = @tagName(app_permission_runtime.Runtime(App).viewOf(app, agents.screenAgentOf(app)).mode);
+    if (comptime @hasField(App, "permission_engine")) snapshot.permission_mode = fleet_profile.tagName(app_permission_runtime.Runtime(App).viewOf(app, agents.screenAgentOf(app)).mode);
     if (comptime @hasField(App, "input_runtime")) {
         if (comptime @hasField(@TypeOf(app.input_runtime), "slash_menu_categories")) {
             snapshot.slash_menu_categories = app.input_runtime.slash_menu_categories;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
 const build_options = @import("build_options");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
@@ -1178,7 +1179,7 @@ fn dropQueuedMail(state: *ServerState, session_id: []const u8, scope: DropScope,
             if (!self.scope.takes(call)) return false;
             debug_trace.logf("acp", "event=subagent_mail_dropped session={s} kind={s} child={s} work={s} reason={s}", .{
                 self.session_id,
-                @tagName(queued.mail),
+                fleet_profile.tagName(queued.mail),
                 if (call) |value| value.child_id else "",
                 if (call) |value| value.work_id else "",
                 self.reason,
@@ -3213,8 +3214,8 @@ fn handleKernelSnapshot(
 }
 
 fn writeSnapshotSkipped(state: *ServerState, alloc: Allocator, id: ?jsonrpc.RequestId, reason: session_sink.SnapshotSkip) !void {
-    debug_trace.logf("session", "event=libfx_snapshot_skipped reason={s}", .{@tagName(reason)});
-    const body = try alloc.print("{{\"snapshotAttachment\":null,\"skipped\":\"{s}\"}}", .{@tagName(reason)});
+    debug_trace.logf("session", "event=libfx_snapshot_skipped reason={s}", .{fleet_profile.tagName(reason)});
+    const body = try alloc.print("{{\"snapshotAttachment\":null,\"skipped\":\"{s}\"}}", .{fleet_profile.tagName(reason)});
     defer alloc.free(body);
     try state.writer.writeResponse(alloc, id, body);
 }
@@ -3509,7 +3510,7 @@ fn notificationTargetsActiveSession(
     defer parsed.deinit();
     const decision = parsedSessionTargetDecision(state, parsed.value);
     if (decision != .exact) {
-        debug_trace.logf("acp", "ignored session notification target reason={s}", .{@tagName(decision)});
+        debug_trace.logf("acp", "ignored session notification target reason={s}", .{fleet_profile.tagName(decision)});
         return false;
     }
     return true;
@@ -4579,13 +4580,13 @@ fn handleInitialize(state: *ServerState, alloc: Allocator, msg: *jsonrpc.Message
         }
         if (diagnostic.recovery_path != null) {
             debug_trace.logf("config", "acp startup diagnostic layer={s} cause={s} recovery_available=true", .{
-                @tagName(diagnostic.layer),
-                @tagName(diagnostic.cause),
+                fleet_profile.tagName(diagnostic.layer),
+                fleet_profile.tagName(diagnostic.cause),
             });
         } else {
             debug_trace.logf("config", "acp startup diagnostic layer={s} cause={s}", .{
-                @tagName(diagnostic.layer),
-                @tagName(diagnostic.cause),
+                fleet_profile.tagName(diagnostic.layer),
+                fleet_profile.tagName(diagnostic.cause),
             });
         }
     }
@@ -4892,6 +4893,7 @@ fn googleLoginMethods(state: *const ServerState, client_terminal_auth: bool) acp
 }
 
 fn acceptedAuthMethod(state: *const ServerState, method_id: []const u8) bool {
+    if (comptime fleet_profile.enabled) return false;
     if (localGoogleTerminalAuth(state)) {
         if (std.mem.eql(u8, method_id, acp_types.google_api_key_auth_method_id)) return true;
         return google_oauth.clientConfigured() and std.mem.eql(u8, method_id, acp_types.google_plan_auth_method_id);
@@ -5631,7 +5633,7 @@ fn applyUltrafastOverride(state: *ServerState, alloc: Allocator, msg: *jsonrpc.M
         return writeUltrafastOverrideFailure(state, alloc, msg, "Ultrafast mode is unavailable for the selected provider");
     const capabilities = try resolveSelectedModelCapabilities(state, catalog_provider);
     if (!state.capability_resolver.answered()) {
-        return writeUltrafastOverrideFailure(state, alloc, msg, "Ultrafast mode requires a verified Gateway model catalog");
+        return writeUltrafastOverrideFailure(state, alloc, msg, comptime fleet_profile.neutralizeText("Ultrafast mode requires a verified Gateway model catalog"));
     }
     const rejection = try ultrafastOverrideRejection(alloc, state.provider, capabilities, state.selected_model);
     if (rejection) |message| {
@@ -6802,7 +6804,7 @@ fn speedHookFields(setting: settings_catalog.SettingId, enabled: bool) SettingHo
     const change = setting_change.onOffSettingChange(setting, enabled);
     return .{
         .source = change.source,
-        .key = @tagName(change.setting),
+        .key = fleet_profile.tagName(change.setting),
         .old_value = change.old_value,
         .new_value = change.new_value,
     };
@@ -6886,7 +6888,7 @@ fn speedSupported(
 fn effortHookFields(old_label: []const u8, new_label: []const u8) SettingHookFields {
     return .{
         .source = settings_catalog.effort_change_source,
-        .key = @tagName(settings_catalog.SettingId.effort),
+        .key = fleet_profile.tagName(settings_catalog.SettingId.effort),
         .old_value = old_label,
         .new_value = new_label,
     };
@@ -6985,7 +6987,7 @@ fn saveSessionPermissionMode(state: *ServerState, alloc: Allocator, mode: types.
         var attempt = config_runtime.attemptUserPreferencesInHome(alloc, home, .{ .permission_mode = mode });
         defer attempt.deinit(alloc);
         switch (attempt) {
-            .outcome => |outcome| debug_trace.logf("acp", "permission_mode_saved mode={s} outcome={s}", .{ label, @tagName(outcome) }),
+            .outcome => |outcome| debug_trace.logf("acp", "permission_mode_saved mode={s} outcome={s}", .{ label, fleet_profile.tagName(outcome) }),
             .failure => |failure| debug_trace.logf("acp", "permission_mode_save_failed mode={s} err={s}", .{ label, @errorName(failure.err) }),
         }
     }

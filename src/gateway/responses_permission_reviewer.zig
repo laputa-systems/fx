@@ -1,4 +1,5 @@
 const std = @import("std");
+const fleet_profile = @import("../core/config/fleet_profile.zig");
 const permission_auto_classifier = @import("../core/permissions/auto_classifier.zig");
 const stream_provider = @import("../core/agent/stream_provider.zig");
 const types = @import("../core/shared/types.zig");
@@ -334,7 +335,7 @@ fn sendReview(
         debug_trace.logf(
             "permission",
             "event=auto_review_transport result=failed kind={s} reason=transport_error error={s}",
-            .{ @tagName(failure.kind), @errorName(err) },
+            .{ fleet_profile.tagName(failure.kind), @errorName(err) },
         );
         return .{ .failed = failure };
     };
@@ -354,7 +355,7 @@ fn sendReview(
         debug_trace.logf(
             "permission",
             "event=auto_review_transport result=failed kind={s} reason=provider_failure failure_kind={s}",
-            .{ @tagName(failure.kind), @tagName(result.failed.kind) },
+            .{ fleet_profile.tagName(failure.kind), fleet_profile.tagName(result.failed.kind) },
         );
         return .{ .failed = failure };
     }
@@ -362,7 +363,7 @@ fn sendReview(
         debug_trace.logf(
             "permission",
             "event=auto_review_transport result=failed kind={s} reason={s}",
-            .{ @tagName(failure.kind), failure.error_name },
+            .{ fleet_profile.tagName(failure.kind), failure.error_name },
         );
         return .{ .failed = failure };
     }
@@ -370,7 +371,7 @@ fn sendReview(
         "permission",
         "event=auto_review_transport result=completion finish_reason={s} tool_calls={d} content_bytes={d}",
         .{
-            if (result.completed.completion.finish_reason) |reason| @tagName(reason) else "absent",
+            if (result.completed.completion.finish_reason) |reason| fleet_profile.tagName(reason) else "absent",
             result.completed.completion.tool_calls.len,
             if (result.completed.completion.content) |content| content.len else 0,
         },
