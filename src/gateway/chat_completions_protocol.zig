@@ -3456,6 +3456,227 @@ test "chat completions accepts every benign stream variant in one reply" {
     try std.testing.expectEqual(@as(?u64, 3), result.completed.completion.usage.output_tokens);
 }
 
+test "chat completions provider stream fixtures separate benign variants from true identity conflicts" {
+    const alloc = std.testing.allocator;
+    const cancelled = std.atomic.Value(bool).init(false);
+    const benign = [_]struct {
+        name: []const u8,
+        wire: []const u8,
+        content: []const u8,
+        generation_id: []const u8,
+        finish_reason: types.ProviderFinishReason = .stop,
+        input_tokens: ?u64 = null,
+        output_tokens: ?u64 = null,
+        cache_read_tokens: ?u64 = null,
+        tool_ids: ?[]const []const u8 = null,
+    }{
+        .{
+            .name = "identity absent on leading role chunk and set later",
+            .wire = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n" ++
+                "data: {\"id\":\"chat-1\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hel\"}}]}\n\n" ++
+                "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"}}]}\n\n" ++
+                "data: {\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" ++
+                "data: {\"id\":\"chat-1\",\"model\":\"\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "hello",
+            .generation_id = "chat-1",
+            .input_tokens = 10,
+            .output_tokens = 2,
+        },
+        .{
+            .name = "null ids and models until first non-null identity",
+            .wire = "data: {\"id\":null,\"model\":null,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n" ++
+                "data: {\"id\":\"chat-2\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n" ++
+                "data: {\"id\":null,\"model\":null,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "ok",
+            .generation_id = "chat-2",
+        },
+        .{
+            .name = "empty strings null details and empty usage object",
+            .wire = "data: {\"id\":\"chat-3\",\"model\":\"\",\"usage\":{\"prompt_tokens\":null,\"completion_tokens\":null,\"total_tokens\":null,\"prompt_tokens_details\":null,\"completion_tokens_details\":[]},\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"refusal\":null,\"function_call\":{\"name\":\"\",\"arguments\":\"\"}}}]}\n\n" ++
+                "data: {\"id\":\"chat-3\",\"model\":\"\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\",\"tool_calls\":null,\"reasoning_content\":null,\"reasoning\":null,\"reasoning_details\":null}}]}\n\n" ++
+                "data: {\"id\":\"chat-3\",\"model\":\"\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\",\"function_call\":{\"name\":\"\",\"arguments\":\"\"}},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" ++
+                "data: {\"id\":\"chat-3\",\"model\":\"\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "ok",
+            .generation_id = "chat-3",
+            .input_tokens = 10,
+            .output_tokens = 2,
+        },
+        .{
+            .name = "cumulative progress usage with cached detail and repeated final trailer",
+            .wire = "data: {\"id\":\"chat-4\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":4},\"completion_tokens\":1,\"total_tokens\":11}}\n\n" ++
+                "data: {\"id\":\"chat-4\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"b\"}}],\"usage\":{\"prompt_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":4},\"completion_tokens\":2,\"total_tokens\":12}}\n\n" ++
+                "data: {\"id\":\"chat-4\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":4},\"completion_tokens\":3,\"total_tokens\":13}}\n\n" ++
+                "data: {\"id\":\"chat-4\",\"model\":\"resolved-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":4},\"completion_tokens\":3,\"total_tokens\":13}}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "ab",
+            .generation_id = "chat-4",
+            .input_tokens = 10,
+            .output_tokens = 3,
+            .cache_read_tokens = 4,
+        },
+        .{
+            .name = "null progress usage and usage only in the final trailer",
+            .wire = "data: {\"id\":\"chat-5\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"}}],\"usage\":null}\n\n" ++
+                "data: {\"id\":\"chat-5\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}\n\n" ++
+                "data: {\"id\":\"chat-5\",\"model\":\"resolved-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2,\"total_tokens\":9}}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "hi",
+            .generation_id = "chat-5",
+            .input_tokens = 7,
+            .output_tokens = 2,
+        },
+        .{
+            .name = "usage on the finish chunk and EOF without DONE",
+            .wire = "data: {\"id\":\"chat-6\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1,\"total_tokens\":6}}\n\n",
+            .content = "done",
+            .generation_id = "chat-6",
+            .input_tokens = 5,
+            .output_tokens = 1,
+        },
+        .{
+            .name = "zero progress usage grows to final usage",
+            .wire = "data: {\"id\":\"chat-7\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0}}\n\n" ++
+                "data: {\"id\":\"chat-7\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"y\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "xy",
+            .generation_id = "chat-7",
+            .input_tokens = 10,
+            .output_tokens = 2,
+        },
+        .{
+            .name = "parallel tool calls in one delta with interleaved continuations",
+            .wire = "data: {\"id\":\"chat-8\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call-a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}},{\"index\":1,\"id\":\"call-b\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"chat-8\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"}\"}},{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"chat-8\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":6,\"total_tokens\":26}}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "",
+            .generation_id = "chat-8",
+            .finish_reason = .tool_calls,
+            .input_tokens = 20,
+            .output_tokens = 6,
+            .tool_ids = &.{ "call-a", "call-b" },
+        },
+        .{
+            .name = "tool id arrives after the first fragment and repeats",
+            .wire = "data: {\"id\":\"chat-9\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"chat-9\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-late\",\"type\":\"function\",\"function\":{\"arguments\":\"}\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"chat-9\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-late\",\"function\":{\"arguments\":\"\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"chat-9\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "",
+            .generation_id = "chat-9",
+            .finish_reason = .tool_calls,
+            .tool_ids = &.{"call-late"},
+        },
+        .{
+            .name = "captured OpenCode Go shape with reasoning metadata and two tool indices",
+            .wire = "data: {\"id\":\"gw-live-1\",\"object\":\"chat.completion.chunk\",\"created\":1797482800,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n" ++
+                "data: {\"id\":\"gw-live-1\",\"object\":\"chat.completion.chunk\",\"created\":1797482800,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\"The\"}}]}\n\n" ++
+                "data: {\"id\":\"gw-live-1\",\"object\":\"chat.completion.chunk\",\"created\":1797482800,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"content\":\"alpha\"}}]}\n\n" ++
+                "data: {\"id\":\"gw-live-1\",\"object\":\"chat.completion.chunk\",\"created\":1797482800,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"gw-live-1\",\"object\":\"chat.completion.chunk\",\"created\":1797482800,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"gw-live-1\",\"object\":\"chat.completion.chunk\",\"created\":1797482800,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call-b\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"gw-live-1\",\"object\":\"chat.completion.chunk\",\"created\":1797482800,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"}\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"gw-live-1\",\"object\":\"chat.completion.chunk\",\"created\":1797482800,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"delta\":{}}],\"usage\":{\"prompt_tokens\":1635,\"completion_tokens\":97,\"total_tokens\":1732,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":22},\"cost\":0,\"opencode\":{\"billing_source\":\"go\",\"list_cost\":0.00030345,\"allowance\":0.00018207,\"tokens\":{\"input\":1635,\"output\":97,\"reasoning\":22,\"cache_read\":0,\"cache_write_5m\":0,\"cache_write_1h\":0}}}}\n\n" ++
+                "data: [DONE]\n\n",
+            .content = "alpha",
+            .generation_id = "gw-live-1",
+            .finish_reason = .tool_calls,
+            .input_tokens = 1635,
+            .output_tokens = 97,
+            .cache_read_tokens = 0,
+            .tool_ids = &.{ "call-a", "call-b" },
+        },
+    };
+    for (benign) |case| {
+        errdefer std.debug.print("benign fixture failed: {s}\n", .{case.name});
+        var source = std.Io.Reader.fixed(case.wire);
+        var result = try consume_stream(alloc, &source, test_tool_request(), .{}, null, &cancelled, null);
+        defer result.deinit(alloc);
+        const completion = result.completed.completion;
+        try std.testing.expectEqual(case.finish_reason, completion.finish_reason.?);
+        try std.testing.expectEqualStrings(case.content, completion.content orelse "");
+        try std.testing.expectEqualStrings(case.generation_id, completion.generation_id.?);
+        try std.testing.expectEqual(case.input_tokens, completion.usage.input_tokens);
+        try std.testing.expectEqual(case.output_tokens, completion.usage.output_tokens);
+        try std.testing.expectEqual(case.cache_read_tokens, completion.usage.cache_read_tokens);
+        if (case.tool_ids) |ids| {
+            try std.testing.expectEqual(ids.len, completion.tool_calls.len);
+            for (ids, completion.tool_calls) |id, call| try std.testing.expectEqualStrings(id, call.id);
+        } else try std.testing.expectEqual(@as(usize, 0), completion.tool_calls.len);
+    }
+    const rejected = [_]struct { name: []const u8, wire: []const u8, failure: Error }{
+        .{
+            .name = "changed response model on a later content chunk",
+            .wire = "data: {\"id\":\"chat-r1\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"}}]}\n\n" ++
+                "data: {\"id\":\"chat-r1\",\"model\":\"other-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"}}]}\n\n",
+            .failure = error.ConflictingIdentity,
+        },
+        .{
+            .name = "changed response id on the final usage trailer",
+            .wire = "data: {\"id\":\"chat-r2\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"}}]}\n\n" ++
+                "data: {\"id\":\"chat-r2\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" ++
+                "data: {\"id\":\"chat-r2-other\",\"model\":\"resolved-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1,\"total_tokens\":6}}\n\n",
+            .failure = error.ConflictingIdentity,
+        },
+        .{
+            .name = "changed response model on the final usage trailer",
+            .wire = "data: {\"id\":\"chat-r3\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"}}]}\n\n" ++
+                "data: {\"id\":\"chat-r3\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" ++
+                "data: {\"id\":\"chat-r3\",\"model\":\"other-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1,\"total_tokens\":6}}\n\n",
+            .failure = error.ConflictingIdentity,
+        },
+        .{
+            .name = "changed tool call id for the same index",
+            .wire = "data: {\"id\":\"chat-r4\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n" ++
+                "data: {\"id\":\"chat-r4\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-b\",\"function\":{\"arguments\":\"}\"}}]}}]}\n\n",
+            .failure = error.ConflictingIdentity,
+        },
+        .{
+            .name = "duplicate tool call index in one delta for two calls",
+            .wire = "data: {\"id\":\"chat-r5\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}},{\"index\":0,\"id\":\"call-b\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n",
+            .failure = error.ConflictingIdentity,
+        },
+        .{
+            .name = "late tool call sharing index zero after finish_reason",
+            .wire = "data: {\"id\":\"chat-r6\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" ++
+                "data: {\"id\":\"chat-r6\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-late\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            .failure = error.InconsistentFinishReason,
+        },
+        .{
+            .name = "decreased completion count between progress chunks",
+            .wire = "data: {\"id\":\"chat-r7\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" ++
+                "data: {\"id\":\"chat-r7\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"b\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1,\"total_tokens\":11}}\n\n",
+            .failure = error.ConflictingIdentity,
+        },
+        .{
+            .name = "changed completion count after final usage",
+            .wire = "data: {\"id\":\"chat-r8\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1,\"total_tokens\":11}}\n\n" ++
+                "data: {\"id\":\"chat-r8\",\"model\":\"resolved-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n",
+            .failure = error.ConflictingIdentity,
+        },
+        .{
+            .name = "lower total_tokens between progress chunks",
+            .wire = "data: {\"id\":\"chat-r9\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}],\"usage\":{\"total_tokens\":13}}\n\n" ++
+                "data: {\"id\":\"chat-r9\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"b\"}}],\"usage\":{\"total_tokens\":12}}\n\n",
+            .failure = error.ConflictingIdentity,
+        },
+        .{
+            .name = "empty response id stays an invalid chunk",
+            .wire = "data: {\"id\":\"\",\"model\":\"resolved-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            .failure = error.InvalidChunk,
+        },
+    };
+    for (rejected) |case| {
+        errdefer std.debug.print("rejected fixture failed: {s}\n", .{case.name});
+        var source = std.Io.Reader.fixed(case.wire);
+        try std.testing.expectError(case.failure, consume_stream(alloc, &source, test_tool_request(), .{}, null, &cancelled, null));
+    }
+}
+
 test "chat completions reducer caps events content identities arguments tools and nesting" {
     const alloc = std.testing.allocator;
     for ([_]struct { limits: Limits, chunk: []const u8, failure: Error }{

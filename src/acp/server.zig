@@ -3532,15 +3532,18 @@ fn promptWorkerMain(active: *ActivePrompt) void {
         active.v2_input_id,
         if (active.command) |command| .{ .command = command } else .turn,
         active.launch_sign_in_failure,
-    ) catch |err| .{
-        .rpc_error = .{
-            .code = ErrorCode.internal_error,
-            // A storage fault is named (D29); the wasm host keeps the error name.
-            .message = if (active.state.sessions_v2 != null)
-                sessions.v2StorageFaultMessage("Session could not be saved", err) orelse @errorName(err)
-            else
-                @errorName(err),
-        },
+    ) catch |err| blk: {
+        if (prompt_handler.streamRejectionRpcError(err)) |rpc_error| break :blk .{ .rpc_error = rpc_error };
+        break :blk .{
+            .rpc_error = .{
+                .code = ErrorCode.internal_error,
+                // A storage fault is named (D29); the wasm host keeps the error name.
+                .message = if (active.state.sessions_v2 != null)
+                    sessions.v2StorageFaultMessage("Session could not be saved", err) orelse @errorName(err)
+                else
+                    @errorName(err),
+            },
+        };
     };
     const finished_steering: ?libfx_steering.Finished = if (active.state.active_session) |*session| blk: {
         session.session_write_mutex.lockUncancelable(io_mod.getIo());
