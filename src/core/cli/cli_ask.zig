@@ -2082,6 +2082,12 @@ fn runWithParsedOptions(
             }
             return 1;
         }
+        if (err == error.InvalidProfileConfiguration) {
+            if (options.json_output or options.stream_events) {
+                try writeErrorResultOutput(alloc, deps, options.stream_events, @errorName(err), 1);
+            }
+            return 1;
+        }
         if (err == error.OneOffSessionNotResumable and !options.json_output) {
             try deps.write_stderr(
                 deps.stderr_ctx,

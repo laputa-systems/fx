@@ -4364,7 +4364,7 @@ pub const Runtime = struct {
         return ask(self.child_runner.context);
     }
 
-    fn setChildWorktree(self: *Runtime, child_id: []const u8, enabled: bool) void {
+    fn setChildWorktree(self: *Runtime, child_id: []const u8, enabled: bool) !void {
         self.worktree_mutex.lockUncancelable(io_mod.getIo());
         defer self.worktree_mutex.unlock(io_mod.getIo());
         if (!enabled) {
@@ -4372,10 +4372,9 @@ pub const Runtime = struct {
             return;
         }
         if (self.worktree_children.contains(child_id)) return;
-        const key = self.alloc.dupe(u8, child_id) catch return;
-        self.worktree_children.put(self.alloc, key, {}) catch {
-            self.alloc.free(key);
-        };
+        const key = try self.alloc.dupe(u8, child_id);
+        errdefer self.alloc.free(key);
+        try self.worktree_children.put(self.alloc, key, {});
     }
 
     fn childUsesWorktree(self: *Runtime, child_id: []const u8) bool {
@@ -4522,7 +4521,7 @@ pub const Runtime = struct {
                     }
                     // The new work's spawn line writes the rule.
                     if (message.report) |rule| try registry.setReportRule(child.id, rule);
-                    self.setChildWorktree(child.id, message.worktree);
+                    try self.setChildWorktree(child.id, message.worktree);
                     const started = try registry.startPersistentWork(
                         alloc,
                         message.agent,
@@ -4545,7 +4544,7 @@ pub const Runtime = struct {
                 }
                 const child_id = try session_store.generateSessionId(alloc);
                 defer alloc.free(child_id);
-                self.setChildWorktree(child_id, message.worktree);
+                try self.setChildWorktree(child_id, message.worktree);
                 registry.appendPersistent(
                     alloc,
                     child_id,
