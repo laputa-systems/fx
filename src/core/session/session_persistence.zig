@@ -98,7 +98,6 @@ pub const SessionPickerScope = session_catalog.Scope;
 pub const ResumeHandoffIntent = enum {
     none,
     requested,
-    upgrade_requested,
 };
 
 pub const SessionPicker = struct {

@@ -89,7 +89,6 @@ const app_agent_runtime = @import("core/app/app_agent_runtime.zig");
 const skill_loading = @import("core/skills/skill_loading.zig");
 const app_render_runtime = @import("core/app/app_render_runtime.zig");
 const app_session_runtime = @import("core/app/app_session_runtime.zig");
-const app_upgrade_runtime = @import("core/app/app_upgrade_runtime.zig");
 const app_worker_runtime = @import("core/app/app_worker_runtime.zig");
 const app_agents_runtime = @import("core/app/app_agents_runtime.zig");
 const app_monitor_runtime = @import("core/app/app_monitor_runtime.zig");
@@ -176,11 +175,6 @@ const command_admission = @import("core/permissions/command_admission.zig");
 const permission_auto_classifier = @import("core/permissions/auto_classifier.zig");
 const agent_runtime = @import("core/agent/agent_runtime.zig");
 const assistant_presentation = @import("core/agent/assistant_presentation.zig");
-const auto_upgrade = @import("core/upgrade/auto_upgrade.zig");
-const update_target = @import("core/upgrade/update_target.zig");
-
-const compiled_update_channel = update_target.Channel.parse(build_options.update_channel) orelse
-    @compileError("invalid compiled update channel");
 const shell_process_provider = @import("tools/shell/process_provider.zig");
 const process_provider = @import("core/execution/process_provider.zig");
 const terminal_client_runtime = @import("core/terminal/client.zig");
@@ -456,7 +450,6 @@ const App = struct {
     pub const app_version = version;
     pub const host_profile = selected_host_profile;
     pub const input_limits = paste_framing.default_input_limits;
-    pub const build_update_channel = compiled_update_channel;
     pub const build_revision = build_options.git_commit;
     /// fx's own AI Gateway model, for a resume that picks its model as a new
     /// run does (`config_runtime.settingsModelFor`).
@@ -478,7 +471,6 @@ const App = struct {
     const HerdrAppRuntime = builtin_hooks.Runtime(Self);
     const RenderAppRuntime = app_render_runtime.Runtime(Self);
     const SessionAppRuntime = app_session_runtime.Runtime(Self);
-    const UpgradeAppRuntime = app_upgrade_runtime.Runtime(Self);
     const WorkerAppRuntime = app_worker_runtime.Runtime(Self);
     const AgentsAppRuntime = app_agents_runtime.Runtime(Self);
     const MonitorAppRuntime = app_monitor_runtime.Runtime(Self);
@@ -878,7 +870,6 @@ const App = struct {
 
     terminal_client: terminal_client_runtime.Runtime = .{},
 
-    upgrader: auto_upgrade.AutoUpgrade = .{},
     mcp: app_mcp_runtime.State = .{},
     /// What the last `/trust` listed, for `/trust yes` (app_folder_trust_runtime.zig).
     folder_trust: app_folder_trust_runtime.State = .{},
@@ -923,7 +914,6 @@ const App = struct {
     /// a conversation's tools never change while it runs.
     toolbox_behind: config_runtime.tool_placement.Behind = config_runtime.tool_placement.behindToolbox(.{}, &.{}),
     fast_mode: bool = false,
-    auto_upgrade_enabled: bool = true,
     rex_resume_rule_enabled: bool = true,
 
     statusline_context: bool = false,
@@ -1066,7 +1056,6 @@ const App = struct {
                 .provider_order = launch.modifiers.provider_order_override,
                 .provider_strict = launch.modifiers.provider_strict_override,
                 .permission_mode = launch.modifiers.permission_override,
-                .upgrade_relaunch = launch.upgrade_relaunch != null,
             },
         );
         errdefer app.deinit();
@@ -1097,18 +1086,7 @@ const App = struct {
         }
         if (comptime host_profile.durable_sessions or host_profile.js_host_sessions) {
             if (app.requested_resume != null) {
-                const resumed = if (launch.upgrade_relaunch != null)
-                    SessionAppRuntime.resumeRequestedSessionAfterUpgrade(
-                        &app,
-                        &app.main_agent,
-                        app_version,
-                        build_update_channel,
-                        launch.upgrade_relaunch.?.previous_revision orelse "",
-                        build_revision,
-                    )
-                else
-                    SessionAppRuntime.resumeRequestedSession(&app, &app.main_agent);
-                const group_restore = resumed catch |err| {
+                const group_restore = SessionAppRuntime.resumeRequestedSession(&app, &app.main_agent) catch |err| {
                     // Why a v1 session could not be converted, for the exit message (D61).
                     launch.resume_refusal = SessionAppRuntime.conversionRefusal(&app.main_agent, alloc, err);
                     return err;
@@ -1120,15 +1098,10 @@ const App = struct {
                     .on_pick => app.instances.restore_on_pick = true,
                 }
                 SessionAppRuntime.syncTerminalTitle(&app, &app.main_agent);
-            } else if (launch.upgrade_relaunch) |relaunch| {
-                SessionAppRuntime.writeUpgradeNotice(&app, app_version, build_update_channel, relaunch.previous_revision orelse "", build_revision) catch |err|
-                    debug_trace.logf("session", "event=upgrade_notice_unavailable err={s}", .{@errorName(err)});
             } else {
                 SessionAppRuntime.queueInterruptedTurnHint(&app);
             }
         }
-        app.auto_upgrade_enabled = false;
-        if (comptime !host_profile.auto_upgrade) app.auto_upgrade_enabled = false;
         try HostConfigAppRuntime.restore(&app, &app.main_agent, builtin_modes.registry);
         SessionAppRuntime.syncTerminalTitle(&app, &app.main_agent);
         return app;
@@ -1447,41 +1420,6 @@ const App = struct {
         NotificationAppRuntime.dispatchAttentionRequired(self, SessionAppRuntime.activeSessionId(agent), turn_id, kind);
     }
 
-    /// Must be called after init() returns so the AutoUpgrade thread
-    /// captures a pointer to the final App location (not a temporary).
-    pub fn startAutoUpgrade(_: *App) void {
-        return;
-    }
-
-    pub fn applyReadyUpgradeShortcut(_: *App, _: *agents.Agent) !void {
-        return;
-    }
-
-    pub fn prepareResumeHandoffForUpgrade(_: *App, agent: *agents.Agent) !void {
-        try SessionAppRuntime.prepareResumeHandoff(agent);
-    }
-
-    pub fn requestUpgradeRelaunch(
-        _: *App,
-        _: []const u8,
-    ) !void {
-        return;
-    }
-
-    pub fn requestResumeHandoffForUpgrade(_: *App, agent: *agents.Agent) void {
-        SessionAppRuntime.requestUpgradeResumeHandoff(agent);
-    }
-
-    pub fn cancelResumeHandoffForUpgrade(_: *App, agent: *agents.Agent) void {
-        SessionAppRuntime.cancelUpgradeResumeHandoff(agent);
-    }
-
-    pub fn takeUpgradeRelaunchRequest(
-        _: *App,
-    ) ?auto_upgrade.RelaunchRequest {
-        return null;
-    }
-
     /// Reads `--control-key-fd` once, before the app starts: a start can run
     /// twice, and the fd is closed after the read.
     pub fn readControlKeyInput(alloc: std.mem.Allocator, modifiers: *cli_surface.LaunchModifiers) !void {
@@ -1489,12 +1427,6 @@ const App = struct {
         const fd = modifiers.control_key_fd orelse return;
         if (modifiers.control_key_input != null) return;
         modifiers.control_key_input = try app_control_runtime.readKeyInputAtStartup(alloc, fd);
-    }
-
-    /// The control dir's handoff to the fx an upgrade relaunch starts.
-    pub fn takeControlHandoff(self: *App) app_control_runtime.HandoffResult {
-        if (comptime host_target.is_wasm) return .off;
-        return ControlAppRuntime.prepareHandoff(self);
     }
 
     pub fn takeSessionFolderRelaunch(self: *App) ?app_session_runtime.FolderRelaunch {
@@ -1510,7 +1442,7 @@ const App = struct {
     /// thread blocked on the network or a disk scan cannot hold the prompt.
     /// The caller must end the process without further teardown; the returned
     /// handoff is owned by the caller.
-    pub fn shutdownForProcessExit(self: *App, upgrade: ?app_entry_runtime.Upgrade) app_session_runtime.ShutdownOutcome {
+    pub fn shutdownForProcessExit(self: *App) app_session_runtime.ShutdownOutcome {
         // The process ends here, so every session closed below reports exit, whatever brought it here. A hangup
         // closes without setting should_exit, and its SessionEnd hooks would otherwise run as a switch.
         self.should_exit = true;
@@ -1548,9 +1480,6 @@ const App = struct {
         InputAppRuntime.endLatePasteForExit(self);
         var resume_line_buffer: [512]u8 = undefined;
         const resume_id = self.exitResumeId();
-        var restart_arena = std.heap.ArenaAllocator.init(self.alloc);
-        defer restart_arena.deinit();
-        const restart = app_entry_runtime.deadlineRestart(restart_arena.allocator(), upgrade, resume_id, main_agent.session_persistence.shutdown_failure);
         // One deadline bounds the whole exit. Each wait below ends by its
         // handover, and past it the closer cuts the exit: it saves and stops,
         // and the turn this exit did not finish stays open for the next
@@ -1563,7 +1492,6 @@ const App = struct {
             .owed_notices = owed_notices,
             .dropped_prompts = dropped_prompts,
             .resume_line = if (resume_id) |id| ui_render.formatOwnResumeHandoff(&resume_line_buffer, id) catch null else null,
-            .restart = restart,
         });
         const handover_ms = closer.exitHandoverMs() orelse io_mod.awakeMilliTimestamp();
         if (comptime !host_target.is_wasm) {
@@ -3729,8 +3657,7 @@ const App = struct {
     }
 
     /// Must be called after init() returns so the loader thread captures
-    /// a pointer to the final App location (not a temporary). Same hazard
-    /// as `startAutoUpgrade` above.
+    /// a pointer to the final App location (not a temporary).
     pub fn startFileIndex(self: *App) void {
         WorkspaceAppRuntime.startFileIndex(self);
     }
@@ -5934,8 +5861,6 @@ fn needsEarlyThreadedIo(args: []const [:0]const u8) bool {
         std.mem.eql(u8, command, "logout") or
         std.mem.eql(u8, command, "teams") or
         std.mem.eql(u8, command, "provider") or
-        std.mem.eql(u8, command, "upgrade") or
-        std.mem.eql(u8, command, "update") or
         // Resolve a stored credential, which reads the platform key store out of process.
         std.mem.eql(u8, command, "status") or
         std.mem.eql(u8, command, "doctor") or
@@ -5949,12 +5874,10 @@ fn needsEarlyThreadedIo(args: []const [:0]const u8) bool {
         std.mem.eql(u8, command, "mods");
 }
 
-test "auth and upgrade commands use early threaded io without full entry config" {
-    const args = &.{@as([:0]const u8, "upgrade")};
+test "auth commands use early threaded io without full entry config" {
+    const args = &.{@as([:0]const u8, "slack")};
     try std.testing.expect(!needsFullEntryConfig(args));
     try std.testing.expect(needsEarlyThreadedIo(args));
-    try std.testing.expect(needsEarlyThreadedIo(&.{@as([:0]const u8, "update")}));
-    try std.testing.expect(needsEarlyThreadedIo(&.{@as([:0]const u8, "slack")}));
     try std.testing.expect(needsEarlyThreadedIo(&.{@as([:0]const u8, "login")}));
     try std.testing.expect(needsEarlyThreadedIo(&.{@as([:0]const u8, "logout")}));
     try std.testing.expect(needsEarlyThreadedIo(&.{@as([:0]const u8, "teams")}));
@@ -7283,8 +7206,6 @@ fn fullEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
     return .{
         .version = version,
         .revision = build_options.git_commit,
-        .build_number = build_options.build_number,
-        .build_channel = compiled_update_channel,
         .auth_mode = auth_mode,
         .command_catalog = builtin_commands.topLevelRegistry(),
         .default_model = builtin_gateway.default_model,
@@ -7322,8 +7243,6 @@ fn localEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
     return .{
         .version = version,
         .revision = build_options.git_commit,
-        .build_number = build_options.build_number,
-        .build_channel = compiled_update_channel,
         .auth_mode = auth_mode,
         .command_catalog = builtin_commands.topLevelRegistry(),
         .default_model = builtin_gateway.default_model,
@@ -7361,8 +7280,6 @@ fn emptyEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
     return .{
         .version = version,
         .revision = build_options.git_commit,
-        .build_number = build_options.build_number,
-        .build_channel = compiled_update_channel,
         .auth_mode = auth_mode,
         .command_catalog = builtin_commands.topLevelRegistry(),
         .default_model = "",
@@ -8863,7 +8780,6 @@ test {
     _ = @import("core/skills/skill_loading.zig");
     _ = @import("core/app/app_session_runtime.zig");
     _ = @import("core/session/session_persistence.zig");
-    _ = @import("core/app/app_upgrade_runtime.zig");
     _ = @import("core/app/app_worker_runtime.zig");
     _ = @import("ui/event_loop.zig");
     _ = @import("ui/loop_timeout.zig");
@@ -8882,7 +8798,6 @@ test {
     _ = @import("ui/render_engine/viewport_selection.zig");
     _ = @import("core/agent/assistant_presentation.zig");
     _ = @import("core/agent/presentation/inline_render.zig");
-    _ = @import("core/upgrade/auto_upgrade.zig");
     _ = @import("core/cli/cli_ask.zig");
     _ = @import("core/cli/cli_replay.zig");
     _ = @import("core/cli/cli_surface.zig");
@@ -9102,8 +9017,6 @@ test {
     _ = @import("tools/skills/skill_search.zig");
     _ = @import("tools/capabilities/capability_search.zig");
     _ = @import("tools/capabilities/toolbox.zig");
-    _ = @import("core/upgrade/upgrade_helpers.zig");
-    _ = @import("core/upgrade/upgrade_runtime.zig");
     _ = @import("core/shared/types.zig");
     _ = @import("core/gateway_endpoint/gateway_endpoint.zig");
     _ = @import("core/input/composer_history.zig");

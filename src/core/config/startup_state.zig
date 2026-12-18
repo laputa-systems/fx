@@ -26,7 +26,6 @@ const skill_runtime = @import("../skills/skill_runtime.zig");
 const env_secrets = @import("env_secrets.zig");
 const themes = @import("../themes/themes.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const notification_sound = @import("../notifications/sound.zig");
 const tool_result_limits = @import("../tooling/tool_result_limits.zig");
 const compactor = @import("../compactor/compactor.zig");
@@ -106,9 +105,7 @@ pub const StartupState = struct {
     fast_mode_source: config_runtime.ConfigSource = .compiled_default,
     slash_menu_categories: bool = true,
     collapse_tool_calls: bool = false,
-    auto_upgrade: bool = true,
     rex_resume_rule: bool = true,
-    update_channel: update_target.Channel = .stable,
     prompt_history_enabled: bool = true,
     prompt_history_store_allowed: bool = true,
     config_diagnostics: []config_runtime.ConfigDiagnostic = &.{},
@@ -392,7 +389,6 @@ pub const StartupStatus = struct {
     auth: auth_runtime.StatusSnapshot = .{},
     permission_mode: PermissionMode,
     agent_step_limit: usize,
-    update_channel: update_target.Channel = .stable,
     config_diagnostics: []config_runtime.ConfigDiagnostic = &.{},
     /// Resolved `experimental.hooks`; `fx status` and `fx doctor` report the hooks state with it.
     experimental_hooks: bool = false,
@@ -555,7 +551,6 @@ pub fn loadLibfxStartupState(
         .permission_mode = .auto,
         .agent_step_limit = default_agent_step_limit,
         .context_enabled = false,
-        .auto_upgrade = false,
         .rex_resume_rule = false,
         .prompt_history_enabled = false,
         .prompt_history_store_allowed = false,
@@ -664,7 +659,6 @@ pub fn loadStartupStatusWithAuthMode(
         .auth = auth_status,
         .permission_mode = loadPermissionMode(settings.permission_mode),
         .agent_step_limit = loadAgentStepLimit(default_agent_step_limit, settings.max_agent_steps),
-        .update_channel = settings.update_channel orelse .stable,
         .config_diagnostics = detailed.diagnostics,
         .experimental_hooks = settings.experimental_hooks orelse false,
     };
@@ -984,9 +978,7 @@ pub fn resolveSettings(alloc: Allocator, state: *StartupState, detailed: *const 
     state.ultrafast_mode_source = detailed.sources.ultrafast_mode;
     state.slash_menu_categories = settings.slash_menu_categories orelse true;
     state.collapse_tool_calls = settings.collapse_tool_calls orelse false;
-    state.auto_upgrade = settings.auto_upgrade orelse true;
     state.rex_resume_rule = settings.rex_resume_rule orelse true;
-    state.update_channel = settings.update_channel orelse .stable;
     state.theme = if (settings.theme) |value| try alloc.dupe(u8, value) else null;
     state.theme_setting_source = detailed.sources.theme;
     state.effort = settings.effort orelse .auto;

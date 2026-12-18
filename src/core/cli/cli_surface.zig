@@ -69,7 +69,6 @@ const session_adapter = @import("../session/session_adapter.zig");
 const child_env = @import("../child_env/child_env.zig");
 const skill_contract = @import("../skills/skill_contract.zig");
 const types = @import("../shared/types.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const test_builtin_gateway = if (builtin.is_test)
     @import("../../builtins/gateway.zig")
 else
@@ -119,7 +118,6 @@ pub const Command = union(enum) {
     resume_session: ResumeInvocation,
     credits: []const [:0]const u8,
     usage: []const [:0]const u8,
-    upgrade: []const [:0]const u8,
     replay: []const [:0]const u8,
     workspace: []const [:0]const u8,
     config: []const [:0]const u8,
@@ -131,25 +129,13 @@ pub const Command = union(enum) {
 const ResumeInvocation = struct {
     args: []const [:0]const u8,
     top_level_alias: bool = false,
-    /// Set for `fx resume`, which only the upgrade relaunch may still use: an
-    /// older fx that installs this version restarts it with
-    /// `fx resume <id> --upgrade-relaunch`.
+    /// Set for `fx resume`, which was removed.
     legacy_command: bool = false,
 };
 
 /// Prefix of the removed `--resume-<id>` alias, matched only to explain the
 /// replacement.
 const resume_id_alias_prefix = "--resume-";
-pub const upgrade_relaunch_arg = "--upgrade-relaunch";
-
-pub const UpgradeRelaunch = struct {
-    previous_revision: ?[]u8 = null,
-
-    pub fn deinit(self: *UpgradeRelaunch, alloc: Allocator) void {
-        if (self.previous_revision) |revision| alloc.free(revision);
-        self.* = undefined;
-    }
-};
 
 // `-r` is the short form of `--resume`. Given no value, either one opens the
 // session picker; given `last` or an ID, it resumes that session.
@@ -285,7 +271,6 @@ fn relaunchWord(alloc: Allocator, name: []const u8, value: ?[]const u8, add_dir:
 
 pub const InteractiveLaunch = struct {
     requested_resume: ?ResumeTarget = null,
-    upgrade_relaunch: ?UpgradeRelaunch = null,
     modifiers: LaunchModifiers = .{},
     /// Why the session the launch resumes could not be converted from v1
     /// (D61), for the message the launch exits with. Owned.
@@ -297,7 +282,6 @@ pub const InteractiveLaunch = struct {
     pub fn deinit(self: *InteractiveLaunch, alloc: Allocator) void {
         if (self.resume_refusal) |reason| alloc.free(reason);
         if (self.requested_resume) |*target| target.deinit(alloc);
-        if (self.upgrade_relaunch) |*relaunch| relaunch.deinit(alloc);
         self.modifiers.deinit(alloc);
         if (self.initial_prompt) |prompt| alloc.free(prompt);
         self.* = undefined;
@@ -319,10 +303,7 @@ const version_usage = "usage: fx --version\n";
 pub const Config = struct {
     version: []const u8 = "",
     revision: []const u8 = "",
-    /// The build's number on main, or 0 when unknown
-    /// (`update_target.CurrentBuild.build`).
-    build_number: u32 = 0,
-    build_channel: update_target.Channel = .stable,
+    /// The build's number on main, or 0 when unknown.
     auth_mode: credentials.AuthMode = .local,
     command_catalog: CommandCatalog,
     default_model: []const u8,
@@ -409,11 +390,6 @@ fn pickLoginProviderDefault(_: ?*anyopaque, alloc: Allocator) !LoginProviderChoi
     const index = picked orelse return .cancelled;
     return .{ .chosen = provider_catalog.parse(slugs[index]).? };
 }
-
-const UpgradeOptions = struct {
-    format: output_contracts.OutputFormat = .text,
-    channel: ?update_target.Channel = null,
-};
 
 const SessionListOptions = struct {
     format: output_contracts.OutputFormat = .text,
@@ -713,8 +689,7 @@ fn parseLaunchFlags(alloc: Allocator, args: []const [:0]const u8, mode: LaunchFl
         const value = match.value orelse "";
         const flag_id = launch_flag_ids[match.index].?;
         // The control flags are not kept for a restart in a session's folder:
-        // its key fd is read and closed at startup. An upgrade relaunch hands
-        // the control dir over itself (`app_control_runtime.prepareHandoff`).
+        // its key fd is read and closed at startup.
         if (flag_id != .instances and flag_id != .control_dir and flag_id != .control_key_fd) {
             const path_flag = flag_id == .add_dir;
             if (path_flag and launch_folder == null and !std.Io.Dir.path.isAbsolute(value)) {
@@ -1002,7 +977,6 @@ pub fn parse(command_catalog: CommandCatalog, args: []const [:0]const u8) Comman
         },
         'u' => {
             if (command_specs.matchesTopLevel(command_catalog, command, .usage)) return .{ .usage = args[1..] };
-            if (command_specs.matchesTopLevel(command_catalog, command, .upgrade)) return .{ .upgrade = args[1..] };
         },
         'w' => {
             if (command_specs.matchesTopLevel(command_catalog, command, .workspace)) return .{ .workspace = args[1..] };
@@ -1057,22 +1031,9 @@ pub fn parseInteractiveLaunch(
         } },
         .resume_session => |invocation| {
             const resume_args = invocation.args;
-            const has_upgrade_relaunch = !invocation.top_level_alias and
-                resume_args.len >= 2 and
-                std.mem.eql(u8, resume_args[1], upgrade_relaunch_arg);
-            if (has_upgrade_relaunch and resume_args.len > 3) return error.InvalidResumeArgs;
-            if (invocation.legacy_command and !has_upgrade_relaunch) return error.RemovedResumeCommand;
-            var upgrade_relaunch: ?UpgradeRelaunch = null;
-            errdefer if (upgrade_relaunch) |*relaunch| relaunch.deinit(alloc);
-            if (has_upgrade_relaunch) {
-                const previous_revision = if (resume_args.len == 3) revision: {
-                    if (!update_target.isValidRevision(resume_args[2])) return error.InvalidResumeArgs;
-                    break :revision try alloc.dupe(u8, resume_args[2]);
-                } else null;
-                upgrade_relaunch = .{ .previous_revision = previous_revision };
-            }
-            const resume_line = if (has_upgrade_relaunch) resume_args[0..1] else resume_args;
-            const head_len = if (has_upgrade_relaunch) resume_line.len else resumeHeadLen(resume_line, invocation.top_level_alias);
+            if (invocation.legacy_command) return error.RemovedResumeCommand;
+            const resume_line = resume_args;
+            const head_len = resumeHeadLen(resume_line, invocation.top_level_alias);
             var prompt: ?[]const u8 = null;
             if (resume_line.len > head_len) {
                 // Launch flags may follow the resume word and its target, as in
@@ -1120,11 +1081,8 @@ pub fn parseInteractiveLaunch(
             );
             errdefer target.deinit(alloc);
             const initial_prompt: ?[]u8 = if (prompt) |text| try alloc.dupe(u8, text) else null;
-            const relaunch = upgrade_relaunch;
-            upgrade_relaunch = null;
             return .{ .interactive = .{
                 .requested_resume = target,
-                .upgrade_relaunch = relaunch,
                 .modifiers = global_args.takeModifiers(),
                 .initial_prompt = initial_prompt,
             } };
@@ -1905,15 +1863,9 @@ fn runNonInteractiveWithDeps(
             try writeStderr(deps, version_usage);
             return usage_failure;
         }
-        var line_buf: [update_target.max_version_label_bytes + 1]u8 = undefined;
-        const build: update_target.CurrentBuild = .{
-            .channel = cfg.build_channel,
-            .version = cfg.version,
-            .revision = cfg.revision,
-        };
-        const label = try build.writeVersionLabel(line_buf[0..update_target.max_version_label_bytes]);
-        line_buf[label.len] = '\n';
-        try writeStdout(deps, line_buf[0 .. label.len + 1]);
+        const line = try alloc.print("{s}\n", .{cfg.version});
+        defer alloc.free(line);
+        try writeStdout(deps, line);
         return .handled_success;
     }
 
@@ -2051,11 +2003,7 @@ fn runNonInteractiveWithDeps(
             );
             defer mcp_inspection.deinit(alloc);
 
-            var snapshot = statusSnapshotFromStartupWithBuild(startup, .{
-                .channel = cfg.build_channel,
-                .version = cfg.version,
-                .revision = cfg.revision,
-            }, mcp_inspection.profile_diagnostic);
+            var snapshot = statusSnapshotFromStartupWithBuild(startup, cfg.revision, mcp_inspection.profile_diagnostic);
             snapshot.mcp = localMcpView(&mcp_inspection);
             snapshot.provider_endpoint = startup.provider_endpoint;
             snapshot.modes = statusModes(cfg.mode_registry, snapshot.permission_mode);
@@ -2441,10 +2389,6 @@ fn runNonInteractiveWithDeps(
         },
         .usage => {
             try writeStderr(deps, "fx usage: unavailable in this build profile\n");
-            return .handled_failure;
-        },
-        .upgrade => {
-            try writeStderr(deps, "fx upgrade: unavailable in this build profile\n");
             return .handled_failure;
         },
         .completion => |rest| {
@@ -2906,16 +2850,12 @@ fn writeStatusJsonLine(alloc: Allocator, deps: RunDeps, snapshot: output_contrac
 }
 
 fn statusSnapshotFromStartup(startup: startup_state.StartupStatus) output_contracts.StatusSnapshot {
-    return statusSnapshotFromStartupWithBuild(startup, .{
-        .channel = .stable,
-        .version = "",
-        .revision = "",
-    }, .clear);
+    return statusSnapshotFromStartupWithBuild(startup, "", .clear);
 }
 
 fn statusSnapshotFromStartupWithBuild(
     startup: startup_state.StartupStatus,
-    build: update_target.CurrentBuild,
+    build_revision: []const u8,
     mcp_config_diagnostic: mcp_contract.ProfileConfigDiagnostic,
 ) output_contracts.StatusSnapshot {
     return .{
@@ -2931,9 +2871,7 @@ fn statusSnapshotFromStartupWithBuild(
         .session_permission_grants = 0,
         .agent_step_limit = startup.agent_step_limit,
         .ultrafast_requested = startup.ultrafast_mode,
-        .update_channel = startup.update_channel.label(),
-        .build_channel = build.channel.label(),
-        .build_revision = build.revision,
+        .build_revision = build_revision,
         .mcp_config_error = switch (mcp_config_diagnostic) {
             .clear, .warning => null,
             .failed => |err| @errorName(err),
@@ -3843,7 +3781,6 @@ fn parsedOptions(kind: TopLevelKind) ?command_specs.PackedOptionList {
         .login => builtin_commands.login_options,
         .logout => builtin_commands.google_logout_options,
         .usage => builtin_commands.usage_options,
-        .upgrade => builtin_commands.upgrade_options,
         .workspace => builtin_commands.workspace_options,
         .hook => builtin_commands.hook_parse_options,
         .config => builtin_commands.config_parse_options,
@@ -3964,9 +3901,6 @@ fn commandParser(kind: TopLevelKind, docs: command_specs.PackedOptionList, args:
 }
 
 test "argsContainJson uses cli_flags and skips flag values and operands after --" {
-    try std.testing.expect(!argsContainJson(.upgrade, &.{ "--channel", "--json" }));
-    try std.testing.expect(argsContainJson(.upgrade, &.{ "--channel", "dev", "--json" }));
-    try std.testing.expect(!argsContainJson(.upgrade, &.{ "--", "--json" }));
     try std.testing.expect(!argsContainJson(.sessions, &.{ "--cursor", "--json" }));
     try std.testing.expect(argsContainJson(.config, &.{ "list", "--json" }));
     try std.testing.expect(!argsContainJson(.config, &.{ "set", "model", "--", "--json" }));
@@ -4778,7 +4712,6 @@ fn commandFailureMessage(err: anyerror) ?[]const u8 {
         error.InvalidSessionInfoArgs,
         error.InvalidSessionStatusArgs,
         error.InvalidResumeArgs,
-        error.InvalidUpgradeArgs,
         error.InvalidConfigArgs,
         error.InvalidThemeArgs,
         error.InvalidSlackArguments,
@@ -5806,7 +5739,6 @@ fn runDoctor(alloc: Allocator, cfg: Config, deps: RunDeps, opts: DoctorOptions) 
         mcp_inspection.snapshot.configuration_issues,
         .{
             .version = cfg.version,
-            .channel = cfg.build_channel.label(),
             .skill_root_policy = cfg.skill_root_policy,
             .summarize_hooks = deps.summarize_hooks,
             .areas = opts.areas,
@@ -6040,40 +5972,6 @@ fn writeDoctorReport(alloc: Allocator, deps: RunDeps, snapshot: output_contracts
     });
     defer alloc.free(text);
     try writeFormattedOutput(deps, text, format);
-}
-
-const UpgradeFlag = enum { channel, json };
-const upgrade_flag_ids = cli_flags.idTable(UpgradeFlag, builtin_commands.upgrade_options);
-
-/// On a `--channel` value that names no channel, sets `rejected_channel` to it,
-/// borrowed from `args`.
-fn parseUpgradeArgs(args: []const [:0]const u8, rejected_channel: *?[]const u8) !UpgradeOptions {
-    var options = UpgradeOptions{};
-    var parser: cli_flags.Parser = .init(builtin_commands.upgrade_options, args);
-    while (parser.next() catch return error.InvalidUpgradeArgs) |item| switch (item) {
-        .positional => return error.InvalidUpgradeArgs,
-        .option => |match| switch (upgrade_flag_ids[match.index].?) {
-            .channel => options.channel = update_target.Channel.parse(match.value.?) orelse {
-                rejected_channel.* = match.value.?;
-                return error.InvalidUpgradeArgs;
-            },
-            .json => options.format = .json,
-        },
-    };
-    return options;
-}
-
-/// The line `fx upgrade --channel` prints after saving, so the user knows the
-/// channel persists and where. Caller owns the result.
-fn channelSavedLine(
-    alloc: Allocator,
-    channel: update_target.Channel,
-    outcome: config_runtime.CommitOutcome,
-) ![]u8 {
-    return switch (outcome) {
-        .unchanged => alloc.print("Release channel is already {s}.\n", .{channel.label()}),
-        .committed => alloc.print("Release channel set to {s} in {s}/settings.json.\n", .{ channel.label(), profile_paths.displayRoot() }),
-    };
 }
 
 const SessionListFlag = enum { live, all, limit, cursor, json };
@@ -6666,13 +6564,11 @@ test "parse recognizes every top-level command and preserves unknown commands" {
         .usage => |rest| try std.testing.expectEqual(@as(usize, 2), rest.len),
         else => return error.TestExpectedEqual,
     }
-    switch (parse(command_catalog, &.{@constCast("upgrade")})) {
-        .upgrade => |rest| try std.testing.expectEqual(@as(usize, 0), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("update"), @constCast("--channel"), @constCast("dev") })) {
-        .upgrade => |rest| try std.testing.expectEqual(@as(usize, 2), rest.len),
-        else => return error.TestExpectedEqual,
+    inline for (.{ "upgrade", "update" }) |retired| {
+        switch (parse(command_catalog, &.{@constCast(retired)})) {
+            .unknown => |value| try std.testing.expectEqualStrings(retired, value),
+            else => return error.TestExpectedEqual,
+        }
     }
     switch (parse(command_catalog, &.{ @constCast("replay"), @constCast("tape") })) {
         .replay => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
@@ -7116,83 +7012,6 @@ test "parse local surface args accepts only json" {
     try std.testing.expectError(error.InvalidLocalSurfaceArgs, parseLocalSurfaceArgs(&.{@constCast("--wat")}));
 }
 
-test "parse upgrade args accepts a remembered release channel" {
-    var rejected: ?[]const u8 = null;
-    const defaults = try parseUpgradeArgs(&.{}, &rejected);
-    try std.testing.expectEqual(output_contracts.OutputFormat.text, defaults.format);
-    try std.testing.expect(defaults.channel == null);
-
-    const selected = try parseUpgradeArgs(&.{
-        @constCast("--channel"),
-        @constCast("dev"),
-        @constCast("--json"),
-    }, &rejected);
-    try std.testing.expectEqual(output_contracts.OutputFormat.json, selected.format);
-    try std.testing.expectEqual(update_target.Channel.dev, selected.channel.?);
-
-    const stable = try parseUpgradeArgs(&.{@constCast("--channel=stable")}, &rejected);
-    try std.testing.expectEqual(update_target.Channel.stable, stable.channel.?);
-    try std.testing.expect(rejected == null);
-
-    try std.testing.expectError(
-        error.InvalidUpgradeArgs,
-        parseUpgradeArgs(&.{ @constCast("--channel"), @constCast("nightly") }, &rejected),
-    );
-    try std.testing.expectEqualStrings("nightly", rejected.?);
-
-    rejected = null;
-    const last = try parseUpgradeArgs(&.{ "--channel=dev", "--channel", "stable" }, &rejected);
-    try std.testing.expectEqual(update_target.Channel.stable, last.channel.?);
-}
-
-test "upgrade channel saved line says whether the file changed" {
-    const alloc = std.testing.allocator;
-    const set = try channelSavedLine(alloc, .dev, .{ .committed = .{ .scope = .user } });
-    defer alloc.free(set);
-    try std.testing.expectEqualStrings("Release channel set to dev in ~/.fx/settings.json.\n", set);
-
-    const same = try channelSavedLine(alloc, .stable, .unchanged);
-    defer alloc.free(same);
-    try std.testing.expectEqualStrings("Release channel is already stable.\n", same);
-}
-
-test "runIfRequested names an upgrade channel that does not exist" {
-    var capture = CaptureOutput.init(std.testing.allocator);
-    defer capture.deinit();
-
-    const result = try runIfRequestedWithDeps(
-        std.testing.allocator,
-        &.{ @constCast("upgrade"), @constCast("--channel=nightly") },
-        testConfig(),
-        capture.deps(),
-    );
-    try std.testing.expectEqual(usage_failure, result);
-    try std.testing.expectEqualStrings("", capture.stdout.written());
-    try std.testing.expect(std.mem.startsWith(
-        u8,
-        capture.stderr.written(),
-        "fx upgrade: invalid value for --channel: nightly\nusage: fx upgrade",
-    ));
-}
-
-test "runIfRequested reports bad upgrade arguments as json with --json" {
-    var capture = CaptureOutput.init(std.testing.allocator);
-    defer capture.deinit();
-
-    const result = try runIfRequestedWithDeps(
-        std.testing.allocator,
-        &.{ @constCast("upgrade"), @constCast("--json"), @constCast("--channel=nightly") },
-        testConfig(),
-        capture.deps(),
-    );
-    try std.testing.expectEqual(usage_failure, result);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"upgrade\",\"error\":\"invalid arguments\",\"code\":\"InvalidUpgradeArgs\"}\n",
-        capture.stdout.written(),
-    );
-    try std.testing.expectEqualStrings("", capture.stderr.written());
-}
-
 test "parse session list args supports bounded canonical pagination" {
     const empty = try parseSessionListArgs(&.{});
     try std.testing.expectEqual(output_contracts.OutputFormat.text, empty.format);
@@ -7579,55 +7398,6 @@ test "runIfRequested refuses a resume folder outside the profile with a usage er
     try std.testing.expectEqualStrings("", capture.stdout.written());
 }
 
-test "parseInteractiveLaunch accepts legacy and revision-bearing upgrade relaunches" {
-    const alloc = std.testing.allocator;
-    const command_catalog = testCommandCatalog();
-    const revision = "abcdef0123456789abcdef0123456789abcdef01";
-
-    const cases = [_]struct {
-        args: []const [:0]const u8,
-        expected_revision: ?[]const u8,
-    }{
-        .{
-            .args = &.{ @constCast("resume"), @constCast("session-123"), @constCast("--upgrade-relaunch") },
-            .expected_revision = null,
-        },
-        .{
-            .args = &.{ @constCast("resume"), @constCast("session-123"), @constCast("--upgrade-relaunch"), @constCast(revision) },
-            .expected_revision = revision,
-        },
-    };
-
-    for (cases) |case| {
-        const parsed = try parseInteractiveLaunch(alloc, case.args, command_catalog);
-        switch (parsed) {
-            .interactive => |value| {
-                var launch = value;
-                defer launch.deinit(alloc);
-                const relaunch = launch.upgrade_relaunch orelse return error.TestExpectedUpgradeRelaunch;
-                if (case.expected_revision) |expected| {
-                    try std.testing.expectEqualStrings(expected, relaunch.previous_revision.?);
-                } else try std.testing.expect(relaunch.previous_revision == null);
-            },
-            .noninteractive => |value| {
-                var noninteractive = value;
-                defer noninteractive.deinit(alloc);
-                return error.TestExpectedInteractiveLaunch;
-            },
-        }
-    }
-
-    try std.testing.expectError(
-        error.InvalidResumeArgs,
-        parseInteractiveLaunch(alloc, &.{
-            @constCast("resume"),
-            @constCast("session-123"),
-            @constCast("--upgrade-relaunch"),
-            @constCast("not-a-revision"),
-        }, command_catalog),
-    );
-}
-
 test "parseInteractiveLaunch shares native resume grammar" {
     const alloc = std.testing.allocator;
     const command_catalog = testCommandCatalog();
@@ -7939,53 +7709,6 @@ test "runIfRequested version flags write configured version" {
         try std.testing.expectEqual(RunResult.handled_success, result);
         try std.testing.expectEqualStrings("0.0.0\n", capture.stdout.written());
         try std.testing.expectEqualStrings("", capture.stderr.written());
-    }
-}
-
-test "runIfRequested version flags write dev build label with short revision" {
-    const cases = [_][]const [:0]const u8{
-        &.{@constCast("--version")},
-        &.{@constCast("-v")},
-    };
-
-    for (cases) |args| {
-        var capture = CaptureOutput.init(std.testing.allocator);
-        defer capture.deinit();
-
-        var cfg = testConfig();
-        cfg.version = "0.0.17";
-        cfg.build_channel = .dev;
-        cfg.revision = "f1862c5061f5";
-
-        const result = try runIfRequestedWithDeps(std.testing.allocator, args, cfg, capture.deps());
-        try std.testing.expectEqual(RunResult.handled_success, result);
-        try std.testing.expectEqualStrings("0.0.17-f1862c5 (dev)\n", capture.stdout.written());
-        try std.testing.expectEqualStrings("", capture.stderr.written());
-    }
-}
-
-test "runIfRequested version flags omit unresolved revision on dev build" {
-    const revisions = [_][]const u8{ "unknown", "", "abc123", "123456g" };
-    const cases = [_][]const [:0]const u8{
-        &.{@constCast("--version")},
-        &.{@constCast("-v")},
-    };
-
-    for (revisions) |revision| {
-        for (cases) |args| {
-            var capture = CaptureOutput.init(std.testing.allocator);
-            defer capture.deinit();
-
-            var cfg = testConfig();
-            cfg.version = "0.0.17";
-            cfg.build_channel = .dev;
-            cfg.revision = revision;
-
-            const result = try runIfRequestedWithDeps(std.testing.allocator, args, cfg, capture.deps());
-            try std.testing.expectEqual(RunResult.handled_success, result);
-            try std.testing.expectEqualStrings("0.0.17 (dev)\n", capture.stdout.written());
-            try std.testing.expectEqualStrings("", capture.stderr.written());
-        }
     }
 }
 
@@ -9276,7 +8999,7 @@ test "runIfRequested local json success appends exactly one newline" {
     const result = try runIfRequestedWithDeps(std.testing.allocator, &.{ @constCast("status"), @constCast("--json") }, testConfig(), deps);
     try std.testing.expectEqual(RunResult.handled_success, result);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"auto\",\"commands\":[{\"name\":\"compact\",\"description\":\"Summarize context into a fresh window\"},{\"name\":\"rename\",\"description\":\"Rename the session, or name it again from recent messages\"}],\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42,\"ultrafast_requested\":false,\"mcp\":{\"connection_check\":\"not_checked\",\"servers\":[],\"configuration_issues\":[],\"inspection_error\":null}}\n",
+        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"auto\",\"commands\":[{\"name\":\"compact\",\"description\":\"Summarize context into a fresh window\"},{\"name\":\"rename\",\"description\":\"Rename the session, or name it again from recent messages\"}],\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42,\"ultrafast_requested\":false,\"mcp\":{\"connection_check\":\"not_checked\",\"servers\":[],\"configuration_issues\":[],\"inspection_error\":null}}\n",
         capture.stdout.written(),
     );
     try std.testing.expect(!std.mem.endsWith(u8, capture.stdout.written(), "\n\n"));
@@ -9394,7 +9117,7 @@ test "writeRenderedJsonLine falls back to heap and appends exactly one newline" 
     );
 
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42,\"ultrafast_requested\":true}\n",
+        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42,\"ultrafast_requested\":true}\n",
         capture.stdout.written(),
     );
 }

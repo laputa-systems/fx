@@ -32,7 +32,6 @@ const app_worker_runtime = @import("app_worker_runtime.zig");
 const input_submit_runtime = @import("input_submit_runtime.zig");
 const app_process_runtime = @import("app_process_runtime.zig");
 const runtime_profile = @import("../hosts/runtime_profile.zig");
-const continuation = @import("../continuation/continuation.zig");
 const provider_runtime = @import("provider_runtime.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const profiles = @import("../profiles/profiles.zig");
@@ -855,9 +854,6 @@ pub const Post = struct {
     run: ?agents.ChildRun = null,
     /// The message, sent to the agent as if typed. Borrowed.
     message: []const u8 = "",
-    /// Whether this run resumes a turn that yielded for an upgrade restart
-    /// instead of sending a new message.
-    continues_yielded: bool = false,
     state: std.atomic.Value(State) = .init(.posted),
     /// Set once the main loop holds the run back while a turn of its child's
     /// is going or a scrollback handoff is pending. Only the main loop reads
@@ -4475,7 +4471,6 @@ pub fn Runtime(comptime App: type) type {
         /// Takes every waiting hand-off. Runs on the main loop each pass,
         /// before the children's events are handled.
         pub fn takePosts(app: *App) void {
-            startHeldContinues(app);
             deliverReports(app);
             var posts: std.ArrayList(*Post) = .empty;
             {
@@ -4535,19 +4530,6 @@ pub fn Runtime(comptime App: type) type {
             defer app.permission_state.authority_mutex.unlock(io_mod.getIo());
             child.parent_host = host;
             if (child.agent.root_instance == null) child.agent.root_instance = rootInstance(app, child);
-        }
-
-        /// Starts the continuations each host saved when it opened
-        /// (`subagent_tool_host.Runtime.startHeldContinues`). The main loop
-        /// runs only once the app is at its final address, after `App.init`
-        /// copies it, so a slot started here hands its turn to this app.
-        fn startHeldContinues(app: *App) void {
-            if (comptime !runtime_profile.allows(App, .auto_upgrade)) return;
-            if (app_session_runtime.Runtime(App).subagentHost(app)) |host| host.startHeldContinues();
-            for (app.child_agents.items) |child| {
-                const host = child.agent.session_persistence.subagent_host orelse continue;
-                host.startHeldContinues();
-            }
         }
 
         /// Tells every subagent host that fx is quitting, before any child
@@ -4667,43 +4649,8 @@ pub fn Runtime(comptime App: type) type {
             // turn carries main's work id, so it is saved with it.
             agent.prompt_work_id = start.child.agent.child_run.?.work_id;
             defer agent.prompt_work_id = null;
-            if (comptime runtime_profile.allows(App, .auto_upgrade)) {
-                if (post.continues_yielded) {
-                    try continueChildStoppedTurn(app, agent, start.child);
-                    return;
-                }
-            }
             // Its parent wrote the message that starts the run.
             if (!try app.enqueueParentMessage(agent, post.message)) return error.PromptNotAdmitted;
-        }
-
-        /// Continues the child's turn that fx's restart or close stopped, as
-        /// the root's turn goes on after either: after a close the model
-        /// reads fx's resume notice once. A crashed turn does not go on here;
-        /// its work stays interrupted and owes its report
-        /// (`tests/tla/recovery/ChildResume.tla`).
-        fn continueChildStoppedTurn(app: *App, agent: *agents.Agent, child: *ChildAgent) !void {
-            const SessionRuntime = app_session_runtime.Runtime(App);
-            const work_id = child.agent.child_run.?.work_id;
-            const v2 = agent.session_persistence.v2 orelse {
-                debug_trace.eventf("host", "child_continue_failed", .{}, "agent={s} work_id={s} reason=continue_failed", .{ child.id, work_id });
-                return error.StoppedTurnMissing;
-            };
-            const found = (v2.interruptedRequest() catch |err| {
-                debug_trace.eventf("host", "child_continue_failed", .{}, "agent={s} work_id={s} reason=continue_failed err={s}", .{ child.id, work_id, @errorName(err) });
-                return err;
-            }) orelse {
-                debug_trace.eventf("host", "child_continue_failed", .{}, "agent={s} work_id={s} reason=continue_failed", .{ child.id, work_id });
-                return error.StoppedTurnMissing;
-            };
-            const stop: continuation.Stop = if (found.yielded) .yielded else if (found.closed) .interrupted else {
-                debug_trace.eventf("host", "child_continue_failed", .{}, "agent={s} work_id={s} reason=crashed", .{ child.id, work_id });
-                return error.StoppedTurnMissing;
-            };
-            SessionRuntime.continueStoppedTurn(app, agent, .{ .record = found.record, .crashes = found.crashes }, stop) catch |err| {
-                debug_trace.eventf("host", "child_continue_failed", .{}, "agent={s} work_id={s} reason=continue_failed err={s}", .{ child.id, work_id, @errorName(err) });
-                return err;
-            };
         }
 
         /// The agent for child session `id`, its worker started on first use.

@@ -43,22 +43,10 @@ pub fn soundPreset(raw: []const u8) ?SoundPreset {
     return if (off) .off else .on;
 }
 
-/// True when `FX_AUTO_UPGRADE` turns automatic upgrades off: `0` or `false`.
-/// No value turns them on.
-pub fn autoUpgradeOff(raw: []const u8) bool {
-    return std.mem.eql(u8, raw, "0") or std.ascii.eqlIgnoreCase(raw, "false");
-}
-
 /// The preset `FX_SOUND` names, by `io_mod.envOverrideText`, or null when it
 /// is unset or blank. Every reader of the variable goes through it.
 pub fn soundEnvOverride() ?SoundPreset {
     return soundPreset(io_mod.envOverrideText("FX_SOUND") orelse return null);
-}
-
-/// Whether `FX_AUTO_UPGRADE`, by `io_mod.envOverrideText`, turns automatic
-/// upgrades off. Every reader of the variable goes through it.
-pub fn autoUpgradeEnvOff() bool {
-    return autoUpgradeOff(io_mod.envOverrideText("FX_AUTO_UPGRADE") orelse return false);
 }
 
 /// True when a test switch such as `FX_TEST_SKIP_ONBOARDING` is set to a
@@ -142,36 +130,28 @@ pub fn collect(arena: Allocator, provider: model_provider.ProviderId) ![]Overrid
         };
         for (values) |entry| try list.append(arena, .{ .variable = "FX_SOUND", .key = entry.key, .value = .{ .bool = entry.on } });
     }
-    if (autoUpgradeEnvOff()) {
-        try list.append(arena, .{ .variable = "FX_AUTO_UPGRADE", .key = "auto_upgrade", .value = .{ .bool = false } });
-    }
     return list.toOwnedSlice(arena);
 }
 
-test "FX_SOUND presets and FX_AUTO_UPGRADE read the words fx accepts" {
+test "FX_SOUND presets read the words fx accepts" {
     try std.testing.expectEqual(SoundPreset.max, soundPreset(" MAX\n").?);
     try std.testing.expectEqual(SoundPreset.off, soundPreset("0").?);
     try std.testing.expectEqual(SoundPreset.off, soundPreset("Off").?);
     try std.testing.expectEqual(SoundPreset.on, soundPreset("yes").?);
     try std.testing.expect(soundPreset("  ") == null);
-    try std.testing.expect(autoUpgradeOff("0") and autoUpgradeOff("FALSE"));
-    try std.testing.expect(!autoUpgradeOff("1") and !autoUpgradeOff("no"));
 }
 
-test "FX_SOUND and FX_AUTO_UPGRADE read trimmed, and a blank value is unset" {
+test "FX_SOUND reads trimmed, and a blank value is unset" {
     const restore = io_mod.environMap() orelse try emptyTestEnviron();
     var env: std.process.Environ.Map = .init(std.testing.allocator);
     defer env.deinit();
     io_mod.setEnvironMap(&env);
     defer io_mod.setEnvironMap(restore);
-    try std.testing.expect(soundEnvOverride() == null and !autoUpgradeEnvOff());
+    try std.testing.expect(soundEnvOverride() == null);
     try env.put("FX_SOUND", " \t");
-    try env.put("FX_AUTO_UPGRADE", " ");
-    try std.testing.expect(soundEnvOverride() == null and !autoUpgradeEnvOff());
+    try std.testing.expect(soundEnvOverride() == null);
     try env.put("FX_SOUND", " off\n");
-    try env.put("FX_AUTO_UPGRADE", " 0 ");
     try std.testing.expectEqual(SoundPreset.off, soundEnvOverride().?);
-    try std.testing.expect(autoUpgradeEnvOff());
 }
 
 test "a test switch is on for any value but blank, 0, or false" {
@@ -214,8 +194,6 @@ test "collect shows each set override as the setting fx uses, and skips ignored 
         // Trimmed, as the screen reads it.
         .{ "FX_THEME", " dark " },
         .{ "FX_SOUND", "max" },
-        // Only `0` and `false` mean anything.
-        .{ "FX_AUTO_UPGRADE", "1" },
     }) |entry| try env.put(entry[0], entry[1]);
     io_mod.setEnvironMap(&env);
     defer io_mod.setEnvironMap(restore);

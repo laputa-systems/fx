@@ -1,6 +1,5 @@
 const std = @import("std");
 const agents = @import("../agents/agents.zig");
-const runtime_profile = @import("../hosts/runtime_profile.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const paste_blocks = @import("../input/pasted_blocks.zig");
 const registered_entities = @import("../input/registered_entities.zig");
@@ -15,7 +14,6 @@ const worker_runtime = @import("../agent/worker_runtime.zig");
 const compaction_activity = @import("../output/compaction_activity.zig");
 const input_completion_runtime = @import("input_completion_runtime.zig");
 const input_limit_feedback = @import("input_limit_feedback.zig");
-const app_upgrade_runtime = @import("app_upgrade_runtime.zig");
 const app_session_runtime = @import("app_session_runtime.zig");
 
 const submission_state = @import("../session/submission_state.zig");
@@ -1034,29 +1032,6 @@ pub fn SubmitRuntime(comptime App: type) type {
         }
 
         pub fn submit(app: *App, max_prompt_history: usize) !void {
-            // A pending upgrade restart never holds a prompt: it goes out at
-            // once, and the restart waits for the next idle moment. Only in
-            // the moment after the held turns were let go for the relaunch
-            // does the text stay in the composer. `/quit` still quits.
-            // A host that never upgrades itself has no restart to wait for.
-            const restart_waits = comptime runtime_profile.allows(App, .auto_upgrade) and @hasField(App, "upgrader") and @hasField(@FieldType(App, "upgrader"), "restart");
-            const restart: app_upgrade_runtime.PromptRestart = if (comptime restart_waits)
-                (if (submitsQuit(app) or composerSendsNothing(app)) .go else app_upgrade_runtime.Runtime(App).restartWhenIdleForPrompt(app))
-            else
-                .go;
-            // The held turns go on only after this submit has queued the
-            // prompt or refused it, so the steering's cancel is set before a
-            // held turn wakes and sees it (`worker_runtime.holdForRestart`).
-            defer if (restart == .go_release_held_turns) {
-                if (comptime @hasDecl(App, "cancelTurnYields")) app.cancelTurnYields();
-            };
-            if (comptime restart_waits) {
-                if (restart == .stay) {
-                    debug_trace.logf("input", "submit held reason=upgrade_restart_releasing input_bytes={d}", .{app.input_runtime.edit_state.input.items.len});
-                    try app_upgrade_runtime.Runtime(App).writeHeldPromptNotice(app);
-                    return;
-                }
-            }
             if (comptime agents.hasAgentField(App, "worker")) {
                 if (comptime @hasDecl(@TypeOf(agents.screenAgentOf(app).worker), "compactionActivitySnapshot")) {
                     const observed = agents.screenAgentOf(app).worker.compactionActivitySnapshot();
@@ -1487,18 +1462,11 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
         }
 
-        /// Whether the composer holds exactly `/quit` (or an alias of it),
-        /// which still runs while fx waits to restart for an upgrade.
-        fn submitsQuit(app: *App) bool {
-            const text = std.mem.trim(u8, app.input_runtime.edit_state.input.items, " \t\r\n");
-            return command_specs.matchesSlashExact(app.slashRegistry(), text, .quit);
-        }
-
         /// Whether Enter sends nothing: the composer's text, its pastes
         /// expanded, is blank. Each image the composer shows is a
         /// placeholder in that text, so an image staged without one does not
-        /// count. `submit` sends nothing then, `composerOnEnter` calls it
-        /// empty, and a waiting upgrade restart stays as it is.
+        /// count. `submit` sends nothing then, and `composerOnEnter` calls it
+        /// empty.
         fn composerSendsNothing(app: *const App) bool {
             return paste_blocks.expandsToBlank(app.input_runtime.edit_state.input.items, app.input_runtime.entities.pasted_blocks.items);
         }

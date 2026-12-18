@@ -28,7 +28,6 @@ const credentials = @import("../auth/credentials.zig");
 const credits_lookup = @import("../gateway/credits_lookup.zig");
 const gateway_provider = @import("../gateway/gateway_provider.zig");
 const token_pass = @import("../gateway/token_pass.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const host = @import("../hosts/host.zig");
 const change_tracker_mod = @import("../workspace/change_tracker.zig");
 const command_router = @import("../slash_commands/command_router.zig");
@@ -2138,17 +2137,10 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandShowVersion(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            var label_buf: [update_target.max_version_label_bytes]u8 = undefined;
-            const build: update_target.CurrentBuild = .{
-                .channel = if (@hasDecl(App, "build_update_channel")) App.build_update_channel else .stable,
-                .version = App.app_version,
-                .revision = if (@hasDecl(App, "build_revision")) App.build_revision else "",
-            };
-            const label = try build.writeVersionLabel(&label_buf);
             try app.writeDomainNotice(.{
                 .topic = "version",
                 .tone = .neutral,
-                .body = label,
+                .body = App.app_version,
             }, true);
         }
 
@@ -4224,46 +4216,34 @@ test "skills show missing name keeps not found notice" {
     try std.testing.expect(std.mem.find(u8, rendered, "Skill 'missing' not found.") != null);
 }
 
-fn VersionTestApp(comptime channel: update_target.Channel, comptime revision: []const u8) type {
-    return struct {
-        pub const app_version = "0.0.17";
-        pub const build_update_channel = channel;
-        pub const build_revision = revision;
+const VersionTestApp = struct {
+    pub const app_version = "0.0.17";
 
-        alloc: std.mem.Allocator,
-        notice_topic: ?[]const u8 = null,
-        notice_tone: ?types.NoticeTone = null,
-        notice_body: std.ArrayList(u8) = .empty,
+    alloc: std.mem.Allocator,
+    notice_topic: ?[]const u8 = null,
+    notice_tone: ?types.NoticeTone = null,
+    notice_body: std.ArrayList(u8) = .empty,
 
-        fn deinit(self: *@This()) void {
-            self.notice_body.deinit(self.alloc);
-        }
+    fn deinit(self: *@This()) void {
+        self.notice_body.deinit(self.alloc);
+    }
 
-        pub noinline fn writeDomainNotice(self: *@This(), notice: types.SemanticNotice, _: bool) !void {
-            self.notice_topic = notice.topic;
-            self.notice_tone = notice.tone;
-            try self.notice_body.appendSlice(self.alloc, notice.body);
-        }
-    };
-}
+    pub noinline fn writeDomainNotice(self: *@This(), notice: types.SemanticNotice, _: bool) !void {
+        self.notice_topic = notice.topic;
+        self.notice_tone = notice.tone;
+        try self.notice_body.appendSlice(self.alloc, notice.body);
+    }
+};
 
-fn expectVersionCommandBody(comptime channel: update_target.Channel, comptime revision: []const u8, expected: []const u8) !void {
-    const App = VersionTestApp(channel, revision);
-    var app = App{ .alloc = std.testing.allocator };
+test "/version command writes the bare version" {
+    var app = VersionTestApp{ .alloc = std.testing.allocator };
     defer app.deinit();
 
-    try Handlers(App).commandShowVersion(@ptrCast(&app));
+    try Handlers(VersionTestApp).commandShowVersion(@ptrCast(&app));
 
     try std.testing.expectEqualStrings("version", app.notice_topic.?);
     try std.testing.expectEqual(types.NoticeTone.neutral, app.notice_tone.?);
-    try std.testing.expectEqualStrings(expected, app.notice_body.items);
-}
-
-test "/version command writes dev build label and omits unresolved revision" {
-    try expectVersionCommandBody(.stable, "f1862c5061f5", "0.0.17");
-    try expectVersionCommandBody(.dev, "f1862c5061f5", "0.0.17-f1862c5 (dev)");
-    try expectVersionCommandBody(.dev, "unknown", "0.0.17 (dev)");
-    try expectVersionCommandBody(.dev, "", "0.0.17 (dev)");
+    try std.testing.expectEqualStrings("0.0.17", app.notice_body.items);
 }
 
 test "/trust writes unavailable warning notice when MCP capability is disabled" {

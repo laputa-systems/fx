@@ -136,7 +136,6 @@ pub const HookSummaryFn = *const fn (Allocator, bool, []const u8, []const u8) an
 
 const CollectOptions = struct {
     version: []const u8 = "",
-    channel: []const u8 = "",
     skill_root_policy: skill_contract.RootPolicy = .{ .managed_root_source = null },
     summarize_hooks: HookSummaryFn = hook_verbs.loadSummary,
     /// The areas whose checks run. The header's fields load either way.
@@ -188,7 +187,7 @@ pub fn collect(
     if (areas.contains(.install)) {
         const workspace_detail = try fmt_rt.allocPrint(alloc, "using workspace {s}", .{snapshot.workspace_root});
         try appendCheckOwned(&checks, alloc, .workspace, .ok, workspace_detail);
-        try appendInstallCheck(&checks, alloc, options.version, options.channel);
+        try appendInstallCheck(&checks, alloc, options.version);
     }
 
     const paths = try config_runtime.discoverPaths(alloc, snapshot.workspace_root);
@@ -863,13 +862,13 @@ fn inGitRepository(alloc: Allocator, workspace_root: []const u8) !bool {
 /// The running fx, and any other `fx` on PATH that a shell could run instead.
 /// The running fx is named by where it is installed (`self_exe.installedPath`),
 /// so an fx that an update replaced on disk is not another copy on PATH.
-fn appendInstallCheck(checks: *std.ArrayList(Check), alloc: Allocator, version: []const u8, channel: []const u8) !void {
+fn appendInstallCheck(checks: *std.ArrayList(Check), alloc: Allocator, version: []const u8) !void {
     const self_path = self_exe.installedPathAlloc(alloc) catch {
         try appendCheckOwnedStaticFix(checks, alloc, .install, .warn, try fmt_rt.allocPrint(alloc, "fx {s}; fx could not find its own binary", .{version}), "reinstall fx from https://fx.sh, then " ++ Area.again(.install));
         return;
     };
     defer alloc.free(self_path);
-    try appendCheckOwned(checks, alloc, .install, .ok, try fmt_rt.allocPrint(alloc, "fx {s} at {s} ({s} channel)", .{ version, self_path, channel }));
+    try appendCheckOwned(checks, alloc, .install, .ok, try fmt_rt.allocPrint(alloc, "fx {s} at {s}", .{ version, self_path }));
     const self_real = io_mod.realpathAlloc(alloc, self_path) catch try alloc.dupe(u8, self_path);
     defer alloc.free(self_real);
     const path_env = io_mod.getenv("PATH") orelse return;
@@ -1972,7 +1971,7 @@ test "the install check names another fx on PATH, with the fix" {
     defer io_mod.resetEnvironForTest();
     var checks: std.ArrayList(Check) = .empty;
     defer releaseChecks(alloc, &checks);
-    try appendInstallCheck(&checks, alloc, "1.2.3", "stable");
+    try appendInstallCheck(&checks, alloc, "1.2.3");
     try std.testing.expectEqual(@as(usize, 2), checks.items.len);
     try std.testing.expectEqualStrings("remove the copy you do not use, so one fx is on PATH", checks.items[1].fix.?);
 }

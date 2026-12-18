@@ -28,7 +28,6 @@ const model_provider = @import("model_provider.zig");
 const google_gemini_models = @import("../../gateway/google_gemini_models.zig");
 const model_preferences = @import("model_preferences.zig");
 const configured_provider = @import("configured_provider.zig");
-const update_target = @import("../upgrade/update_target.zig");
 pub const context_limits = @import("context_limits.zig");
 const fast_talker = @import("fast_talker.zig");
 pub const tool_placement = @import("tool_placement.zig");
@@ -94,10 +93,8 @@ pub const Settings = struct {
     provider_strict: ?bool = null,
     slash_menu_categories: ?bool = null,
     collapse_tool_calls: ?bool = null,
-    auto_upgrade: ?bool = null,
     /// Whether fx adds its resume command to Rex. Profile-only.
     rex_resume_rule: ?bool = null,
-    update_channel: ?update_target.Channel = null,
     theme: ?[]const u8 = null,
     prompt_history_enabled: ?bool = null,
     experimental_hooks: ?bool = null,
@@ -1956,7 +1953,6 @@ pub fn valueAsRead(key: []const u8, raw: std.json.Value) ?std.json.Value {
         const model = readReviewModel(text);
         return if (model.len == 0) null else .{ .string = model };
     }
-    if (eql(u8, key, "update_channel")) return .{ .string = (update_target.Channel.parse(text) orelse return null).label() };
     if (tool_placement.toolOfKey(key) != null) return .{ .string = fleet_profile.tagName(tool_placement.Placement.parse(text) orelse return null) };
     return raw;
 }
@@ -2370,7 +2366,7 @@ fn mergeStartupStatusSettings(target: *StartupStatusSettings, incoming: *Startup
 /// off. The merge drops them (`dropWorkspaceEntryUnread`, and the workspace
 /// parse leaves out `status_line.workspace`), so `fx config` names no
 /// workspace entry as their origin.
-const workspace_entry_unread_keys = [_][]const u8{ "update_channel", "status_line.workspace", "experimental.intercom" };
+const workspace_entry_unread_keys = [_][]const u8{ "status_line.workspace", "experimental.intercom" };
 
 /// Whether a profile's workspace entry sets `key`, as the merge reads it.
 fn workspaceEntrySets(key: []const u8) bool {
@@ -2381,7 +2377,6 @@ fn workspaceEntrySets(key: []const u8) bool {
 }
 
 fn dropWorkspaceEntryUnread(settings: *Settings) void {
-    settings.update_channel = null;
     settings.statusline_workspace = null;
     settings.experimental_intercom = null;
     settings.intercom_ignored = null;
@@ -2893,22 +2888,9 @@ fn parseProfileOnlyFields(
         settings.message_background = value.bool;
     }
 
-    if (root.object.get("auto_upgrade")) |auto_upgrade_value| {
-        const value = auto_upgrade_value;
-        if (value != .bool) return error.InvalidAutoUpgradeType;
-        settings.auto_upgrade = value.bool;
-    }
-
     if (root.object.get("rex_resume_rule")) |value| {
         if (value != .bool) return error.InvalidRexResumeRuleType;
         settings.rex_resume_rule = value.bool;
-    }
-
-    if (root.object.get("update_channel")) |update_channel_value| {
-        const value = update_channel_value;
-        if (value != .string) return error.InvalidUpdateChannelType;
-        settings.update_channel = update_target.Channel.parse(value.string) orelse
-            return error.InvalidUpdateChannelValue;
     }
 
     if (root.object.get("theme")) |theme_value| {
@@ -3278,9 +3260,7 @@ fn mergeSettings(target: *Settings, incoming: *Settings, alloc: Allocator) !void
     if (incoming.cache_warming) |value| target.cache_warming = value;
     if (incoming.rex_session_rename) |value| target.rex_session_rename = value;
     if (incoming.message_background) |value| target.message_background = value;
-    if (incoming.auto_upgrade) |value| target.auto_upgrade = value;
     if (incoming.rex_resume_rule) |value| target.rex_resume_rule = value;
-    if (incoming.update_channel) |value| target.update_channel = value;
     if (incoming.theme) |value| {
         if (target.theme) |old| alloc.free(old);
         target.theme = value;
@@ -4327,7 +4307,6 @@ test "valueAsRead gives the value each reader takes from a layer's text, or null
         .{ .key = "provider", .raw = .{ .string = "bad provider!" }, .read = null },
         .{ .key = "review_model", .raw = .{ .string = "\topenai/gpt-5 " }, .read = "openai/gpt-5" },
         .{ .key = "review_model", .raw = .{ .string = "  " }, .read = null },
-        .{ .key = "update_channel", .raw = .{ .string = "Dev" }, .read = "dev" },
         .{ .key = "tool_placement.shell", .raw = .{ .string = "Direct" }, .read = "always" },
         // Read as written.
         .{ .key = "theme", .raw = .{ .string = "Light" }, .read = "Light" },
@@ -5295,12 +5274,12 @@ test "project profile-only settings are ignored and diagnosed by key" {
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"model\":\"profile/model\",\"permission_mode\":\"auto\",\"permission\":{\"bash\":{\"profile *\":\"allow\"}},\"prompt_history\":{\"enabled\":true},\"status_line\":{\"sandbox\":true,\"context\":false},\"first_call_tool_choice\":\"none\",\"review_model\":\"profile/review\",\"auto_upgrade\":false,\"rex_resume_rule\":false,\"update_channel\":\"dev\",\"fast_mode\":false,\"input_appearance\":\"tint\",\"maxxing_mode\":\"minimal\",\"slash_menu_categories\":false,\"effort\":\"high\",\"output_level\":\"quiet\"}\n",
+        "{\"model\":\"profile/model\",\"permission_mode\":\"auto\",\"permission\":{\"bash\":{\"profile *\":\"allow\"}},\"prompt_history\":{\"enabled\":true},\"status_line\":{\"sandbox\":true,\"context\":false},\"first_call_tool_choice\":\"none\",\"review_model\":\"profile/review\",\"rex_resume_rule\":false,\"fast_mode\":false,\"input_appearance\":\"tint\",\"maxxing_mode\":\"minimal\",\"slash_menu_categories\":false,\"effort\":\"high\",\"output_level\":\"quiet\"}\n",
     );
     try writeFixtureFile(
         tmp.dir,
         "workspace/.fx.json",
-        "{\"model\":\"project/model\",\"permission_mode\":\"ask\",\"permission\":\"deny\",\"prompt_history\":{\"enabled\":false},\"status_line\":{\"sandbox\":false,\"context\":true},\"skill_match_fuzzy\":true,\"first_call_tool_choice\":\"auto\",\"review_model\":\"project/review\",\"auto_upgrade\":true,\"rex_resume_rule\":true,\"update_channel\":\"stable\",\"fast_mode\":true,\"input_appearance\":\"lines\",\"maxxing_mode\":\"normal\",\"slash_menu_categories\":true,\"effort\":\"low\",\"output_level\":\"normal\",\"max_agent_steps\":17}\n",
+        "{\"model\":\"project/model\",\"permission_mode\":\"ask\",\"permission\":\"deny\",\"prompt_history\":{\"enabled\":false},\"status_line\":{\"sandbox\":false,\"context\":true},\"skill_match_fuzzy\":true,\"first_call_tool_choice\":\"auto\",\"review_model\":\"project/review\",\"rex_resume_rule\":true,\"fast_mode\":true,\"input_appearance\":\"lines\",\"maxxing_mode\":\"normal\",\"slash_menu_categories\":true,\"effort\":\"low\",\"output_level\":\"normal\",\"max_agent_steps\":17}\n",
     );
 
     const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
@@ -5318,16 +5297,14 @@ test "project profile-only settings are ignored and diagnosed by key" {
     try std.testing.expectEqual(false, result.settings.statusline_context.?);
     try std.testing.expectEqual(types.ToolChoice.none, result.settings.first_call_tool_choice.?);
     try std.testing.expectEqualStrings("profile/review", result.settings.review_model.?);
-    try std.testing.expectEqual(false, result.settings.auto_upgrade.?);
     try std.testing.expectEqual(false, result.settings.rex_resume_rule.?);
-    try std.testing.expectEqual(update_target.Channel.dev, result.settings.update_channel.?);
     try std.testing.expectEqual(false, result.settings.fast_mode.?);
     try std.testing.expectEqual(false, result.settings.slash_menu_categories.?);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), result.settings.effort.?);
     try std.testing.expectEqual(@as(usize, 1), result.settings.permission_rules.rules.len);
     try expectPermissionRule(result.settings.permission_rules.rules[0], "bash", "profile *", .allow);
 
-    try std.testing.expectEqual(@as(usize, 14), result.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 12), result.diagnostics.len);
     inline for (&.{
         "model",
         "permission_mode",
@@ -5337,9 +5314,7 @@ test "project profile-only settings are ignored and diagnosed by key" {
         "skill_match_fuzzy",
         "first_call_tool_choice",
         "review_model",
-        "auto_upgrade",
         "rex_resume_rule",
-        "update_channel",
         "fast_mode",
         "slash_menu_categories",
         "effort",
@@ -5570,7 +5545,7 @@ test "a workspace entry never sets the keys workspaceEntrySets refuses, in ordin
     const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(workspace_root);
     const user_settings = try alloc.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"update_channel\":\"dev\",\"status_line\":{{\"workspace\":false}},\"provider\":\"codex\"}}}}}}\n",
+        "{{\"workspaces\":{{\"{s}\":{{\"status_line\":{{\"workspace\":false}},\"provider\":\"codex\"}}}}}}\n",
         .{workspace_root},
     );
     defer alloc.free(user_settings);
@@ -5581,13 +5556,11 @@ test "a workspace entry never sets the keys workspaceEntrySets refuses, in ordin
 
     var ordinary = try loadMergedSettingsFor(alloc, home_root, workspace_root, .resolve);
     defer ordinary.deinit(alloc);
-    try std.testing.expect(ordinary.update_channel == null);
     try std.testing.expect(ordinary.statusline_workspace == null);
     try std.testing.expect(std.meta.activeTag(ordinary.provider.?) == .codex);
 
     var detailed = try loadMergedSettingsDetailedFromHome(alloc, home_root, workspace_root);
     defer detailed.deinit(alloc);
-    try std.testing.expect(detailed.settings.update_channel == null);
     try std.testing.expect(detailed.settings.statusline_workspace == null);
     try std.testing.expect(std.meta.activeTag(detailed.settings.provider.?) == .codex);
 }
@@ -5663,7 +5636,7 @@ test "neither a workspace entry nor .fx.json changes experimental.intercom, in o
         defer detailed.deinit(alloc);
         try std.testing.expectEqual(case.expected, detailed.settings.experimental_intercom);
         // fx tells the person that .fx.json can't set it; the workspace entry
-        // needs no notice, as for update_channel.
+        // needs no notice, as for status_line.workspace.
         try std.testing.expectEqual(@as(usize, 1) + @intFromBool(case.notice), detailed.diagnostics.len);
         try std.testing.expectEqual(ConfigDiagnosticCause.ignored_project_user_only_setting, detailed.diagnostics[0].cause);
         try std.testing.expectEqualStrings("experimental", detailed.diagnostics[0].setting_key.?);
@@ -5735,7 +5708,7 @@ test "layer_uses records the loader's decision for the top level and the workspa
     const salvaged: LayerUses = .{ .user_global = .routing_only };
     try std.testing.expect(salvaged.sets(.user_global, "provider"));
     try std.testing.expect(!salvaged.sets(.user_global, "effort"));
-    try std.testing.expect(!LayerUses.all_merged.sets(.user_workspace, "update_channel"));
+    try std.testing.expect(!LayerUses.all_merged.sets(.user_workspace, "status_line.workspace"));
     try std.testing.expect(LayerUses.all_merged.sets(.user_workspace, "effort"));
 }
 
@@ -6271,35 +6244,10 @@ test "invalid user settings report newest valid manual recovery backup" {
     try std.testing.expect(result.settings.models.get(.gateway) == null);
 }
 
-test "update channel resolves only from the global user profile" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-
-    const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace_root);
-    const user_settings = try alloc.print(
-        "{{\"update_channel\":\"dev\",\"workspaces\":{{\"{s}\":{{\"update_channel\":\"stable\"}}}}}}",
-        .{workspace_root},
-    );
-    defer alloc.free(user_settings);
-
-    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
-    try writeFixtureFile(tmp.dir, "workspace/.fx.json", "{\"update_channel\":\"stable\"}");
-
-    var settings = try loadMergedSettingsFor(alloc, home_root, workspace_root, .resolve);
-    defer settings.deinit(alloc);
-    try std.testing.expectEqual(update_target.Channel.dev, settings.update_channel.?);
-}
-
 test "all currently parsed read-only settings survive detailed loading" {
     var parsed = try parseSettingsJson(
         std.testing.allocator,
-        "{\"permission_mode\":\"yolo\",\"yolo_acknowledged\":true,\"max_agent_steps\":0,\"max_tool_result_bytes\":65536,\"first_call_tool_choice\":\"none\",\"context\":false,\"auto_upgrade\":false,\"update_channel\":\"dev\"}",
+        "{\"permission_mode\":\"yolo\",\"yolo_acknowledged\":true,\"max_agent_steps\":0,\"max_tool_result_bytes\":65536,\"first_call_tool_choice\":\"none\",\"context\":false}",
     );
     defer parsed.deinit(std.testing.allocator);
 
@@ -6309,8 +6257,6 @@ test "all currently parsed read-only settings survive detailed loading" {
     try std.testing.expectEqual(@as(usize, 65536), parsed.max_tool_result_bytes.?);
     try std.testing.expectEqual(types.ToolChoice.none, parsed.first_call_tool_choice.?);
     try std.testing.expectEqual(false, parsed.context.?);
-    try std.testing.expectEqual(false, parsed.auto_upgrade.?);
-    try std.testing.expectEqual(update_target.Channel.dev, parsed.update_channel.?);
 }
 
 test "rex_resume_rule reads true and false from the profile" {
@@ -7116,7 +7062,6 @@ test "the settings list names every value the settings enums accept" {
         }
     };
     for (std.meta.tags(types.PermissionMode)) |mode| try std.testing.expect(listed.has("permission_mode", mode.label()));
-    for (std.meta.tags(update_target.Channel)) |channel| try std.testing.expect(listed.has("update_channel", channel.label()));
     for (std.meta.tags(types.ToolChoice)) |choice| {
         if (types.ToolChoice.parse(fleet_profile.tagName(choice)) != null) try std.testing.expect(listed.has("first_call_tool_choice", fleet_profile.tagName(choice)));
     }
