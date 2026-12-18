@@ -1,8 +1,6 @@
 const std = @import("std");
 const test_env = @import("build_test_env.zig");
 
-const UpdateChannel = enum { stable, dev };
-
 const WasmSurface = enum {
     none,
     core,
@@ -68,15 +66,11 @@ pub fn build(b: *std.Build) void {
     ) orelse (optimize != .debug and !sanitize_thread);
 
     const git_commit = readGitCommit(b);
-    const build_number = readBuildNumber(b);
     const app_version = @import("src/version.zig").version;
-    const update_channel = b.option(UpdateChannel, "update-channel", "Build update channel (stable or dev)") orelse .stable;
 
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "git_commit", git_commit);
-    build_options.addOption(u32, "build_number", build_number);
     build_options.addOption([]const u8, "app_version", app_version);
-    build_options.addOption([]const u8, "update_channel", @tagName(update_channel));
     build_options.addOption(WasmSurface, "wasm_surface", .none);
     // Whether this is a libfx artifact, which leaves out what only the fx
     // binary uses, such as its E2E test controls.
@@ -287,10 +281,10 @@ pub fn build(b: *std.Build) void {
     });
 
     if (wasm_surface != .none) {
-        addWasmArtifact(b, wasm_surface, git_commit, app_version, update_channel, libfx_symbols);
+        addWasmArtifact(b, wasm_surface, git_commit, app_version, libfx_symbols);
     }
     if (napi_surface != .none) {
-        addNapiArtifact(b, napi_surface, target, git_commit, app_version, update_channel, libfx_symbols);
+        addNapiArtifact(b, napi_surface, target, git_commit, app_version, libfx_symbols);
     }
 
     // --- file_index search benchmark ---
@@ -577,7 +571,6 @@ fn addWasmArtifact(
     surface: WasmSurface,
     git_commit: []const u8,
     app_version: []const u8,
-    update_channel: UpdateChannel,
     keep_symbols: bool,
 ) void {
     const wasm_target = b.resolveTargetQuery(.{
@@ -598,7 +591,6 @@ fn addWasmArtifact(
     const wasm_options = b.addOptions();
     wasm_options.addOption([]const u8, "git_commit", git_commit);
     wasm_options.addOption([]const u8, "app_version", app_version);
-    wasm_options.addOption([]const u8, "update_channel", @tagName(update_channel));
     wasm_options.addOption(WasmSurface, "wasm_surface", surface);
     wasm_options.addOption(bool, "libfx", true);
     // The core surface starts with `minimal_kernel`, which never reads
@@ -651,13 +643,11 @@ fn addNapiArtifact(
     target: std.Build.ResolvedTarget,
     git_commit: []const u8,
     app_version: []const u8,
-    update_channel: UpdateChannel,
     keep_symbols: bool,
 ) void {
     const napi_options = b.addOptions();
     napi_options.addOption([]const u8, "git_commit", git_commit);
     napi_options.addOption([]const u8, "app_version", app_version);
-    napi_options.addOption([]const u8, "update_channel", @tagName(update_channel));
     napi_options.addOption(NapiSurface, "napi_surface", surface);
     napi_options.addOption(bool, "libfx", true);
     // The addon starts with `minimal_kernel`, so startup never calls
@@ -743,29 +733,6 @@ fn readGitCommit(b: *std.Build) []const u8 {
     };
     const trimmed = std.mem.trim(u8, out, " \t\r\n");
     return b.allocator.dupe(u8, trimmed) catch "unknown";
-}
-
-/// The build's number: how many commits main's first-parent history holds up
-/// to HEAD, so a later commit on main always has a higher number. The dev
-/// channel installs only a higher one (`update_target.Target.shouldInstall`).
-/// 0 when unknown, such as in a shallow checkout, where the count is wrong.
-fn readBuildNumber(b: *std.Build) u32 {
-    const shallow = switch (b.runFallible(
-        &.{ "git", "rev-parse", "--is-shallow-repository" },
-        .{ .stderr_behavior = .ignore },
-    )) {
-        .success => |stdout| stdout,
-        .spawn_failed, .bad_exit_code, .crashed => return 0,
-    };
-    if (!std.mem.eql(u8, std.mem.trim(u8, shallow, " \t\r\n"), "false")) return 0;
-    const out = switch (b.runFallible(
-        &.{ "git", "rev-list", "--count", "--first-parent", "HEAD" },
-        .{ .stderr_behavior = .ignore },
-    )) {
-        .success => |stdout| stdout,
-        .spawn_failed, .bad_exit_code, .crashed => return 0,
-    };
-    return std.fmt.parseInt(u32, std.mem.trim(u8, out, " \t\r\n"), 10) catch 0;
 }
 
 /// The session manager as its own module, rooted at its API. It imports

@@ -40,7 +40,6 @@
 //! ## Records
 //!
 //! - `fx_trace`: `format_version` (1), `fx_version`, `git_commit`,
-//!   `update_channel` (`stable` or `dev`, the build's update channel),
 //!   `written_at`, and `notice`, the privacy warning.
 //! - `fatal_error`: only in a crash report, right after the header: `error`,
 //!   the error's name, `message`, the same plain words fx shows, and `at`, the
@@ -1328,7 +1327,6 @@ fn writeHeader(r: *Records, fx_version: []const u8, now_ms: i64) !void {
         .format_version = u64Val(format_version),
         .fx_version = fx_version,
         .git_commit = textVal(build_options.git_commit),
-        .update_channel = textVal(build_options.update_channel),
         .written_at = timeMs(now_ms),
         .notice = textVal(notice_text),
     });
@@ -4933,15 +4931,6 @@ test "trace header and end records frame the file" {
     const last = trace.records[trace.records.len - 1];
     try std.testing.expectEqualStrings("end", try testString(last, "type"));
     try std.testing.expectEqual(@as(i64, 2), try testInt(last, "records"));
-}
-
-test "trace header names the build's update channel" {
-    const w = try TestWriter.create();
-    defer w.destroy();
-    try writeHeader(&w.records, "9.9.9", 1_700_000_000_123);
-    var trace = try w.trace();
-    defer trace.deinit();
-    try std.testing.expectEqualStrings(build_options.update_channel, try testString(trace.records[0], "update_channel"));
 }
 
 test "network call record writes the generation, served-by, and effort the request sent" {
@@ -10989,7 +10978,7 @@ test "golden byte-exact JSONL for trace_report record emitters" {
     try writeEnd(r);
 
     const expected = try std.testing.allocator.print(
-        "{{\"type\":\"fx_trace\",\"format_version\":1,\"fx_version\":\"9.9.9\",\"git_commit\":\"{s}\",\"update_channel\":\"{s}\",\"written_at\":\"2023-11-14T22:13:20.123Z\",\"written_at_ms\":1700000000123,\"notice\":\"{s}\"}}\n" ++
+        "{{\"type\":\"fx_trace\",\"format_version\":1,\"fx_version\":\"9.9.9\",\"git_commit\":\"{s}\",\"written_at\":\"2023-11-14T22:13:20.123Z\",\"written_at_ms\":1700000000123,\"notice\":\"{s}\"}}\n" ++
             "{{\"type\":\"proc_probe\",\"memory\":{{\"pid\":123,\"ppid\":1,\"rss_kib\":4096,\"vsz_kib\":16384,\"elapsed\":\"01:23\",\"stat\":\"S+\"}}}}\n" ++
             "{{\"type\":\"proc_lines\",\"memory_lines\":[\"unexpected line 1\",\"unexpected line 2\"]}}\n" ++
             "{{\"type\":\"os_error\",\"at\":\"2023-11-14T22:13:20.000Z\",\"at_ms\":1700000000000,\"call\":\"connect\",\"errno\":{d},\"errno_name\":\"ECONNREFUSED\"}}\n" ++
@@ -11019,7 +11008,7 @@ test "golden byte-exact JSONL for trace_report record emitters" {
             "{{\"type\":\"last_shutdown\",\"status\":\"recorded\",\"total_ms\":120,\"recorded_at\":\"2023-11-14T22:13:25.000Z\",\"recorded_at_ms\":1700000005000,\"stages\":[{{\"name\":\"flush\",\"step_ms\":30}}]}}\n" ++
             "{{\"type\":\"last_crash\",\"status\":\"none\"}}\n" ++
             "{{\"type\":\"end\",\"records\":29}}\n",
-        .{ build_options.git_commit, build_options.update_channel, notice_text, @backingInt(std.posix.E.CONNREFUSED) },
+        .{ build_options.git_commit, notice_text, @backingInt(std.posix.E.CONNREFUSED) },
     );
     defer std.testing.allocator.free(expected);
     try std.testing.expectEqualStrings(expected, w.out.written());

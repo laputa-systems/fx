@@ -252,7 +252,6 @@ def link_argv(
 def zig_build_argv(tools: Tools, paths: AddonPaths, target_flags: Sequence[str], update_channel: str) -> list[str]:
     return [
         tools.zig, "build", "libfx-napi", "-Dnapi-surface=core", *target_flags,
-        f"-Dupdate-channel={update_channel}",
         # A fresh cache, so the build always runs and prints the addon compile.
         "--prefix", str(paths.root / "control-prefix"), "--cache-dir", str(paths.zig_cache), "--verbose",
     ]

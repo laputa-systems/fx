@@ -69,8 +69,6 @@ const command_specs = @import("../slash_commands/command_specs.zig");
 const command_router = @import("../slash_commands/command_router.zig");
 const types = @import("../shared/types.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
-const auto_upgrade = @import("../upgrade/auto_upgrade.zig");
-const upgrade_helpers = @import("../upgrade/upgrade_helpers.zig");
 const test_ui_input = @import("../../ui/input/runtime.zig");
 const terminal_clipboard_runtime = @import("terminal_clipboard_runtime.zig");
 const visual_layout = @import("../../ui/input/visual_layout.zig");
@@ -101,7 +99,6 @@ const input_question_runtime = @import("input_question_runtime.zig");
 const input_full_transcript_runtime = @import("input_full_transcript_runtime.zig");
 const composer_clipboard = @import("composer_clipboard.zig");
 const input_limit_feedback = @import("input_limit_feedback.zig");
-const app_upgrade_runtime = @import("app_upgrade_runtime.zig");
 const status_note = @import("../output/status_note.zig");
 
 test {
@@ -114,7 +111,6 @@ const ModelPickerStage = picker_state.ModelPickerStage;
 const ToolPermissionDecision = types.ToolPermissionDecision;
 
 const file_picker_completion_cap = input_completion_runtime.file_picker_completion_cap;
-const ctrl_g_upgrade_byte: u8 = 7;
 
 const classifyResumeFailure = session_catalog.classifyResumeFailure;
 
@@ -1179,13 +1175,6 @@ pub fn Runtime(comptime App: type) type {
         ) !?u8 {
             if (!ingress.has_routing_work()) return null;
             if (try dropLatePasteEvent(app, ingress)) return ingress.replay_byte_after_routing;
-            if (ingress.event) |event| {
-                const user_key = switch (event) {
-                    .paste_byte, .raw => true,
-                    .action => |decoded| decoded.action != .ignore,
-                };
-                if (user_key) app_upgrade_runtime.Runtime(App).noteUserInput(app, io_mod.milliTimestamp());
-            }
             if (terminalIngressCancelsPendingFullTranscriptOpen(ingress)) {
                 _ = full_transcript_rt.cancelPendingOpenForInput(app);
             }
@@ -1354,7 +1343,6 @@ pub fn Runtime(comptime App: type) type {
                 if (agents.screenAgentOf(app).session_persistence.pending_live_session_policy != null or
                     app.terminal_input_runtime.hasDeferredSessionInput())
                 {
-                    app_upgrade_runtime.Runtime(App).noteUserInput(app, io_mod.milliTimestamp());
                     if (try app.terminal_input_runtime.deferSessionInputByte(app.alloc, byte, input_limits.composer_bytes)) return;
                     if (agents.screenAgentOf(app).session_persistence.pending_live_session_policy != null) {
                         try session_rt.cancelPendingLiveSessionForInputLimit(app, agents.screenAgentOf(app));
@@ -1929,7 +1917,6 @@ pub fn Runtime(comptime App: type) type {
             }
             if (try full_transcript_rt.routeByte(app, agent, byte)) return endArmedExitOnCtrlC(app, byte);
             if (try routeActiveModalInput(app, agent, raw, input_limits.decision_bytes)) return endArmedExitOnCtrlC(app, byte);
-            if (try routeUpgradeShortcut(app, agent, byte)) return;
             // A byte that a prompt lets through, such as Ctrl+U past `/fork`'s
             // question or a wait card, moves no picker and closes no menu
             // or sign-in behind it, as the sign-in picker took none of it
@@ -2330,14 +2317,6 @@ pub fn Runtime(comptime App: type) type {
             return true;
         }
 
-        fn routeUpgradeShortcut(app: *App, agent: *AppAgent, byte: u8) !bool {
-            if (byte != ctrl_g_upgrade_byte) return false;
-            if (comptime @hasDecl(App, "applyReadyUpgradeShortcut")) {
-                try app.applyReadyUpgradeShortcut(agent);
-            }
-            return true;
-        }
-
         fn routeActiveModalInput(
             app: *App,
             agent: *AppAgent,
@@ -2348,10 +2327,6 @@ pub fn Runtime(comptime App: type) type {
             // The open agent list covers the prompt; its search box takes the
             // bytes it passes on.
             if (agentsMenuActive(app)) return false;
-            if ((agent.question_prompt.isActive() or approvalOwnsCurrentSurface(app, agent)) and byte == ctrl_g_upgrade_byte) {
-                _ = try routeUpgradeShortcut(app, agent, byte);
-                return true;
-            }
             // Ctrl+L draws the screen again under a decision prompt, as under
             // the composer, so a terminal attached again, as by dtach, shows
             // the prompt and the footer. The prompt and the draft stay.
@@ -5437,7 +5412,7 @@ test "wait card: digits choose, Enter runs, Esc and Ctrl+C cancel, Ctrl+V is ign
     try std.testing.expectEqual(std.meta.Tag(Key).pass_through, std.meta.activeTag(waitCardKey(0x0f, null)));
     try std.testing.expectEqual(std.meta.Tag(Key).pass_through, std.meta.activeTag(waitCardKey(0x10, null)));
     try std.testing.expectEqual(std.meta.Tag(Key).pass_through, std.meta.activeTag(waitCardKey(0x18, null)));
-    try std.testing.expectEqual(std.meta.Tag(Key).pass_through, std.meta.activeTag(waitCardKey(ctrl_g_upgrade_byte, null)));
+    try std.testing.expectEqual(std.meta.Tag(Key).pass_through, std.meta.activeTag(waitCardKey(0x07, null)));
     // Ctrl+V would read the clipboard into the composer the card covers, and
     // Ctrl+D and Tab would edit or complete its hidden draft.
     try std.testing.expectEqual(std.meta.Tag(Key).ignore, std.meta.activeTag(waitCardKey(ctrl_v_byte, null)));
@@ -5739,24 +5714,6 @@ const RoutingSubagents = struct {
     }
 };
 
-const RoutingUpgradeStatus = struct {
-    state: auto_upgrade.State = .ready,
-    stop_count: usize = 0,
-    last_user_input_ms: ?i64 = null,
-
-    pub fn getState(self: *const RoutingUpgradeStatus) auto_upgrade.State {
-        return self.state;
-    }
-
-    fn stop(self: *RoutingUpgradeStatus) void {
-        self.stop_count += 1;
-    }
-
-    fn statusLabel(_: *const RoutingUpgradeStatus, _: []u8) []const u8 {
-        return "";
-    }
-};
-
 const RoutingWorker = struct {
     compaction: @import("../output/compaction_activity.zig").State = .{},
 
@@ -6009,7 +5966,6 @@ const RoutingFakeApp = struct {
     permission_engine: permissions.PermissionEngine = .{},
     monitor_menu: monitor_mod.menu.State = .{},
     capability_reads: usize = 0,
-    upgrader: RoutingUpgradeStatus = .{},
     instances: struct {
         first_open: bool = true,
         agents_menu: struct {
@@ -6086,8 +6042,6 @@ const RoutingFakeApp = struct {
     selected_auth_action: ?auth_runtime.AcquisitionAction = null,
     selected_auth_team: ?usize = null,
     prompt_retry_after_auth: bool = false,
-    upgrade_apply_count: usize = 0,
-    upgrade_denied_count: usize = 0,
     suspend_count: usize = 0,
     mcp: struct {
         host_menu_active: bool = false,
@@ -6441,31 +6395,6 @@ const RoutingFakeApp = struct {
         return true;
     }
 
-    pub fn prepareResumeHandoffForUpgrade(_: *RoutingFakeApp, _: anytype) !void {}
-
-    pub fn requestUpgradeRelaunch(
-        self: *RoutingFakeApp,
-        _: []const u8,
-    ) !void {
-        self.upgrade_apply_count += 1;
-    }
-
-    pub fn requestResumeHandoffForUpgrade(_: *RoutingFakeApp, _: anytype) void {}
-
-    pub fn applyReadyUpgradeShortcut(self: *RoutingFakeApp, _: anytype) !void {
-        const outcome = try app_upgrade_runtime.Runtime(RoutingFakeApp).applyReadyUpgradeWithDeps(
-            self,
-            self.agent(),
-            .{
-                .ctx = self,
-                .current_executable_path = currentExecutablePathForRouting,
-            },
-        );
-        if (outcome != .relaunch_requested) {
-            self.upgrade_denied_count += 1;
-        }
-    }
-
     pub fn nextImageId(self: *RoutingFakeApp, _: anytype) usize {
         return image_attachments.allocateImageId(&self.next_image_id_counter);
     }
@@ -6573,16 +6502,6 @@ fn routingOpenUrl(
     _: []const u8,
 ) host.UrlOpenError!bool {
     return false;
-}
-
-fn currentExecutablePathForRouting(
-    _: ?*anyopaque,
-    executable_buf: []u8,
-) upgrade_helpers.ExecutablePathError![]const u8 {
-    const executable_path = "/tmp/fx-routing-upgraded";
-    if (executable_path.len > executable_buf.len) return error.PathTooLong;
-    @memcpy(executable_buf[0..executable_path.len], executable_path);
-    return executable_buf[0..executable_path.len];
 }
 
 fn readTraceFileForTest(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -13586,40 +13505,15 @@ test "app_input_runtime remapped ctrl+c reaches prompt cancellation" {
     }
 }
 
-test "app_input_runtime ctrl+g invokes upgrade shortcut without composer mutation" {
+test "app_input_runtime ctrl+g leaves the composer unchanged and submits nothing" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
     defer app.deinit();
 
-    try Runtime(RoutingFakeApp).handleByte(&app, ctrl_g_upgrade_byte, RoutingFakeApp.input_byte_limit, 100);
+    try Runtime(RoutingFakeApp).handleByte(&app, 7, RoutingFakeApp.input_byte_limit, 100);
 
-    try std.testing.expectEqual(@as(usize, 1), app.upgrade_apply_count);
-    try std.testing.expectEqual(@as(usize, 0), app.upgrade_denied_count);
     try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
     try std.testing.expectEqual(@as(usize, 0), app.submitted_prompt_count);
-}
-
-test "app_input_runtime immediate ctrl+g follows bare Escape" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-
-    try feedRoutingBytes(&app, "\x1b\x07");
-
-    try std.testing.expectEqual(@as(usize, 1), app.upgrade_apply_count);
-    try std.testing.expectEqual(@as(usize, 0), app.upgrade_denied_count);
-    try std.testing.expectEqual(@as(u8, 0), app.terminal_input_runtime.terminal_action_decoder.stage);
-}
-
-test "app_input_runtime ctrl+r no longer invokes the ready upgrade shortcut" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-
-    try Runtime(RoutingFakeApp).handleByte(&app, 18, RoutingFakeApp.input_byte_limit, 100);
-
-    try std.testing.expectEqual(@as(usize, 0), app.upgrade_apply_count);
-    try std.testing.expectEqual(@as(usize, 0), app.upgrade_denied_count);
 }
 
 test "app_input_runtime ctrl+z suspends to job control without composer mutation" {
@@ -13725,40 +13619,6 @@ test "app_input_runtime ctrl+d does not exit while a response is streaming" {
     try Runtime(RoutingFakeApp).handleByte(&app, 4, RoutingFakeApp.input_byte_limit, 100);
 
     try std.testing.expect(!app.should_exit);
-}
-
-test "app_input_runtime ctrl+g is denied while stream or modal owns state" {
-    const alloc = std.testing.allocator;
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-
-        try Runtime(RoutingFakeApp).handleByte(&app, ctrl_g_upgrade_byte, RoutingFakeApp.input_byte_limit, 100);
-
-        try std.testing.expectEqual(@as(usize, 0), app.upgrade_apply_count);
-        try std.testing.expectEqual(@as(usize, 1), app.upgrade_denied_count);
-        try std.testing.expect(std.mem.find(u8, app.transcript.items, "response finishes") != null);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        const opts = [_]types.QuestionOption{
-            .{ .label = "Alpha", .description = null },
-        };
-        const entries = [_]types.QuestionBatchEntry{
-            .{ .question = "Continue?", .options = &opts },
-        };
-        try app.agent().question_prompt.syncFrom(alloc, &entries);
-
-        try Runtime(RoutingFakeApp).handleByte(&app, ctrl_g_upgrade_byte, RoutingFakeApp.input_byte_limit, 100);
-
-        try std.testing.expectEqual(@as(usize, 0), app.upgrade_apply_count);
-        try std.testing.expectEqual(@as(usize, 1), app.upgrade_denied_count);
-        try std.testing.expect(app.agent().question_prompt.isActive());
-    }
 }
 
 test "app_input_runtime ctrl+c drops an active approval amendment" {
@@ -24207,8 +24067,6 @@ const FakeSubmitApp = struct {
     on_subagent_screen: bool = false,
     /// Works those submits opened.
     opened_turn_works: usize = 0,
-    /// Whether fx waits to restart for an upgrade, which holds a submit.
-    upgrader: struct { restart: auto_upgrade.RestartWait = .none, held_prompt_noted: bool = false, releasing_noted: bool = false } = .{},
 
     pub fn slashRegistry(_: *const FakeSubmitApp) command_specs.SlashRegistry {
         return routing_test_slash_registry;
@@ -24815,37 +24673,33 @@ test "app_input_runtime submit resolves slash completion through core command sp
     try std.testing.expect(app.shell.render_requests.hasReason(.footer));
 }
 
-test "app_input_runtime submit sends a prompt at once while the upgrade restart waits, and puts the restart off until idle" {
+test "app_input_runtime submit sends a prompt at once and clears the composer" {
     const alloc = std.testing.allocator;
     var app = FakeSubmitApp{ .alloc = alloc };
     defer app.deinit();
     try app.input_runtime.edit_state.input.appendSlice(alloc, "send me now");
     app.input_runtime.edit_state.cursor = app.input_runtime.edit_state.input.items.len;
 
-    app.upgrader.restart = .waiting;
     try Runtime(FakeSubmitApp).submit(&app, 100);
     const sent = app.last_prompt orelse app.agent().submission.pending.?.draft.prompt;
     try std.testing.expectEqualStrings("send me now", sent);
     try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-    try std.testing.expectEqual(auto_upgrade.RestartWait.when_idle, app.upgrader.restart);
     try std.testing.expectEqual(@as(usize, 0), app.notice_count);
 }
 
-test "app_input_runtime submit leaves a waiting upgrade restart alone when Enter sends nothing" {
+test "app_input_runtime submit sends nothing when the composer holds only blanks" {
     const alloc = std.testing.allocator;
     var app = FakeSubmitApp{ .alloc = alloc };
     defer app.deinit();
     try app.input_runtime.edit_state.input.appendSlice(alloc, "  ");
     app.input_runtime.edit_state.cursor = app.input_runtime.edit_state.input.items.len;
 
-    app.upgrader.restart = .waiting;
     try Runtime(FakeSubmitApp).submit(&app, 100);
-    try std.testing.expectEqual(auto_upgrade.RestartWait.waiting, app.upgrader.restart);
     try std.testing.expect(app.last_prompt == null);
     try std.testing.expect(app.agent().submission.pending == null);
 }
 
-test "app_input_runtime submit leaves a waiting upgrade restart alone when the composer shows nothing to send" {
+test "app_input_runtime submit sends nothing when the composer shows nothing to send" {
     const alloc = std.testing.allocator;
 
     // An image staged without a placeholder is not in the draft the composer shows, so the Enter sends
@@ -24853,9 +24707,7 @@ test "app_input_runtime submit leaves a waiting upgrade restart alone when the c
     var orphan = FakeSubmitApp{ .alloc = alloc };
     defer orphan.deinit();
     try appendOwnedPendingImage(&orphan, 1, "/tmp/orphan.png");
-    orphan.upgrader.restart = .waiting;
     try Runtime(FakeSubmitApp).submit(&orphan, 100);
-    try std.testing.expectEqual(auto_upgrade.RestartWait.waiting, orphan.upgrader.restart);
     try std.testing.expect(orphan.last_prompt == null);
     try std.testing.expect(orphan.agent().submission.pending == null);
     try std.testing.expectEqual(@as(usize, 0), orphan.agent().pending_images.items.len);
@@ -24872,68 +24724,11 @@ test "app_input_runtime submit leaves a waiting upgrade restart alone when the c
         .line_count = 2,
         .span = .{ .raw_start = 0, .raw_end = placeholder.len },
     });
-    blank.upgrader.restart = .waiting;
     try Runtime(FakeSubmitApp).submit(&blank, 100);
-    try std.testing.expectEqual(auto_upgrade.RestartWait.waiting, blank.upgrader.restart);
     try std.testing.expect(blank.last_prompt == null);
     try std.testing.expect(blank.agent().submission.pending == null);
     try std.testing.expectEqualStrings("", blank.input_runtime.edit_state.input.items);
     try std.testing.expectEqual(@as(usize, 0), blank.input_runtime.entities.pasted_blocks.items.len);
-}
-
-test "app_input_runtime submit keeps a prompt in the composer only once the held turns were let go for the restart" {
-    const alloc = std.testing.allocator;
-    var app = FakeSubmitApp{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.edit_state.input.appendSlice(alloc, "after the restart");
-    app.input_runtime.edit_state.cursor = app.input_runtime.edit_state.input.items.len;
-
-    app.upgrader.restart = .releasing;
-    try Runtime(FakeSubmitApp).submit(&app, 100);
-    try std.testing.expect(app.last_prompt == null);
-    try std.testing.expect(app.agent().submission.pending == null);
-    try std.testing.expectEqualStrings("after the restart", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqualStrings("fx restarts for the update once the prompt is empty; clear it, or send it after the restart", app.notice_body.items);
-    try std.testing.expectEqual(auto_upgrade.RestartWait.releasing, app.upgrader.restart);
-    try std.testing.expectEqualStrings("update", app.notice_topic.items);
-    try std.testing.expectEqual(types.NoticeTone.neutral, app.notice_tone);
-}
-
-test "app_input_runtime submit says once that a prompt waits for the restart, however often Enter is pressed" {
-    const alloc = std.testing.allocator;
-    var app = FakeSubmitApp{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.edit_state.input.appendSlice(alloc, "after the restart");
-    app.input_runtime.edit_state.cursor = app.input_runtime.edit_state.input.items.len;
-
-    app.upgrader.restart = .releasing;
-    try Runtime(FakeSubmitApp).submit(&app, 100);
-    try Runtime(FakeSubmitApp).submit(&app, 100);
-    try Runtime(FakeSubmitApp).submit(&app, 100);
-    try std.testing.expect(app.last_prompt == null);
-    try std.testing.expect(app.agent().submission.pending == null);
-    try std.testing.expectEqualStrings("after the restart", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(@as(usize, 1), app.notice_count);
-    try std.testing.expectEqual(auto_upgrade.RestartWait.releasing, app.upgrader.restart);
-}
-
-test "app_input_runtime submit says again that a prompt waits for the restart when the notice could not be written" {
-    const alloc = std.testing.allocator;
-    var app = FakeSubmitApp{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.edit_state.input.appendSlice(alloc, "after the restart");
-    app.input_runtime.edit_state.cursor = app.input_runtime.edit_state.input.items.len;
-    app.upgrader.restart = .releasing;
-
-    app.fail_notice = true;
-    try std.testing.expectError(error.InjectedTranscriptFailure, Runtime(FakeSubmitApp).submit(&app, 100));
-    try std.testing.expectEqual(@as(usize, 0), app.notice_count);
-
-    app.fail_notice = false;
-    try Runtime(FakeSubmitApp).submit(&app, 100);
-    try Runtime(FakeSubmitApp).submit(&app, 100);
-    try std.testing.expectEqual(@as(usize, 1), app.notice_count);
-    try std.testing.expectEqualStrings("after the restart", app.input_runtime.edit_state.input.items);
 }
 
 test "app_input_runtime idle submit commits its frame before credential preflight" {
@@ -28892,41 +28687,6 @@ test "app_input_runtime bracketed control-only paste into auth code entry traces
     // trace each.
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, "authorization code paste dropped bytes=8 reason=session_reset"));
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, trace, "paste dropped"));
-}
-
-test "app_input_runtime mouse and paste ingress update the idle upgrade quiet timestamp" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    const limits: paste_framing.InputLimits = .{};
-
-    app.upgrader.last_user_input_ms = 1_000;
-    _ = try Runtime(RoutingFakeApp).handleTerminalInputIngressWithLimits(
-        &app,
-        .{ .event = .{ .action = .{ .action = .ignore } } },
-        limits,
-        100,
-    );
-    try std.testing.expectEqual(@as(?i64, 1_000), app.upgrader.last_user_input_ms);
-
-    _ = try Runtime(RoutingFakeApp).handleTerminalInputIngressWithLimits(
-        &app,
-        .{ .event = .{ .action = .{ .action = .{ .mouse_wheel = .down } } } },
-        limits,
-        100,
-    );
-    const after_mouse = app.upgrader.last_user_input_ms.?;
-    try std.testing.expect(after_mouse > 1_000);
-
-    app.upgrader.last_user_input_ms = 2_000;
-    app.input_runtime.paste.begin(.composer, limits.composer_bytes);
-    _ = try Runtime(RoutingFakeApp).handleTerminalInputIngressWithLimits(
-        &app,
-        .{ .event = .{ .paste_byte = 'a' } },
-        limits,
-        100,
-    );
-    try std.testing.expect(app.upgrader.last_user_input_ms.? > 2_000);
 }
 
 test "FXC-2205: app.mcp-only probes work without mcpHostMenuKey" {

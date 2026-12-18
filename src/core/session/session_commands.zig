@@ -309,16 +309,6 @@ fn appendLegacyCleanup(writer: *std.Io.Writer, cleanup: config_runtime.LegacyCle
 pub fn Commands(comptime App: type) type {
     return struct {
         const AppAgent = if (@hasField(App, "main_agent")) @FieldType(App, "main_agent") else struct {};
-        fn update_channel_label(app: *App) []const u8 {
-            if (comptime @hasField(App, "upgrader")) {
-                const Upgrader = @TypeOf(app.upgrader);
-                if (comptime @hasDecl(Upgrader, "channel")) {
-                    return app.upgrader.channel().label();
-                }
-            }
-            return "stable";
-        }
-
         /// The rows the `/status` panel opens with. The profile settings are
         /// read here, once, for the credential they select; a panel whose
         /// settings cannot be read says so in a row instead of showing auth.
@@ -360,8 +350,6 @@ pub fn Commands(comptime App: type) type {
                     if (app.provider_selection.definitions.get(provider.label())) |definition| definition.base_url else gatewayEndpointBase(provider)
                 else
                     gatewayEndpointBase(provider),
-                .update_channel = update_channel_label(app),
-                .build_channel = if (@hasDecl(App, "build_update_channel")) App.build_update_channel.label() else "stable",
                 .build_revision = if (@hasDecl(App, "build_revision")) App.build_revision else "",
                 .auth = auth,
                 .auth_help = auth_help,

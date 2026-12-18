@@ -476,7 +476,6 @@ def zig_build_argv(
         (
             f"-Dtarget={spec.target}",
             f"-Doptimize={spec.optimize}",
-            f"-Dupdate-channel={spec.update_channel}",
             *(f"-Dtest-filter={item}" for item in spec.test_filters),
             "--prefix",
             str(prefix),
