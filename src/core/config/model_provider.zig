@@ -110,7 +110,7 @@ pub const ProviderId = union(enum) {
             return error.FleetProviderUnavailable;
         }
         const definition = registry.get(self.label()) orelse {
-            return error.FleetProviderUnavailable;
+            return if (self.configured.binding != null) error.ConfiguredProviderRemoved else error.UnknownConfiguredProvider;
         };
         try fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url);
         const binding = definition.binding_identity();
