@@ -79,7 +79,7 @@ const context_contract = @import("../core/workspace/context_contract.zig");
 const config_runtime = @import("../core/config/config_runtime.zig");
 const model_capabilities = @import("../core/config/model_capabilities.zig");
 const provider_set = @import("../core/gateway/provider_set.zig");
-const test_provider = @import("../core/session/test_provider.zig");
+const test_providers = @import("../core/shared/test_providers.zig");
 const mode_registry = @import("../core/modes/mode_registry.zig");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const display_width = @import("../core/shared/display_width.zig");
@@ -10037,7 +10037,7 @@ fn runAcpRoutedChildForTest(child_provider: model_provider.ProviderId, child_mod
     const child_state = @import("../core/subagent/child_state.zig");
     const tool_host = @import("../core/subagent/tool_host.zig");
 
-    var home: test_provider.OmlxHome = undefined;
+    var home: test_providers.OmlxHome = undefined;
     try home.install(alloc);
     defer home.deinit();
 
@@ -10047,8 +10047,8 @@ fn runAcpRoutedChildForTest(child_provider: model_provider.ProviderId, child_mod
     const bundle: provider_set.Bundle = .{
         .agent_stream = .{ .context = &observed, .stream_fn = AcpRoutedChildForTest.stream },
     };
-    state.cfg.provider_set = test_provider.omlxSet(&bundle);
-    const omlx = try test_provider.omlx();
+    state.cfg.provider_set = test_providers.omlxSet(&bundle);
+    const omlx = try test_providers.omlxBound();
     state.provider = omlx;
     state.credential_source = .configured;
     secret.zeroAndFree(alloc, state.api_key);
@@ -10117,7 +10117,7 @@ fn runAcpRoutedChildForTest(child_provider: model_provider.ProviderId, child_mod
 }
 
 test "a subagent on the configured connection sends one request with its configured credential" {
-    const run = try runAcpRoutedChildForTest(try test_provider.omlx(), "test-model");
+    const run = try runAcpRoutedChildForTest(try test_providers.omlxBound(), "test-model");
     try std.testing.expectEqual(subagent_execution.RunOutcome.completed, try run.outcome);
     try std.testing.expectEqual(@as(usize, 1), run.observed.requests);
     try std.testing.expectEqual(types.CredentialSource.configured, run.observed.source.?);
@@ -10184,14 +10184,14 @@ test "a copy of the project context keeps its bytes when the next prompt gathers
 
 test "ACP prompt propagates context provider errors before pending prompt state" {
     const alloc = std.testing.allocator;
-    var home: test_provider.OmlxHome = undefined;
+    var home: test_providers.OmlxHome = undefined;
     try home.install(alloc);
     defer home.deinit();
     var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
     defer state.deinit();
     const bundle: provider_set.Bundle = .{};
-    state.cfg.provider_set = test_provider.omlxSet(&bundle);
-    const omlx = try test_provider.omlx();
+    state.cfg.provider_set = test_providers.omlxSet(&bundle);
+    const omlx = try test_providers.omlxBound();
     state.provider = omlx;
     state.credential_source = .configured;
     state.active_session.?.provider = omlx;
@@ -12212,8 +12212,8 @@ test "ACP manual compaction records each summary request with provider source an
         .agent_stream = .{ .context = &fake, .stream_fn = Fake.stream },
         .fallback_model_capabilities_fn = Fake.capabilities,
     };
-    state.cfg.provider_set = test_provider.omlxSet(&bundle);
-    const omlx = try test_provider.omlx();
+    state.cfg.provider_set = test_providers.omlxSet(&bundle);
+    const omlx = try test_providers.omlxBound();
     state.provider = omlx;
     state.credential_source = .configured;
     state.active_session.?.provider = omlx;

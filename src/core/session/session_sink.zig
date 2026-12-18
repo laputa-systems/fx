@@ -33,7 +33,7 @@ const checkpoint_codec = @import("../agent/runtime/checkpoint.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const js_host_session_store = @import("js_host_session_store.zig");
 const model_provider = @import("../config/model_provider.zig");
-const test_provider = @import("test_provider.zig");
+const test_providers = @import("../shared/test_providers.zig");
 const runtime_profile = @import("../hosts/runtime_profile.zig");
 
 const Allocator = std.mem.Allocator;
@@ -1570,8 +1570,8 @@ test "a session log keeps each preference the client chose, and never the enviro
     var store = try session_adapter.Store.open(alloc, home);
     defer store.deinit(alloc);
     var settings_model = "openai/settings-model".*;
-    const omlx = try test_provider.omlx();
-    const openrouter = try test_provider.openrouter();
+    const omlx = try test_providers.omlxBound();
+    const openrouter = try test_providers.openrouterBound();
     const sink = try SessionSink.createLog(alloc, &store, "/w", .acp, .{
         .preferences = .{ .provider = omlx, .model = &settings_model, .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),

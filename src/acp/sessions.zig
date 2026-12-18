@@ -49,7 +49,7 @@ const config_runtime = @import("../core/config/config_runtime.zig");
 const model_catalog = @import("../core/gateway/model_catalog.zig");
 const model_capabilities = @import("../core/config/model_capabilities.zig");
 const provider_set = @import("../core/gateway/provider_set.zig");
-const test_provider = @import("../core/session/test_provider.zig");
+const test_providers = @import("../core/shared/test_providers.zig");
 const host = @import("../core/hosts/host.zig");
 const host_target = @import("../core/hosts/target.zig");
 const image_attachments = @import("../core/images/image_attachments.zig");
@@ -3897,7 +3897,7 @@ const AcpSessionTestHome = struct {
         const settings_path = try std.fmt.allocPrint(alloc, "{s}/settings.json", .{settings_dir});
         defer alloc.free(settings_path);
         try std.Io.Dir.cwd().createDirPath(io_mod.getIo(), settings_dir);
-        try std.Io.Dir.cwd().writeFile(io_mod.getIo(), .{ .sub_path = settings_path, .data = test_provider.omlxSettings("test/model") });
+        try std.Io.Dir.cwd().writeFile(io_mod.getIo(), .{ .sub_path = settings_path, .data = test_providers.omlxSettings("test/model") });
 
         self.* = .{
             .alloc = alloc,
@@ -3974,7 +3974,7 @@ fn acpSessionTestConfig() server.Config {
         .gateway_chat_url = "http://127.0.0.1/unused",
         .gateway_models_path = "/v1/models",
         .gateway_provider = test_builtin_gateway.provider,
-        .provider_set = test_provider.omlxSet(&acp_session_test_bundle),
+        .provider_set = test_providers.omlxSet(&acp_session_test_bundle),
         .secret_store = host.unavailable_secret_store,
         .prompt_policy = .{ .system_prompt = "test" },
         .ignored_list_entries = &.{},
@@ -4015,8 +4015,8 @@ pub fn initAcpSessionTestState(
         .workspace_root = workspace,
         .launch_workspace_root = launch_workspace,
         .credential_source = .configured,
-        .provider = try test_provider.omlx(),
-        .seed_provider = try test_provider.omlx(),
+        .provider = try test_providers.omlxBound(),
+        .seed_provider = try test_providers.omlxBound(),
         .selected_model = selected_model,
         .configured_model = configured_model,
         .seed_model = seed_model,
@@ -4128,7 +4128,7 @@ test "ACP session/new on a reader with no file to wait on, as libfx's, answers b
     defer state.deinit();
     var bundle = acp_session_test_bundle;
     bundle.model_catalog = .{ .context = &catalog, .fetch_fn = HeldCatalog.fetch, .reports_connection = true };
-    state.cfg.provider_set = test_provider.omlxSet(&bundle);
+    state.cfg.provider_set = test_providers.omlxSet(&bundle);
     state.writer = jsonrpc.Writer.initCallback(&capture, Capture.write);
     state.sessions_v2 = try session_adapter.Store.open(arena, home_path);
     state.input_reader = &reader;
@@ -4661,7 +4661,7 @@ test "a paged session/list reads v1's sessions once for the whole listing" {
     defer v1_dir.close();
     for ([_][]const u8{ "session.json", "events.jsonl", "permissions.json" }) |name| {
         const saved = try fixture_dir.readFileAlloc(io, name, arena, .limited(1 << 24));
-        const bytes = if (std.mem.eql(u8, name, "session.json")) try test_provider.onOmlx(arena, saved) else saved;
+        const bytes = if (std.mem.eql(u8, name, "session.json")) try test_providers.onOmlx(arena, saved) else saved;
         try v1_dir.dir.writeFile(io, .{ .sub_path = name, .data = bytes, .flags = .{ .permissions = .fromMode(0o600) } });
     }
 

@@ -47,7 +47,7 @@ pub const LogCursor = sm.Cursor;
 pub const validSessionId = sm.validId;
 const debug_trace = @import("../shared/debug_trace.zig");
 const write_test_controls = @import("write_test_controls.zig");
-const test_provider = @import("test_provider.zig");
+const test_providers = @import("../shared/test_providers.zig");
 const cancel_marker = @import("cancel_marker.zig");
 const turn_marks = @import("turn_marks.zig");
 pub const TurnMarks = turn_marks.TurnMarks;
@@ -24841,7 +24841,7 @@ const V1Home = struct {
                     const saved = try source.readFileAlloc(io, entry.path, a, .limited(1 << 24));
                     try fx.dir.writeFile(io, .{
                         .sub_path = entry.path,
-                        .data = if (std.mem.eql(u8, entry.basename, "session.json") or std.mem.eql(u8, entry.basename, "recovery.json")) try test_provider.onOmlx(a, saved) else saved,
+                        .data = if (std.mem.eql(u8, entry.basename, "session.json") or std.mem.eql(u8, entry.basename, "recovery.json")) try test_providers.onOmlx(a, saved) else saved,
                         .flags = .{ .permissions = .fromMode(0o600) },
                     });
                 },

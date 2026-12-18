@@ -17,7 +17,7 @@ const json_decode = @import("../shared/json_decode.zig");
 const continuation = @import("../continuation/continuation.zig");
 const toolbox = @import("../tooling/toolbox.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
-const test_provider = @import("test_provider.zig");
+const test_providers = @import("../shared/test_providers.zig");
 
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -655,7 +655,7 @@ test "a session with no model passes every codec check by one rule" {
         .created_at_ms = 1,
         .updated_at_ms = 2,
         .conversation_language = "en",
-        .provider = try test_provider.omlx(),
+        .provider = try test_providers.omlxBound(),
         .model = no_model,
         .effort = "auto",
         .fast_mode = false,
@@ -5369,7 +5369,7 @@ test "durable state round trips live history while discarding legacy authority" 
         .updated_at_ms = 90,
         .conversation_language = session.ConversationLanguage.literal("en"),
         .preferences = .{
-            .provider = try test_provider.omlx(),
+            .provider = try test_providers.omlxBound(),
             .model = @constCast("openai/gpt-test"),
             .effort = types.ReasoningEffort.literal("future-tier"),
             .fast_mode = true,
@@ -5712,7 +5712,7 @@ test "durable session IDs reject unsafe basenames" {
 
 test "session metadata reads its text only from JSON strings" {
     const alloc = std.testing.allocator;
-    const saved = try test_provider.onOmlx(alloc, "{\"schema_version\":4,\"id\":\"s1\",\"origin_workspace_root\":\"/o\",\"workspace_root\":\"/w\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":false,\"title\":\"t\",\"subagent_child\":false}");
+    const saved = try test_providers.onOmlx(alloc, "{\"schema_version\":4,\"id\":\"s1\",\"origin_workspace_root\":\"/o\",\"workspace_root\":\"/w\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":false,\"title\":\"t\",\"subagent_child\":false}");
     defer alloc.free(saved);
     var parsed = try decodeSessionMetadata(alloc, saved);
     try std.testing.expectEqualStrings("/w", parsed.value.workspace_root);
@@ -7725,7 +7725,7 @@ test "recovery checkpoint round trips while legacy state stays absent" {
         .action = .continuing_response,
         .tool_state = .confirmed,
         .authority = .{
-            .provider = try test_provider.omlx(),
+            .provider = try test_providers.omlxBound(),
             .model = @constCast("gpt-5.4-mini"),
             .credential_source = .configured,
             .credential_identity = credential_authority.derive(
@@ -7749,7 +7749,7 @@ test "recovery checkpoint round trips while legacy state stays absent" {
         .updated_at_ms = 2,
         .conversation_language = session.ConversationLanguage.literal("en"),
         .preferences = .{
-            .provider = try test_provider.omlx(),
+            .provider = try test_providers.omlxBound(),
             .model = @constCast("gpt-5.4-mini"),
             .effort = .auto,
             .fast_mode = false,
@@ -7777,11 +7777,11 @@ test "recovery checkpoint round trips while legacy state stays absent" {
     try std.testing.expectEqual(types.ModelRecoveryCause.response_interrupted, restored.cause);
     try std.testing.expectEqual(types.ModelRecoveryAction.continuing_response, restored.action);
     try std.testing.expectEqual(RecoveryToolState.confirmed, restored.tool_state);
-    try std.testing.expect(restored.authority.provider.same_authority(try test_provider.omlx()));
+    try std.testing.expect(restored.authority.provider.same_authority(try test_providers.omlxBound()));
     try std.testing.expectEqualStrings("gpt-5.4-mini", restored.authority.model);
     try std.testing.expectEqual(types.CredentialSource.configured, restored.authority.credential_source.?);
     try std.testing.expect(restored.authority.credential_identity != null);
-    try std.testing.expect(decoded.preferences.provider.same_authority(try test_provider.omlx()));
+    try std.testing.expect(decoded.preferences.provider.same_authority(try test_providers.omlxBound()));
     try std.testing.expect(restored.requested_fast_mode);
     try std.testing.expect(restored.fast_mode);
     try std.testing.expect(restored.requested_ultrafast_mode);
@@ -7795,7 +7795,7 @@ test "recovery checkpoint round trips while legacy state stays absent" {
     var legacy_source = std.Io.Reader.fixed(legacy);
     var legacy_state = try decodeState(alloc, &legacy_source, .{});
     defer legacy_state.deinit(alloc);
-    try std.testing.expect(legacy_state.preferences.provider.eql(try test_provider.omlx()));
+    try std.testing.expect(legacy_state.preferences.provider.eql(try test_providers.omlxBound()));
     try std.testing.expect(!legacy_state.preferences.ultrafast_mode);
     try std.testing.expectEqual(@as(?RecoveryCheckpoint, null), legacy_state.recovery_checkpoint);
 }
@@ -8076,7 +8076,7 @@ test "a recovery checkpoint saved with the old system_resumed cause loads as a l
         .updated_at_ms = 2,
         .conversation_language = session.ConversationLanguage.literal("en"),
         .preferences = .{
-            .provider = try test_provider.omlx(),
+            .provider = try test_providers.omlxBound(),
             .model = @constCast("zai/glm-5.2"),
             .effort = .auto,
             .fast_mode = false,
@@ -8093,7 +8093,7 @@ test "a recovery checkpoint saved with the old system_resumed cause loads as a l
             .action = .waiting_for_connectivity,
             .tool_state = .confirmed,
             .authority = .{
-                .provider = try test_provider.omlx(),
+                .provider = try test_providers.omlxBound(),
                 .model = @constCast("zai/glm-5.2"),
                 .credential_source = .configured,
             },

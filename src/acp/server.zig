@@ -45,7 +45,7 @@ const mode_registry = @import("../core/modes/mode_registry.zig");
 const skill_runtime = @import("../core/skills/skill_runtime.zig");
 const session_codec = @import("../core/session/session_codec.zig");
 const session_pair = @import("session_pair.zig");
-const test_provider = @import("../core/session/test_provider.zig");
+const test_providers = @import("../core/shared/test_providers.zig");
 const session_adapter = @import("../core/session/session_adapter.zig");
 const session_sink = @import("../core/session/session_sink.zig");
 const turn_capture = @import("../core/workspace/turn_capture.zig");
@@ -4576,7 +4576,7 @@ test "ACP answers an ultrafast override on a configured connection as unavailabl
         .cfg = undefined,
         .writer = jsonrpc.Writer.initCallback(&capture, Capture.write),
         .selected_model = &model,
-        .provider = try test_provider.omlx(),
+        .provider = try test_providers.omlxBound(),
     };
     defer state.capability_resolver.deinit(state.alloc);
     state.cfg.auth_mode = .host_managed;
@@ -4652,9 +4652,9 @@ test "ACP keeps its model catalog when a due refresh cannot connect" {
             .refresh_interval_ms = 60_000,
         },
     };
-    state.cfg.provider_set = test_provider.omlxSet(&bundle);
+    state.cfg.provider_set = test_providers.omlxSet(&bundle);
     var active: ActiveSessionState = undefined;
-    active.provider = try test_provider.omlx();
+    active.provider = try test_providers.omlxBound();
     state.active_session = active;
 
     try refreshModelCatalogForOptions(&state);
@@ -6077,7 +6077,7 @@ test "initialize sent again after a cancel in its catalog wait frees what the fi
     cfg.fast_override = true;
     var bundle = cfg.provider_set.gateway;
     bundle.model_catalog = .{ .context = &catalog, .fetch_fn = HeldCatalog.fetch, .reports_connection = true };
-    cfg.provider_set = test_provider.omlxSet(&bundle);
+    cfg.provider_set = test_providers.omlxSet(&bundle);
     var state = ServerState{
         .alloc = alloc,
         .cfg = cfg,
@@ -6151,7 +6151,7 @@ const LoopFixture = struct {
     /// How long a test waits for a load or a wake before it gives up.
     const hold_limit_ms: i64 = 5_000;
 
-    home: test_provider.OmlxHome,
+    home: test_providers.OmlxHome,
     bundle: @import("../core/gateway/provider_set.zig").Bundle,
     replies: std.ArrayList(u8),
     input: [2]std.posix.fd_t,
@@ -6177,7 +6177,7 @@ const LoopFixture = struct {
         var cfg = prompt_handler.testServerConfig();
         self.bundle = cfg.provider_set.gateway;
         self.bundle.model_catalog = .{ .context = null, .fetch_fn = FailingCatalog.fetch, .reports_connection = true };
-        cfg.provider_set = test_provider.omlxSet(&self.bundle);
+        cfg.provider_set = test_providers.omlxSet(&self.bundle);
         cfg.home_override = self.home.path;
         cfg.workspace_root_override = self.home.path;
         self.state = .{
@@ -6419,8 +6419,8 @@ test "a prompt that takes the load a cancelled session/load catalog wait left ru
     cfg.auth_mode = .host_managed;
     var bundle = cfg.provider_set.gateway;
     bundle.model_catalog = .{ .context = &catalog, .fetch_fn = HeldCatalog.fetch, .reports_connection = true };
-    cfg.provider_set = test_provider.omlxSet(&bundle);
-    var state = ServerState{ .alloc = alloc, .cfg = cfg, .writer = jsonrpc.Writer.initCallback(null, discardReply), .provider = try test_provider.omlx() };
+    cfg.provider_set = test_providers.omlxSet(&bundle);
+    var state = ServerState{ .alloc = alloc, .cfg = cfg, .writer = jsonrpc.Writer.initCallback(null, discardReply), .provider = try test_providers.omlxBound() };
     defer state.deinit();
     defer catalog.released.set(io);
     const provider = catalogProviderFor(&state, state.provider).?;
@@ -6747,14 +6747,14 @@ test "ACP initialize answers while a slow skill directory loads, and a prompt se
     slow.install();
     defer skill_runtime.SlowDiscovery.uninstall();
 
-    try home.dir.writeFile(io, .{ .sub_path = ".fx/settings.json", .data = test_provider.omlx_settings });
+    try home.dir.writeFile(io, .{ .sub_path = ".fx/settings.json", .data = test_providers.omlx_settings });
     var cfg = prompt_handler.testServerConfig();
     cfg.home_override = home_path;
     cfg.workspace_root_override = workspace_path;
     cfg.auth_mode = .host_managed;
     var bundle = cfg.provider_set.gateway;
     bundle.model_catalog = .{ .context = null, .fetch_fn = FailingCatalog.fetch, .reports_connection = true };
-    cfg.provider_set = test_provider.omlxSet(&bundle);
+    cfg.provider_set = test_providers.omlxSet(&bundle);
     var state = ServerState{
         .alloc = alloc,
         .cfg = cfg,
@@ -7625,7 +7625,7 @@ test "ACP ultrafast writes preserve v2 baselines across other preference changes
     var store = try session_adapter.Store.open(alloc, home);
     defer store.deinit(alloc);
     const v2 = try session_adapter.Session.create(alloc, &store, home, .acp, .{
-        .preferences = .{ .provider = try test_provider.omlx(), .model = @constCast("old-model"), .effort = .auto, .fast_mode = false },
+        .preferences = .{ .provider = try test_providers.omlxBound(), .model = @constCast("old-model"), .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     });
@@ -7636,7 +7636,7 @@ test "ACP ultrafast writes preserve v2 baselines across other preference changes
     active.run_sources = .{};
     active.model = try alloc.dupe(u8, "old-model");
     defer alloc.free(active.model);
-    active.provider = try test_provider.omlx();
+    active.provider = try test_providers.omlxBound();
     active.turn_settings.effort = .auto;
     active.turn_settings.fast_mode = false;
     active.turn_settings.ultrafast_mode = false;
@@ -7644,14 +7644,14 @@ test "ACP ultrafast writes preserve v2 baselines across other preference changes
     try std.testing.expect(active.turn_settings.ultrafast_mode);
     active.turn_settings.ultrafast_mode = false;
     try commitActiveSessionModel(alloc, &active, "new-model");
-    try commitActiveSessionProvider(alloc, &active, try test_provider.openrouter(), "child-model");
+    try commitActiveSessionProvider(alloc, &active, try test_providers.openrouterBound(), "child-model");
     try commitActiveSessionEffort(alloc, &active, .literal("high"));
     {
         var preferences = try v2.currentPreferences(alloc);
         defer preferences.deinit(alloc);
         try std.testing.expect(preferences.ultrafast_mode);
         try std.testing.expectEqualStrings("child-model", preferences.model);
-        try std.testing.expect(preferences.provider.eql(try test_provider.openrouter()));
+        try std.testing.expect(preferences.provider.eql(try test_providers.openrouterBound()));
         try std.testing.expectEqualStrings("high", preferences.effort.label());
     }
     var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
@@ -7678,7 +7678,7 @@ test "ACP keeps a model the client picks on FX_PROVIDER's provider only once the
     var store = try session_adapter.Store.open(alloc, home);
     defer store.deinit(alloc);
     const v2 = try session_adapter.Session.create(alloc, &store, home, .acp, .{
-        .preferences = .{ .provider = try test_provider.omlx(), .model = @constCast("settings-model"), .effort = .auto, .fast_mode = false },
+        .preferences = .{ .provider = try test_providers.omlxBound(), .model = @constCast("settings-model"), .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     });
@@ -7690,7 +7690,7 @@ test "ACP keeps a model the client picks on FX_PROVIDER's provider only once the
     active.run_sources = .{ .provider = .env };
     active.model = try alloc.dupe(u8, "env-provider-model");
     defer alloc.free(active.model);
-    active.provider = try test_provider.openrouter();
+    active.provider = try test_providers.openrouterBound();
     active.turn_settings.effort = .auto;
     active.turn_settings.fast_mode = false;
     active.turn_settings.ultrafast_mode = false;
@@ -7704,13 +7704,13 @@ test "ACP keeps a model the client picks on FX_PROVIDER's provider only once the
     }.expect;
     try commitActiveSessionModel(alloc, &active, "picked-on-env-provider");
     try std.testing.expectEqualStrings("picked-on-env-provider", active.model);
-    try expectKept(v2, try test_provider.omlx(), "settings-model");
+    try expectKept(v2, try test_providers.omlxBound(), "settings-model");
     // The provider the client picks is the session's own, and so is a model
     // it picks on it after.
-    try commitActiveSessionProvider(alloc, &active, try test_provider.openrouter(), "chosen-model");
-    try expectKept(v2, try test_provider.openrouter(), "chosen-model");
+    try commitActiveSessionProvider(alloc, &active, try test_providers.openrouterBound(), "chosen-model");
+    try expectKept(v2, try test_providers.openrouterBound(), "chosen-model");
     try commitActiveSessionModel(alloc, &active, "chosen-other");
-    try expectKept(v2, try test_provider.openrouter(), "chosen-other");
+    try expectKept(v2, try test_providers.openrouterBound(), "chosen-other");
 }
 
 test "ACP model commits honor the active session write boundary" {
@@ -8178,7 +8178,7 @@ test "ACP setConfigOption provider refuses a retired provider before any change"
         .alloc = alloc,
         .cfg = undefined,
         .writer = jsonrpc.Writer.initCallback(&capture, Capture.write),
-        .provider = try test_provider.omlx(),
+        .provider = try test_providers.omlxBound(),
     };
     state.cfg.auth_mode = .local;
     state.cfg.provider_auth_mode = .local;
@@ -8187,7 +8187,7 @@ test "ACP setConfigOption provider refuses a retired provider before any change"
     state.active_session = .{
         .session_id = try alloc.dupe(u8, "s-retired"),
         .model = try alloc.dupe(u8, "test-model"),
-        .provider = try test_provider.omlx(),
+        .provider = try test_providers.omlxBound(),
         .mode = "default",
         .workspace_root = "/tmp",
         .api_key = &.{},
@@ -8208,7 +8208,7 @@ test "ACP setConfigOption provider refuses a retired provider before any change"
         var msg = jsonrpc.Message{ .id = .{ .integer = 7 }, .method = "session/set_config_option", .params_raw = params };
         try handleSetConfigOption(&state, alloc, &msg);
         try std.testing.expect(std.mem.find(u8, capture.buf.items, "Unknown or changed configured provider") != null);
-        try std.testing.expect(state.active_session.?.provider.eql(try test_provider.omlx()));
+        try std.testing.expect(state.active_session.?.provider.eql(try test_providers.omlxBound()));
         try std.testing.expectEqualStrings("test-model", state.active_session.?.model);
     }
 }

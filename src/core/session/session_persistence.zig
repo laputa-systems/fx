@@ -20,7 +20,7 @@ const session_codec = @import("session_codec.zig");
 const js_host_session_store = @import("js_host_session_store.zig");
 const session_title_generation = @import("session_title_generation.zig");
 const session_open_test_controls = @import("session_open_test_controls.zig");
-const test_provider = @import("test_provider.zig");
+const test_providers = @import("../shared/test_providers.zig");
 const session_adapter = @import("session_adapter.zig");
 const hand_off = @import("hand_off.zig");
 const resume_folder = @import("resume_folder.zig");
@@ -4298,7 +4298,7 @@ fn addV1SessionLeavingOut(home: *OpenTestHome, link_name: []const u8) ![]u8 {
             const saved = try source.readFileAlloc(io, entry.path, a, .limited(1 << 24));
             try target.dir.writeFile(io, .{
                 .sub_path = entry.path,
-                .data = if (std.mem.eql(u8, entry.path, "session.json")) try test_provider.onOmlx(a, saved) else saved,
+                .data = if (std.mem.eql(u8, entry.path, "session.json")) try test_providers.onOmlx(a, saved) else saved,
                 .flags = .{ .permissions = .fromMode(0o600) },
             });
         },
