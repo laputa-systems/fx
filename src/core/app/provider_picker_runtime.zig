@@ -1437,146 +1437,6 @@ fn methodColumnFor(app: *ColumnTestApp, provider: model_provider.ProviderId) Col
     return column;
 }
 
-/// Returns a copy of the column, so it serves only stages whose labels and
-/// annotations do not point into the buffer's own `field` or
-/// `configured_annotations`. Use `fillColumn` with a caller-owned buffer for
-/// `.api_key` and for `.provider` when configured connections are loaded.
-fn columnFor(app: *ColumnTestApp, stage: ProviderPickerStage, query: []const u8) ColumnBuffer {
-    std.debug.assert(stage != .api_key);
-    var column: ColumnBuffer = .{};
-    fillColumn(app, stage, query, &column);
-    return column;
-}
-
-test "provider column lists every provider and marks the active one" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    app.auth.source = .ai_gateway_api_key;
-
-    const column = columnFor(&app, .provider, "");
-    try std.testing.expect(column.count >= 4);
-    try std.testing.expectEqualStrings("vercel", column.labels[0]);
-    try std.testing.expectEqualStrings("current", column.annotations[0]);
-    for (column.annotations[1..column.count]) |annotation| {
-        try std.testing.expectEqualStrings("", annotation);
-    }
-}
-
-test "provider column requires matching authentication for a current annotation" {
-    var app = ColumnTestApp.init(std.testing.allocator);
-    defer app.deinit();
-    for ([_]?credentials.Source{ null, .chatgpt_subscription }) |source| {
-        app.auth.source = source;
-        const column = columnFor(&app, .provider, "");
-        for (column.annotations[0..column.count]) |annotation| {
-            try std.testing.expect(std.mem.find(u8, annotation, "current") == null);
-        }
-    }
-    app.auth.source = .host_managed;
-    try std.testing.expectEqualStrings("current", columnFor(&app, .provider, "").annotations[0]);
-}
-
-test "google provider and method columns show approved labels and active state" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-
-    const inactive = columnFor(&app, .provider, "goo");
-    try std.testing.expectEqual(@as(usize, 1), inactive.count);
-    try std.testing.expectEqualStrings("google", inactive.labels[0]);
-    try std.testing.expectEqualStrings("", inactive.annotations[0]);
-
-    const methods_inactive = methodColumnFor(&app, .google);
-    try std.testing.expectEqual(@as(usize, 2), methods_inactive.count);
-    try std.testing.expectEqualStrings("plan", methods_inactive.labels[0]);
-    try std.testing.expectEqualStrings("Sign in with Google (AI Ultra)", methods_inactive.annotations[0]);
-    try std.testing.expectEqualStrings("api-key", methods_inactive.labels[1]);
-    try std.testing.expectEqualStrings("Gemini API key", methods_inactive.annotations[1]);
-
-    app.auth.available = auth_runtime.SourceSet.initOne(.google_subscription);
-    app.auth.google_plan_label = "Google AI Ultra plan · dev@example.com";
-    app.auth.google_plan_current_label = "Google AI Ultra plan · dev@example.com · current";
-    try app.provider_selection.replaceSelection(.google, "gemini-4-hydrogen");
-    app.auth.source = .google_subscription;
-    const plan_active = columnFor(&app, .provider, "goo");
-    try std.testing.expectEqualStrings("Google AI Ultra plan · current", plan_active.annotations[0]);
-
-    const methods_plan_active = methodColumnFor(&app, .google);
-    try std.testing.expectEqualStrings("Google AI Ultra plan · dev@example.com · current", methods_plan_active.annotations[0]);
-    try std.testing.expectEqualStrings("Gemini API key", methods_plan_active.annotations[1]);
-
-    app.auth.source = .gemini_api_key;
-    const active = columnFor(&app, .provider, "goo");
-    try std.testing.expectEqualStrings("Gemini API key · current", active.annotations[0]);
-
-    const methods_active = methodColumnFor(&app, .google);
-    try std.testing.expectEqualStrings("Google AI Ultra plan · dev@example.com", methods_active.annotations[0]);
-    try std.testing.expectEqualStrings("Gemini API key · current", methods_active.annotations[1]);
-
-    const method_query = Query{
-        .stage = .method,
-        .prefix = "/provider ",
-        .query = "",
-        .token_start = "/provider google ".len,
-        .provider = .google,
-    };
-    const plan_details = Runtime(ColumnTestApp).selectedDetailLines(&app, method_query, &methods_active, 0);
-    try std.testing.expectEqual(@as(usize, 4), plan_details.len);
-    try std.testing.expectEqualStrings("Sign out on this device: /logout google", plan_details[0]);
-    try std.testing.expectEqualStrings("Disconnect Google Account: /logout google --disconnect", plan_details[1]);
-    try std.testing.expectEqualStrings("Manage access: https://myaccount.google.com/connections", plan_details[2]);
-    try std.testing.expectEqualStrings("Help: https://ai.dev/connect", plan_details[3]);
-    try std.testing.expectEqual(@as(usize, 0), Runtime(ColumnTestApp).selectedDetailLines(&app, method_query, &methods_active, 1).len);
-}
-
-test "provider column narrows to what was typed" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-
-    const column = columnFor(&app, .provider, "gro");
-    try std.testing.expectEqual(@as(usize, 1), column.count);
-    try std.testing.expectEqualStrings("grok", column.labels[0]);
-}
-
-test "provider picker loading preserves query and selection instead of exposing cached options" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    app.auth.inventory_refresh_active = true;
-    try app.input_runtime.textReplacementState().replace(alloc, "/provider co");
-    app.input_runtime.picker.draft.provider_column_index = 2;
-
-    const pending = columnFor(&app, .provider, "co");
-    try std.testing.expectEqual(@as(usize, 1), pending.count);
-    try std.testing.expectEqualStrings("checking credentials...", pending.labels[0]);
-    try Runtime(ColumnTestApp).autocomplete(&app);
-    Runtime(ColumnTestApp).navigate(&app, 1, list_window.default_max_picker_rows);
-    try std.testing.expectEqualStrings("/provider co", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(@as(usize, 2), app.input_runtime.picker.draft.provider_column_index);
-
-    app.auth.inventory_refresh_active = false;
-    const ready = columnFor(&app, .provider, "co");
-    try std.testing.expectEqual(@as(usize, 1), ready.count);
-    try std.testing.expectEqualStrings("codex", ready.labels[0]);
-    try Runtime(ColumnTestApp).autocomplete(&app);
-    try std.testing.expectEqualStrings("/provider codex", app.input_runtime.edit_state.input.items);
-}
-
-test "method column marks the credential the active provider is using" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    app.auth.source = .ai_gateway_api_key;
-
-    const column = columnFor(&app, .method, "");
-    try std.testing.expectEqual(@as(usize, 2), column.count);
-    try std.testing.expectEqualStrings("oauth", column.labels[0]);
-    try std.testing.expectEqualStrings("", column.annotations[0]);
-    try std.testing.expectEqualStrings("api-key", column.labels[1]);
-    try std.testing.expectEqualStrings("current", column.annotations[1]);
-}
 
 test "a subscription provider has no method column to open" {
     const alloc = std.testing.allocator;
@@ -1610,27 +1470,7 @@ test "key column is a masked field, not a list of options" {
     try std.testing.expectEqualStrings("saving the key...", saving.labels[0]);
 }
 
-test "key source column offers only detected keys plus new" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-
-    // Nothing detected: only `new` remains.
-    const bare = columnFor(&app, .key_source, "");
-    try std.testing.expectEqual(@as(usize, 1), bare.count);
-    try std.testing.expectEqualStrings("new", bare.labels[0]);
-
-    app.auth.available = auth_runtime.SourceSet.initMany(&.{ .ai_gateway_api_key, .stored_key });
-    app.auth.source = .ai_gateway_api_key;
-    const full = columnFor(&app, .key_source, "");
-    try std.testing.expectEqual(@as(usize, 3), full.count);
-    try std.testing.expectEqualStrings("env", full.labels[0]);
-    try std.testing.expect(std.mem.find(u8, full.annotations[0], "current") != null);
-    try std.testing.expectEqualStrings("saved", full.labels[1]);
-    try std.testing.expect(std.mem.find(u8, full.annotations[1], "current") == null);
-}
-
-test "provider column lists configured connections after built-ins with source and current state" {
+test "provider column lists configured connections with source and current state" {
     const alloc = std.testing.allocator;
     var app = ColumnTestApp.init(alloc);
     defer app.deinit();
@@ -1640,16 +1480,16 @@ test "provider column lists configured connections after built-ins with source a
     const owned = arena.allocator();
     const defs = try owned.alloc(configured_provider.Definition, 2);
     defs[0] = .{
-        .id = "local",
+        .id = "omlx",
         .protocol = .@"openai-chat-completions",
-        .base_url = "http://127.0.0.1:11434/v1",
+        .base_url = "http://127.0.0.1:8000/v1",
         .auth = .none,
         .mod_name = null,
     };
     defs[1] = .{
-        .id = "gw-demo",
+        .id = "opencode-go",
         .protocol = .@"openai-chat-completions",
-        .base_url = "http://127.0.0.1:11435/v1",
+        .base_url = "https://opencode.ai/inference/go/openai/v1",
         .auth = .none,
         .mod_name = "demo-kit",
     };
@@ -1657,32 +1497,31 @@ test "provider column lists configured connections after built-ins with source a
 
     var column: ColumnBuffer = .{};
     fillColumn(&app, .provider, "", &column);
-    try std.testing.expectEqual(@as(usize, 6), column.count);
-    try std.testing.expectEqualStrings("vercel", column.labels[0]);
-    try std.testing.expectEqualStrings("local", column.labels[4]);
-    try std.testing.expectEqualStrings("settings", column.annotations[4]);
-    try std.testing.expectEqualStrings("gw-demo", column.labels[5]);
-    try std.testing.expectEqualStrings("mod demo-kit", column.annotations[5]);
+    try std.testing.expectEqual(@as(usize, 2), column.count);
+    try std.testing.expectEqualStrings("omlx", column.labels[0]);
+    try std.testing.expectEqualStrings("settings", column.annotations[0]);
+    try std.testing.expectEqualStrings("opencode-go", column.labels[1]);
+    try std.testing.expectEqualStrings("mod demo-kit", column.annotations[1]);
 
-    const demo_id = try model_provider.parse("gw-demo").?.bind(app.provider_selection.definitions);
+    const demo_id = try model_provider.parse("opencode-go").?.bind(app.provider_selection.definitions);
     try app.provider_selection.replaceSelection(demo_id, "openai/gpt-4.1-mini");
     fillColumn(&app, .provider, "", &column);
-    try std.testing.expectEqualStrings("settings", column.annotations[4]);
-    try std.testing.expectEqualStrings("mod demo-kit \u{00b7} current", column.annotations[5]);
+    try std.testing.expectEqualStrings("settings", column.annotations[0]);
+    try std.testing.expectEqualStrings("mod demo-kit \u{00b7} current", column.annotations[1]);
 
-    const local_id = try model_provider.parse("local").?.bind(app.provider_selection.definitions);
+    const local_id = try model_provider.parse("omlx").?.bind(app.provider_selection.definitions);
     try app.provider_selection.replaceSelection(local_id, "local-model");
     fillColumn(&app, .provider, "", &column);
-    try std.testing.expectEqualStrings("settings \u{00b7} current", column.annotations[4]);
-    try std.testing.expectEqualStrings("mod demo-kit", column.annotations[5]);
+    try std.testing.expectEqualStrings("settings \u{00b7} current", column.annotations[0]);
+    try std.testing.expectEqualStrings("mod demo-kit", column.annotations[1]);
 
-    fillColumn(&app, .provider, "gw-", &column);
+    fillColumn(&app, .provider, "open", &column);
     try std.testing.expectEqual(@as(usize, 1), column.count);
-    try std.testing.expectEqualStrings("gw-demo", column.labels[0]);
+    try std.testing.expectEqualStrings("opencode-go", column.labels[0]);
     try std.testing.expectEqualStrings("mod demo-kit", column.annotations[0]);
 }
 
-test "provider column fits all built-ins plus max configured connections" {
+test "provider column fits max configured connections" {
     const alloc = std.testing.allocator;
     var app = ColumnTestApp.init(alloc);
     defer app.deinit();
@@ -1704,12 +1543,12 @@ test "provider column fits all built-ins plus max configured connections" {
 
     var column: ColumnBuffer = .{};
     fillColumn(&app, .provider, "", &column);
-    try std.testing.expectEqual(@as(usize, 4 + configured_provider.max_providers), column.count);
+    try std.testing.expectEqual(@as(usize, configured_provider.max_providers), column.count);
     try std.testing.expectEqualStrings("conn-31", column.labels[column.count - 1]);
     try std.testing.expectEqualStrings("mod pack", column.annotations[column.count - 1]);
 }
 
-test "configured rows keep their kind when a connection shares a built-in's name" {
+test "Enter takes the highlighted row, and Space only a row the typed text names" {
     const alloc = std.testing.allocator;
     var app = ColumnTestApp.init(alloc);
     defer app.deinit();
@@ -1717,115 +1556,53 @@ test "configured rows keep their kind when a connection shares a built-in's name
     const arena = try alloc.create(std.heap.ArenaAllocator);
     arena.* = .init(alloc);
     const owned = arena.allocator();
-    const defs = try owned.alloc(configured_provider.Definition, 2);
+    const defs = try owned.alloc(configured_provider.Definition, 3);
     defs[0] = .{
-        .id = "ai-gateway",
+        .id = "omlx",
         .protocol = .@"openai-chat-completions",
-        .base_url = "http://127.0.0.1:11434/v1",
+        .base_url = "http://127.0.0.1:8000/v1",
         .auth = .none,
         .mod_name = null,
     };
     defs[1] = .{
-        .id = "vercel",
+        .id = "opencode-go",
         .protocol = .@"openai-chat-completions",
-        .base_url = "http://127.0.0.1:11435/v1",
+        .base_url = "https://opencode.ai/inference/go/openai/v1",
+        .auth = .none,
+        .mod_name = null,
+    };
+    defs[2] = .{
+        .id = "openrouter",
+        .protocol = .@"openai-chat-completions",
+        .base_url = "https://openrouter.ai/api/v1",
         .auth = .none,
         .mod_name = null,
     };
     app.provider_selection.definitions = .{ .definitions = defs, .arena = arena };
 
+    const rt = Runtime(ColumnTestApp);
     var column: ColumnBuffer = .{};
-    fillColumn(&app, .provider, "", &column);
-    try std.testing.expectEqual(@as(usize, 6), column.count);
-    try std.testing.expectEqual(ProviderRow{ .builtin = .gateway }, column.provider_rows[0]);
-    try std.testing.expectEqual(ProviderRow{ .configured = 0 }, column.provider_rows[4]);
-    try std.testing.expectEqualStrings("ai-gateway", column.labels[4]);
-    try std.testing.expectEqual(ProviderRow{ .configured = 1 }, column.provider_rows[5]);
-    try std.testing.expectEqualStrings("vercel", column.labels[5]);
-
-    // A filter keeps each connection's row with its own label and annotation.
-    fillColumn(&app, .provider, "ai-gate", &column);
-    try std.testing.expectEqual(@as(usize, 1), column.count);
-    try std.testing.expectEqual(ProviderRow{ .configured = 0 }, column.provider_rows[0]);
-    try std.testing.expectEqualStrings("ai-gateway", column.labels[0]);
-    try std.testing.expectEqualStrings("settings", column.annotations[0]);
-
-    // Typed text that matches a built-in row and a connection picks the built-in
-    // row, because it comes first; the arrow keys reach the connection's row.
-    fillColumn(&app, .provider, "vercel", &column);
-    try std.testing.expectEqual(@as(usize, 2), column.count);
-    try std.testing.expectEqual(@as(?usize, 0), exactIndex("vercel", &column));
-    try std.testing.expectEqual(ProviderRow{ .builtin = .gateway }, column.provider_rows[0]);
-    try std.testing.expectEqual(ProviderRow{ .configured = 1 }, column.provider_rows[1]);
-}
-
-test "only a built-in provider with methods opens a method column on Space" {
-    try std.testing.expect(providerRowOpensMethods(.{ .builtin = .gateway }));
-    try std.testing.expect(providerRowOpensMethods(.{ .builtin = .google }));
-    try std.testing.expect(!providerRowOpensMethods(.{ .builtin = .codex }));
-    try std.testing.expect(!providerRowOpensMethods(.{ .configured = 0 }));
-}
-
-test "the highlighted row wins when it has the typed label, else the first exact match does" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-
-    const arena = try alloc.create(std.heap.ArenaAllocator);
-    arena.* = .init(alloc);
-    const owned = arena.allocator();
-    const defs = try owned.alloc(configured_provider.Definition, 2);
-    defs[0] = .{
-        .id = "vercel",
-        .protocol = .@"openai-chat-completions",
-        .base_url = "http://127.0.0.1:11434/v1",
-        .auth = .none,
-        .mod_name = null,
-    };
-    defs[1] = .{
-        .id = "my-vercel",
-        .protocol = .@"openai-chat-completions",
-        .base_url = "http://127.0.0.1:11435/v1",
-        .auth = .none,
-        .mod_name = null,
-    };
-    app.provider_selection.definitions = .{ .definitions = defs, .arena = arena };
-
-    var column: ColumnBuffer = .{};
-    fillColumn(&app, .provider, "vercel", &column);
-    try std.testing.expectEqual(@as(usize, 3), column.count);
-    const query = Query{
+    const exact = Query{
         .stage = .provider,
         .prefix = "/provider ",
-        .query = "vercel",
+        .query = "openrouter",
         .token_start = 0,
     };
-
-    // The built-in and the connection both read `vercel`: the highlight decides,
-    // for Enter and for Space alike, so Space on the connection opens nothing.
-    const rt = Runtime(ColumnTestApp);
+    fillColumn(&app, .provider, "openrouter", &column);
+    try std.testing.expectEqual(@as(usize, 1), column.count);
     app.input_runtime.picker.draft.provider_column_index = 0;
-    try std.testing.expectEqual(@as(?usize, 0), rt.selectedIndex(&app, query, &column));
-    try std.testing.expectEqual(@as(?usize, 0), rt.typedIndex(&app, query, &column));
-    try std.testing.expect(providerRowOpensMethods(column.provider_rows[0]));
-    app.input_runtime.picker.draft.provider_column_index = 1;
-    try std.testing.expectEqual(@as(?usize, 1), rt.selectedIndex(&app, query, &column));
-    try std.testing.expectEqual(@as(?usize, 1), rt.typedIndex(&app, query, &column));
-    try std.testing.expect(!providerRowOpensMethods(column.provider_rows[1]));
-
-    // The highlight rests on a row that does not read `vercel`, so the first exact match wins.
-    app.input_runtime.picker.draft.provider_column_index = 2;
-    try std.testing.expectEqual(@as(?usize, 0), rt.selectedIndex(&app, query, &column));
-    try std.testing.expectEqual(@as(?usize, 0), rt.typedIndex(&app, query, &column));
+    try std.testing.expectEqual(@as(?usize, 0), rt.selectedIndex(&app, exact, &column));
+    try std.testing.expectEqual(@as(?usize, 0), rt.typedIndex(&app, exact, &column));
 
     // With no exact match, Space names no row and Enter takes the highlighted one.
     const partial = Query{
         .stage = .provider,
         .prefix = "/provider ",
-        .query = "verc",
+        .query = "open",
         .token_start = 0,
     };
-    fillColumn(&app, .provider, "verc", &column);
+    fillColumn(&app, .provider, "open", &column);
+    try std.testing.expectEqual(@as(usize, 2), column.count);
     app.input_runtime.picker.draft.provider_column_index = 1;
     try std.testing.expectEqual(@as(?usize, null), rt.typedIndex(&app, partial, &column));
     try std.testing.expectEqual(@as(?usize, 1), rt.selectedIndex(&app, partial, &column));
@@ -1892,43 +1669,6 @@ test "Space on a highlighted connection named vercel is consumed and keeps the t
     try std.testing.expectEqual(@as(usize, 1), picker.draft.provider_column_index);
 }
 
-test "Tab on a highlighted connection named vercel keeps that connection highlighted" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    const rt = Runtime(ColumnTestApp);
-
-    const arena = try alloc.create(std.heap.ArenaAllocator);
-    arena.* = .init(alloc);
-    const owned = arena.allocator();
-    const defs = try owned.alloc(configured_provider.Definition, 1);
-    defs[0] = .{
-        .id = "vercel",
-        .protocol = .@"openai-chat-completions",
-        .base_url = "http://127.0.0.1:11434/v1",
-        .auth = .none,
-        .mod_name = null,
-    };
-    app.provider_selection.definitions = .{ .definitions = defs, .arena = arena };
-
-    // `verc` matches the built-in Vercel row (0) and the connection (1). The
-    // highlight rests on the connection.
-    try app.input_runtime.textReplacementState().replace(alloc, "/provider verc");
-    const picker = &app.input_runtime.picker;
-    picker.draft.provider_column_index = 1;
-
-    try rt.autocomplete(&app);
-    try std.testing.expectEqualStrings("/provider vercel", app.input_runtime.edit_state.input.items);
-
-    // The composer now reads `vercel`. The highlight must stay on the
-    // connection, so Enter switches to it and does not open Vercel methods.
-    var column: ColumnBuffer = .{};
-    fillColumn(&app, .provider, "vercel", &column);
-    try std.testing.expectEqual(@as(usize, 2), column.count);
-    try std.testing.expectEqual(ProviderRow{ .configured = 0 }, column.provider_rows[1]);
-    try std.testing.expectEqual(@as(usize, 1), picker.draft.provider_column_index);
-}
-
 /// `ColumnTestApp` on the libfx terminal's host profile, where the picker is
 /// unsupported only because the host has no native sign-in.
 const WasmColumnTestApp = struct {
@@ -1959,844 +1699,4 @@ test "a host without native sign-in shows no provider column for typed text" {
         try wasm_app.input_runtime.textReplacementState().replace(alloc, text);
         try std.testing.expect(Runtime(WasmColumnTestApp).columnQuery(&wasm_app) == null);
     }
-}
-
-fn expectColumnForTest(app: *ColumnTestApp, text: []const u8, stage: ProviderPickerStage, query: []const u8) !void {
-    try app.input_runtime.textReplacementState().replace(app.alloc, text);
-    const got = Runtime(ColumnTestApp).columnQuery(app).?;
-    try std.testing.expectEqual(stage, got.stage);
-    try std.testing.expectEqualStrings(query, got.query);
-    try std.testing.expectEqual(text.len - query.len, got.token_start);
-}
-
-test "erasing from the team column shows the method column filtered by the word" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    app.auth.teams = .{};
-    const rt = Runtime(ColumnTestApp);
-
-    try app.input_runtime.textReplacementState().replace(alloc, "/provider vercel oauth ");
-    const team = rt.columnQuery(&app).?;
-    try std.testing.expectEqual(ProviderPickerStage.team, team.stage);
-    try std.testing.expectEqual(model_provider.ProviderId.gateway, team.provider);
-    try std.testing.expectEqual(provider_picker_catalog.Method.oauth, team.method.?);
-
-    try std.testing.expect(app.input_runtime.deletionState(null).delete(alloc, .character_left));
-    try std.testing.expect(app.input_runtime.deletionState(null).delete(alloc, .character_left));
-    const method = rt.columnQuery(&app).?;
-    try std.testing.expectEqual(ProviderPickerStage.method, method.stage);
-    try std.testing.expectEqualStrings("oaut", method.query);
-    try std.testing.expectEqual("/provider vercel ".len, method.token_start);
-    try std.testing.expect(method.method == null);
-    var column: ColumnBuffer = .{};
-    try std.testing.expectEqual(@as(usize, 1), rt.columnOptions(&app, method, &column));
-    try std.testing.expectEqualStrings("oauth", column.labels[0]);
-
-    try std.testing.expect(try app.input_runtime.killRingState(null).delete(alloc, .whitespace_word_left));
-    try std.testing.expectEqualStrings("/provider vercel ", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(ProviderPickerStage.method, rt.columnQuery(&app).?.stage);
-    try std.testing.expectEqualStrings("", rt.columnQuery(&app).?.query);
-}
-
-/// One way the team list can arrive: as a list, as a failure to list the
-/// teams, or as no session while an ambient OIDC token stands in for one.
-const TeamArrival = enum { ready, unavailable, needs_sign_in_with_ambient_token };
-
-/// Enter on `/provider vercel oauth` starts the team list. `moved_to` is the
-/// text the person leaves before it arrives.
-fn arriveTeamsAfterEditForTest(alloc: std.mem.Allocator, arrival: TeamArrival, moved_to: []const u8) !ColumnTestApp {
-    const rt = Runtime(ColumnTestApp);
-    var app = ColumnTestApp.init(alloc);
-    errdefer app.deinit();
-    if (arrival == .needs_sign_in_with_ambient_token) app.auth.available.insert(.vercel_oidc_token);
-    try app.input_runtime.textReplacementState().replace(alloc, "/provider vercel oauth");
-    app.auth.team_outcome = .loading;
-    try std.testing.expect(try rt.submit(&app));
-    try std.testing.expect(app.auth.team_list_loading);
-    try app.input_runtime.textReplacementState().replace(alloc, moved_to);
-    app.auth.team_list_loading = false;
-    app.auth.arrived_teams = switch (arrival) {
-        .ready => fakeTeamsForTest(alloc),
-        .unavailable => error.TeamRequestFailed,
-        .needs_sign_in_with_ambient_token => error.NoSession,
-    };
-    try rt.collectProviderPickerTeams(&app);
-    return app;
-}
-
-test "a team list that arrives after the text moved to another provider changes nothing" {
-    const alloc = std.testing.allocator;
-    const rt = Runtime(ColumnTestApp);
-    for (std.enums.values(TeamArrival)) |arrival| {
-        for ([_][]const u8{ "/provider google ", "/login google " }) |moved_to| {
-            var app = try arriveTeamsAfterEditForTest(alloc, arrival, moved_to);
-            defer app.deinit();
-            try std.testing.expectEqualStrings(moved_to, app.input_runtime.edit_state.input.items);
-            // No switch, sign-in, or credential reached the auth runtime.
-            try std.testing.expectEqual(@as(usize, 0), app.auth.handoffs);
-            try std.testing.expect(app.auth.teams == null);
-            try std.testing.expect(app.auth.arrived_teams == null);
-            const shown = rt.columnQuery(&app).?;
-            try std.testing.expectEqual(ProviderPickerStage.method, shown.stage);
-            try std.testing.expect(shown.provider.eql(.google));
-        }
-    }
-    // The text still on the provider the list loaded for takes it, under
-    // either prefix.
-    for (std.enums.values(TeamArrival)) |arrival| {
-        var app = try arriveTeamsAfterEditForTest(alloc, arrival, "/login vercel ");
-        defer app.deinit();
-        switch (arrival) {
-            .ready => {
-                try std.testing.expectEqualStrings("/login vercel oauth ", app.input_runtime.edit_state.input.items);
-                try std.testing.expectEqual(ProviderPickerStage.team, rt.columnQuery(&app).?.stage);
-            },
-            else => {},
-        }
-        // A list that could not load keeps the login, with no sign-in; no
-        // session switches to the ambient token, also with no sign-in.
-        const switches: struct { oidc: usize, fx_login: usize } = switch (arrival) {
-            .ready => .{ .oidc = 0, .fx_login = 0 },
-            .unavailable => .{ .oidc = 0, .fx_login = 1 },
-            .needs_sign_in_with_ambient_token => .{ .oidc = 1, .fx_login = 0 },
-        };
-        try std.testing.expectEqual(@as(usize, 0), app.auth.vercel_sign_ins);
-        try std.testing.expectEqual(switches.oidc, app.auth.oidc_switches);
-        try std.testing.expectEqual(switches.fx_login, app.auth.fx_login_switches);
-    }
-}
-
-test "each /provider column shows only when its text and what it lists are there" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-
-    try expectColumnForTest(&app, "/provider ", .provider, "");
-    try expectColumnForTest(&app, "/provider vercel", .provider, "vercel");
-    try expectColumnForTest(&app, "/provider vercel ", .method, "");
-    // A provider without methods has no method column.
-    try expectColumnForTest(&app, "/provider codex ", .provider, "codex ");
-
-    // oauth lists teams only once they are loaded.
-    try expectColumnForTest(&app, "/provider vercel oauth ", .method, "oauth ");
-    app.auth.teams = .{};
-    try expectColumnForTest(&app, "/provider vercel oauth ", .team, "");
-    try expectColumnForTest(&app, "/provider vercel oauth acme", .team, "acme");
-
-    // api-key asks which key only when fx detected one, and shows the key
-    // field once the person opened it.
-    try expectColumnForTest(&app, "/provider vercel api-key ", .method, "api-key ");
-    app.auth.available = auth_runtime.SourceSet.initOne(.ai_gateway_api_key);
-    try expectColumnForTest(&app, "/provider vercel api-key ", .key_source, "");
-    try expectColumnForTest(&app, "/provider google api-key ", .method, "api-key ");
-    app.input_runtime.picker.key_field_open = true;
-    try expectColumnForTest(&app, "/provider vercel api-key ", .api_key, "");
-    try expectColumnForTest(&app, "/provider google api-key ", .api_key, "");
-    app.input_runtime.picker.key_field_open = false;
-
-    // plan acts on Enter, so it never opens another column.
-    try expectColumnForTest(&app, "/provider google plan ", .method, "plan ");
-}
-
-test "a provider or method word names its row whatever its case" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    app.auth.teams = .{};
-
-    try expectColumnForTest(&app, "/provider VERCEL OAuth ", .team, "");
-    try expectColumnForTest(&app, "/login Vercel ", .method, "");
-    try std.testing.expectEqualStrings("/login ", Runtime(ColumnTestApp).columnQuery(&app).?.prefix);
-}
-
-test "a word that only starts like a provider or method names none" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    app.auth.teams = .{};
-
-    try expectColumnForTest(&app, "/provider vercelfoo bar", .provider, "vercelfoo bar");
-    try expectColumnForTest(&app, "/provider vercel oauthx ", .method, "oauthx ");
-    // A method of another provider is not one of this provider's.
-    try expectColumnForTest(&app, "/provider vercel plan ", .method, "plan ");
-}
-
-test "Left from a later column writes the provider and keeps the method highlighted" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    const rt = Runtime(ColumnTestApp);
-    app.auth.available = auth_runtime.SourceSet.initOne(.ai_gateway_api_key);
-
-    try app.input_runtime.textReplacementState().replace(alloc, "/login vercel api-key ");
-    try std.testing.expectEqual(ProviderPickerStage.key_source, rt.columnQuery(&app).?.stage);
-    try std.testing.expect(try rt.stepBack(&app));
-    try std.testing.expectEqualStrings("/login vercel ", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(ProviderPickerStage.method, rt.columnQuery(&app).?.stage);
-    try std.testing.expectEqual(@as(usize, 1), app.input_runtime.picker.draft.method_column_index);
-
-    try std.testing.expect(try rt.stepBack(&app));
-    try std.testing.expectEqualStrings("/login ", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.picker.draft.provider_column_index);
-}
-
-test "the key column retires when its entry ends and leaves other text alone" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    const rt = Runtime(ColumnTestApp);
-
-    try app.input_runtime.textReplacementState().replace(alloc, "/provider vercel api-key ");
-    app.input_runtime.picker.key_field_open = true;
-    rt.settleKeyColumn(&app);
-    try std.testing.expectEqual(ProviderPickerStage.api_key, rt.columnQuery(&app).?.stage);
-
-    app.auth.key_entry_active = false;
-    app.auth.save_in_flight = true;
-    rt.settleKeyColumn(&app);
-    try std.testing.expect(app.input_runtime.picker.key_field_open);
-
-    app.auth.save_in_flight = false;
-    rt.settleKeyColumn(&app);
-    try std.testing.expect(!app.input_runtime.picker.key_field_open);
-    try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-
-    // Text typed while the key saved is the person's, so it stays, even when
-    // it reads as a `/provider` command: the edit closed the column.
-    for ([_][]const u8{ "hello", "/provider vercel", "/provider vercel api-key x", "/login vercel api-key" }) |typed| {
-        try app.input_runtime.textReplacementState().replace(alloc, typed);
-        app.input_runtime.picker.key_field_open = true;
-        app.auth.save_in_flight = true;
-        rt.settleKeyColumn(&app);
-        try std.testing.expect(!app.input_runtime.picker.key_field_open);
-        app.auth.save_in_flight = false;
-        rt.settleKeyColumn(&app);
-        try std.testing.expectEqualStrings(typed, app.input_runtime.edit_state.input.items);
-    }
-}
-
-test "closing the key column while its key saves takes the line, and the save's end touches nothing" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    const rt = Runtime(ColumnTestApp);
-
-    try app.input_runtime.textReplacementState().replace(alloc, "/provider google api-key ");
-    app.input_runtime.picker.key_field_open = true;
-    app.auth.key_entry_active = false;
-    app.auth.save_in_flight = true;
-
-    try std.testing.expect(rt.closeKeyColumn(&app));
-    try std.testing.expect(!app.input_runtime.picker.key_field_open);
-    try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-    try std.testing.expect(app.auth.save_in_flight);
-
-    // Another composer's text, once the save ends.
-    try app.input_runtime.textReplacementState().replace(alloc, "/provider vercel api-key ");
-    app.auth.save_in_flight = false;
-    rt.settleKeyColumn(&app);
-    try std.testing.expectEqualStrings("/provider vercel api-key ", app.input_runtime.edit_state.input.items);
-}
-
-test "the key line counts as the column's while Esc hides its list, so the close still takes it" {
-    const alloc = std.testing.allocator;
-    var app = ColumnTestApp.init(alloc);
-    defer app.deinit();
-    const rt = Runtime(ColumnTestApp);
-
-    try app.input_runtime.textReplacementState().replace(alloc, "/provider vercel api-key ");
-    app.input_runtime.picker.key_field_open = true;
-    app.auth.key_entry_active = false;
-    app.auth.save_in_flight = true;
-    app.input_runtime.picker.dismissInlinePicker(&app.input_runtime.edit_state, .provider);
-    try std.testing.expect(rt.columnQuery(&app) == null);
-
-    // The hidden list keeps the column open while the key saves.
-    rt.settleKeyColumn(&app);
-    try std.testing.expect(app.input_runtime.picker.key_field_open);
-
-    try std.testing.expect(rt.closeKeyColumn(&app));
-    try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-}
-
-fn expectSameProviderColumnForTest(expected: ?Query, actual: ?Query) !void {
-    try std.testing.expectEqual(expected == null, actual == null);
-    const want = expected orelse return;
-    const got = actual.?;
-    try std.testing.expectEqual(want.stage, got.stage);
-    try std.testing.expectEqualStrings(want.prefix, got.prefix);
-    try std.testing.expectEqualStrings(want.query, got.query);
-    try std.testing.expectEqual(want.token_start, got.token_start);
-    try std.testing.expectEqual(want.method, got.method);
-    if (want.stage != .provider) try std.testing.expect(want.provider.eql(got.provider));
-}
-
-/// One key the person presses in the `/provider` picker, sent to the
-/// runtime function that key reaches in `app_input_runtime.zig`. Enter and
-/// Right at the end of the text go through `Runtime.submit`. Enter that
-/// `submit` leaves sends the line, which clears the composer.
-fn applyRandomPickerKeyForTest(app: *ColumnTestApp, random: std.Random) !void {
-    const rt = Runtime(ColumnTestApp);
-    const editor = &app.input_runtime.edit_state;
-    const Key = enum { enter, right, left, tab, space, up, down, escape };
-    switch (random.enumValue(Key)) {
-        .enter => {
-            // Enter on oauth gets one of the answers the team list gives, and
-            // Enter on the Google plan one of the answers the plan gives.
-            app.auth.team_outcome = random.enumValue(TeamOutcome);
-            app.auth.plan_answer = random.enumValue(PlanAnswer);
-            if (rt.hasQuery(app) and try rt.submit(app)) return;
-            app.input_runtime.inputResetState().clearCurrent(app.alloc);
-        },
-        .right => {
-            app.auth.team_outcome = random.enumValue(TeamOutcome);
-            app.auth.plan_answer = random.enumValue(PlanAnswer);
-            if (editor.cursor == editor.input.items.len and rt.hasQuery(app) and try rt.submit(app)) return;
-            _ = editor.setCursor(@min(editor.cursor + 1, editor.input.items.len));
-        },
-        .left => {
-            if (try rt.stepBack(app)) return;
-            _ = editor.setCursor(editor.cursor -| 1);
-        },
-        .tab => if (rt.hasQuery(app)) try rt.autocomplete(app),
-        .space => {
-            app.auth.team_outcome = random.enumValue(TeamOutcome);
-            app.auth.plan_answer = random.enumValue(PlanAnswer);
-            if (rt.hasQuery(app) and try rt.advanceOnSpace(app)) return;
-            try app.input_runtime.insertionState().insertSlice(app.alloc, " ");
-        },
-        .up => rt.navigate(app, -1, list_window.default_max_picker_rows),
-        .down => rt.navigate(app, 1, list_window.default_max_picker_rows),
-        // As `input_completion_runtime.dismissVisibleInlinePicker` does.
-        .escape => if (rt.hasQuery(app)) {
-            app.input_runtime.picker.dismissInlinePicker(editor, .provider);
-            rt.abandon(app);
-        },
-    }
-}
-
-/// One key in the masked key field. While the field is open,
-/// `app_auth_runtime.routeAuthPickerByte` takes every key and the field
-/// takes every paste, so no key or paste reaches the composer or the picker.
-fn applyRandomKeyFieldKeyForTest(app: *ColumnTestApp, random: std.Random) void {
-    const Key = enum { byte, backspace, enter, escape };
-    switch (random.enumValue(Key)) {
-        .byte => app.auth.mask_count += 1,
-        .backspace => app.auth.mask_count -|= 1,
-        // `submitApiKeyEntry`: with a key typed, the entry ends and the save starts.
-        .enter => if (app.auth.mask_count > 0) {
-            app.auth.key_entry_active = false;
-            app.auth.mask_count = 0;
-            app.auth.save_in_flight = true;
-        },
-        .escape => {
-            app.auth.key_entry_active = false;
-            app.auth.mask_count = 0;
-        },
-    }
-}
-
-/// What the walk did in one step.
-const WalkStep = enum { picker_key, composer_edit, key_field_key, teams_arrived, save_finished };
-
-/// One step a person or fx can take: a key in the key field while it is open,
-/// a team list or key save that finishes, a picker key, or a composer edit.
-/// Then the settle that every key and tick runs, which retires a key column
-/// whose entry ended or whose line left (`settleKeyColumn`).
-fn applyRandomStepForTest(app: *ColumnTestApp, random: std.Random, pieces: []const []const u8) !WalkStep {
-    const rt = Runtime(ColumnTestApp);
-    defer rt.settleKeyColumn(app);
-    if (app.auth.key_entry_active) {
-        applyRandomKeyFieldKeyForTest(app, random);
-        return .key_field_key;
-    }
-    if (app.auth.team_list_loading and random.uintLessThan(u8, 3) == 0) {
-        app.auth.team_list_loading = false;
-        app.auth.arrived_teams = if (random.boolean()) fakeTeamsForTest(app.alloc) else error.TeamRequestFailed;
-        try rt.collectProviderPickerTeams(app);
-        return .teams_arrived;
-    }
-    if (app.auth.save_in_flight and random.uintLessThan(u8, 3) == 0) {
-        app.auth.save_in_flight = false;
-        // A saved key is a detected key from then on; a refused one is not.
-        if (random.boolean()) app.auth.available.insert(.stored_key);
-        return .save_finished;
-    }
-    if (random.boolean()) {
-        try applyRandomPickerKeyForTest(app, random);
-        return .picker_key;
-    }
-    try input_completion_runtime.applyRandomComposerEditForTest(app, random, pieces);
-    return .composer_edit;
-}
-
-/// The keys fx detected for one walk: none, the environment's, a saved
-/// one, or both.
-fn randomDetectedKeysForTest(random: std.Random) auth_runtime.SourceSet {
-    return switch (random.uintLessThan(u8, 4)) {
-        0 => .empty,
-        1 => auth_runtime.SourceSet.initOne(.ai_gateway_api_key),
-        2 => auth_runtime.SourceSet.initOne(.stored_key),
-        else => auth_runtime.SourceSet.initMany(&.{ .ai_gateway_api_key, .stored_key }),
-    };
-}
-
-/// A fresh app that holds only what the column may depend on: the text,
-/// the cursor, the facts the column lists (loaded teams, detected keys),
-/// and what the person did to the picker itself (Esc, the key field).
-fn freshAppForTest(alloc: std.mem.Allocator, edited: *const ColumnTestApp) !ColumnTestApp {
-    var fresh = ColumnTestApp.init(alloc);
-    errdefer fresh.deinit();
-    const editor = &edited.input_runtime.edit_state;
-    try fresh.input_runtime.edit_state.setText(alloc, editor.input.items);
-    _ = fresh.input_runtime.edit_state.setCursor(editor.cursor);
-    if (editor.hiddenListReason()) |reason| fresh.input_runtime.edit_state.hideListUntilEdit(reason);
-    fresh.auth.available = edited.auth.available;
-    fresh.auth.teams = if (edited.auth.teams != null) .{} else null;
-    fresh.auth.key_entry_active = edited.auth.key_entry_active;
-    fresh.input_runtime.picker.key_field_open = edited.input_runtime.picker.key_field_open;
-    return fresh;
-}
-
-fn hasDetectedKeyForTest(app: *const ColumnTestApp) bool {
-    return app.auth.available.contains(.ai_gateway_api_key) or app.auth.available.contains(.stored_key);
-}
-
-test "a /provider column follows its text whatever edits and picker keys made it" {
-    const alloc = std.testing.allocator;
-    const rt = Runtime(ColumnTestApp);
-    const pieces = [_][]const u8{ "/provider ", "/login ", "/prov", "vercel", "verc", "VERCEL", "google", "codex", "oauth", "oaut", "api-key", "plan", "new", " ", "  ", "x" };
-    // Texts a walk starts from, as typed or pasted, so it reaches the later
-    // columns often. The walk count grows with the start texts, so each one
-    // keeps about as many walks as before.
-    const starts = [_][]const u8{ "/provider ", "/provider vercel ", "/provider vercel oauth", "/provider vercel api-key", "/provider vercel api-key ", "/login google ", "/provider google ", "/provider google plan" };
-    var prng = std.Random.DefaultPrng.init(0x7072_6f76_6964_6572);
-    const random = prng.random();
-    const sequence_count = 2700;
-    const max_steps = 32;
-    const stage_count = @typeInfo(ProviderPickerStage).@"enum".field_names.len;
-    // How often an edit followed a picker key into each column, so the walk
-    // is known to reach every column and edit it.
-    var edited_in: [stage_count]usize = @splat(0);
-    var team_outcomes_seen: [@typeInfo(TeamOutcome).@"enum".field_names.len]usize = @splat(0);
-    var walk_steps: [@typeInfo(WalkStep).@"enum".field_names.len]usize = @splat(0);
-    // `api-key` with no detected key: the method column stays open
-    // (`columnAfterMethod`), and Enter opens the key field.
-    var no_key_method_column: usize = 0;
-    var no_key_field: usize = 0;
-    var handoffs: usize = 0;
-    // On the method column the list loaded for, or another provider's.
-    var teams_on_their_provider: usize = 0;
-    var teams_on_another_provider: usize = 0;
-    var plan_answers_seen: [@typeInfo(PlanAnswer).@"enum".field_names.len]usize = @splat(0);
-    var google_sign_ins: usize = 0;
-    var sign_ins_by_answer: [@typeInfo(PlanAnswer).@"enum".field_names.len]usize = @splat(0);
-    var plan_picks_with_no_saved_plan: usize = 0;
-    var google_sign_ins_with_no_answer: usize = 0;
-    // What began in the step of each answer to Enter on oauth, and what the
-    // ambient OIDC token was then: there to switch to, already the
-    // credential in use, or not there at all.
-    var tally: OauthTally = .{};
-    // A team list that arrives and could not load answers too, through
-    // `continueOauthChoice`, in a step with no answer to Enter on oauth.
-    var failed_lists_taken: usize = 0;
-    var fx_login_switches_on_failed_lists: usize = 0;
-    var vercel_sign_ins_with_no_outcome: usize = 0;
-    var oidc_switches_with_no_outcome: usize = 0;
-    var fx_login_switches_with_no_outcome: usize = 0;
-    for (0..sequence_count) |walk| {
-        var edited = ColumnTestApp.init(alloc);
-        defer edited.deinit();
-        edited.auth.key_entry_active = false;
-        edited.auth.available = randomDetectedKeysForTest(random);
-        // Half the walks have a saved Google plan to pick; the rest sign in.
-        if (random.boolean()) edited.auth.available.insert(.google_subscription);
-        // The walk's index picks how each walk starts, so the walk draws no
-        // more random numbers than before. What each walk starts with in
-        // use, in walks of 32, beside an ambient OIDC token that Enter on
-        // oauth switches to in place of a sign-in: the token itself (4), the
-        // fx login (8), a stored key (5), the AI Gateway key (4), the Google
-        // plan (4), or nothing (2). The other 5 have no token and nothing in
-        // use. Enter on oauth is rare in a walk, so each start's answers are
-        // counted below with a minimum.
-        const start = walk % 32;
-        const in_use: ?credentials.Source = switch (start) {
-            0...3 => .vercel_oidc_token,
-            4...11 => .fx_login,
-            12...16 => .stored_key,
-            17...20 => .ai_gateway_api_key,
-            21...24 => .google_subscription,
-            else => null,
-        };
-        if (in_use) |source| {
-            if (source != .vercel_oidc_token and source != .fx_login) edited.auth.available.insert(source);
-            edited.auth.source = source;
-        }
-        if (start < 27) edited.auth.available.insert(.vercel_oidc_token);
-        // The provider whose oauth Enter started the team list that loads.
-        var teams_loading_for: ?model_provider.ProviderId = null;
-        // Half the walks start after Enter on oauth began a team list, so the
-        // list can arrive on whatever column the start text shows, another
-        // provider's methods included.
-        if (random.boolean()) {
-            try edited.input_runtime.edit_state.setText(alloc, "/provider vercel oauth");
-            teams_loading_for = rt.columnQuery(&edited).?.provider;
-            edited.auth.team_outcome = .loading;
-            try std.testing.expect(try rt.submit(&edited));
-            // Setup, not the walk: a list that loads begins nothing.
-            if (edited.auth.vercel_sign_ins != 0 or edited.auth.oidc_switches != 0 or edited.auth.fx_login_switches != 0) {
-                std.debug.print("the setup's Enter on oauth began {d} Vercel sign-ins, {d} OIDC switches, and {d} switches to the login\n", .{ edited.auth.vercel_sign_ins, edited.auth.oidc_switches, edited.auth.fx_login_switches });
-            }
-            try std.testing.expectEqual(@as(usize, 0), edited.auth.vercel_sign_ins);
-            try std.testing.expectEqual(@as(usize, 0), edited.auth.oidc_switches);
-            try std.testing.expectEqual(@as(usize, 0), edited.auth.fx_login_switches);
-        }
-        try edited.input_runtime.edit_state.setText(alloc, starts[random.uintLessThan(usize, starts.len)]);
-        var after_picker_key = false;
-        for (0..random.intRangeAtMost(usize, 1, max_steps)) |_| {
-            const before = rt.columnQuery(&edited);
-            const text_before = try alloc.dupe(u8, edited.input_runtime.edit_state.input.items);
-            defer alloc.free(text_before);
-            const handoffs_before = edited.auth.handoffs;
-            const loads_before = edited.auth.team_outcomes_seen[@backingInt(TeamOutcome.loading)];
-            const answers_before = edited.auth.plan_answers_seen;
-            const sign_ins_before = edited.auth.google_sign_ins;
-            const outcomes_before = edited.auth.team_outcomes_seen;
-            const vercel_sign_ins_before = edited.auth.vercel_sign_ins;
-            const oidc_switches_before = edited.auth.oidc_switches;
-            const fx_login_switches_before = edited.auth.fx_login_switches;
-            const list_failures_before = edited.auth.team_list_failures;
-            const refreshes_before = edited.auth.inventory_refreshes;
-            const plan_selected = planSelectedForTest(&edited, before);
-            const saved_plan = edited.auth.available.contains(.google_subscription);
-            // From the walk's own facts, not from the code it checks: a token
-            // is there, and whether it is the credential already.
-            const token_there = edited.auth.available.contains(.vercel_oidc_token);
-            const token_in_use = edited.auth.source == .vercel_oidc_token;
-            const source_before = edited.auth.source;
-            const step = try applyRandomStepForTest(&edited, random, &pieces);
-            walk_steps[@backingInt(step)] += 1;
-            // A step picks the Google plan at most once, so the sign-ins it
-            // began belong to that pick's answer.
-            const google_began = edited.auth.google_sign_ins - sign_ins_before;
-            var plan_answered = false;
-            for (edited.auth.plan_answers_seen, answers_before, 0..) |after, answers, answer| {
-                if (after == answers) continue;
-                try std.testing.expectEqual(answers + 1, after);
-                sign_ins_by_answer[answer] += google_began;
-                plan_answered = true;
-            }
-            if (!plan_answered) google_sign_ins_with_no_answer += google_began;
-            // Enter on the plan refreshes the inventory before it asks for the
-            // saved plan (`Runtime.submit`).
-            if (plan_selected and !saved_plan and edited.auth.inventory_refreshes > refreshes_before) plan_picks_with_no_saved_plan += 1;
-            // A step gets at most one answer to Enter on oauth, so the Vercel
-            // sign-ins it began belong to that answer.
-            const vercel_began = edited.auth.vercel_sign_ins - vercel_sign_ins_before;
-            const oidc_switched = edited.auth.oidc_switches - oidc_switches_before;
-            const fx_login_switched = edited.auth.fx_login_switches - fx_login_switches_before;
-            var oauth_answered = false;
-            for (edited.auth.team_outcomes_seen, outcomes_before, 0..) |after, outcomes, outcome| {
-                if (after == outcomes) continue;
-                try std.testing.expectEqual(outcomes + 1, after);
-                team_outcomes_seen[outcome] += 1;
-                tally.record(outcome, .{
-                    .token_there = token_there,
-                    .token_in_use = token_in_use,
-                    .source_before = source_before,
-                    .vercel_began = vercel_began,
-                    .oidc_switched = oidc_switched,
-                    .fx_login_switched = fx_login_switched,
-                });
-                oauth_answered = true;
-            }
-            const list_failed = edited.auth.team_list_failures - list_failures_before;
-            if (!oauth_answered and list_failed > 0) {
-                try std.testing.expectEqual(@as(usize, 1), list_failed);
-                failed_lists_taken += 1;
-                fx_login_switches_on_failed_lists += fx_login_switched;
-                vercel_sign_ins_with_no_outcome += vercel_began;
-                oidc_switches_with_no_outcome += oidc_switched;
-            } else if (!oauth_answered) {
-                vercel_sign_ins_with_no_outcome += vercel_began;
-                oidc_switches_with_no_outcome += oidc_switched;
-                fx_login_switches_with_no_outcome += fx_login_switched;
-            }
-            switch (step) {
-                .picker_key => {
-                    after_picker_key = true;
-                    if (edited.auth.team_outcomes_seen[@backingInt(TeamOutcome.loading)] > loads_before) {
-                        teams_loading_for = before.?.provider;
-                    }
-                },
-                .composer_edit => if (after_picker_key) {
-                    if (before) |query| edited_in[@backingInt(query.stage)] += 1;
-                },
-                .teams_arrived => {
-                    const loaded_for = teams_loading_for.?;
-                    teams_loading_for = null;
-                    const on_method_column = if (before) |query| query.stage == .method else false;
-                    if (on_method_column and before.?.provider.eql(loaded_for)) {
-                        teams_on_their_provider += 1;
-                    } else {
-                        // A list the text left is dropped: it writes no text,
-                        // hands nothing off, and lists no teams.
-                        if (on_method_column) teams_on_another_provider += 1;
-                        try std.testing.expectEqualStrings(text_before, edited.input_runtime.edit_state.input.items);
-                        try std.testing.expectEqual(handoffs_before, edited.auth.handoffs);
-                        try std.testing.expect(edited.auth.teams == null);
-                    }
-                },
-                .key_field_key, .save_finished => {},
-            }
-            var fresh = try freshAppForTest(alloc, &edited);
-            defer fresh.deinit();
-            const shown = rt.columnQuery(&edited);
-            try expectSameProviderColumnForTest(rt.columnQuery(&fresh), shown);
-            if (shown) |query| if (!hasDetectedKeyForTest(&edited)) {
-                const words = edited.input_runtime.edit_state.input.items[query.token_start..];
-                if (query.stage == .method and std.ascii.startsWithIgnoreCase(words, "api-key ")) no_key_method_column += 1;
-                if (query.stage == .api_key) no_key_field += 1;
-            };
-        }
-        for (edited.auth.plan_answers_seen, 0..) |count, answer| plan_answers_seen[answer] += count;
-        google_sign_ins += edited.auth.google_sign_ins;
-        handoffs += edited.auth.handoffs;
-    }
-    const vercel_sign_ins_by_outcome = tally.vercel_sign_ins_by_outcome;
-    const oidc_switches_by_outcome = tally.oidc_switches_by_outcome;
-    const fx_login_switches_by_outcome = tally.fx_login_switches_by_outcome;
-    const token_answers_by_outcome = tally.token_answers_by_outcome;
-    const token_in_use_answers_by_outcome = tally.token_in_use_answers_by_outcome;
-    const no_token_answers_by_outcome = tally.no_token_answers_by_outcome;
-    const oidc_switches_with_token_in_use = tally.oidc_switches_with_token_in_use;
-    const token_beside_login_answers = tally.token_beside_login_answers;
-    const token_beside_key_answers = tally.token_beside_key_answers;
-    const token_beside_gateway_key_answers = tally.token_beside_gateway_key_answers;
-    const token_beside_plan_answers = tally.token_beside_plan_answers;
-    const token_beside_other_answers = tally.token_beside_other_answers;
-    const vercel_sign_ins_with_no_token = tally.vercel_sign_ins_with_no_token;
-    const oidc_switches_beside_other = tally.oidc_switches_beside_other;
-    // An edit reaches the key column only while its key saves: the open
-    // field takes every key.
-    for (edited_in, 0..) |count, stage| {
-        if (count == 0) std.debug.print("no edit reached the {t} column\n", .{@as(ProviderPickerStage, @fromBackingInt(@intCast(stage)))});
-        try std.testing.expect(count > 0);
-    }
-    for (team_outcomes_seen, 0..) |count, outcome| {
-        if (count == 0) std.debug.print("no Enter on oauth got {t}\n", .{@as(TeamOutcome, @fromBackingInt(@intCast(outcome)))});
-        try std.testing.expect(count > 0);
-    }
-    for (walk_steps, 0..) |count, step| {
-        if (count == 0) std.debug.print("the walk never took a {t} step\n", .{@as(WalkStep, @fromBackingInt(@intCast(step)))});
-        try std.testing.expect(count > 0);
-    }
-    try std.testing.expect(no_key_method_column > 0);
-    try std.testing.expect(no_key_field > 0);
-    try std.testing.expect(handoffs > 0);
-    try std.testing.expect(teams_on_their_provider > 0);
-    try std.testing.expect(teams_on_another_provider > 0);
-    for (plan_answers_seen, 0..) |count, answer| {
-        if (count == 0) std.debug.print("no pick of the Google plan got {t}\n", .{@as(PlanAnswer, @fromBackingInt(@intCast(answer)))});
-        try std.testing.expect(count > 0);
-    }
-    try std.testing.expect(google_sign_ins > 0);
-    // The plan opens one sign-in for each answer that leaves no plan to use:
-    // it can't be used now, or there is no saved plan. A switch needs none,
-    // and a refusal while work runs opens none, since a sign-in would change
-    // the credential just as the choice would (#5068).
-    for (sign_ins_by_answer, plan_answers_seen, 0..) |began, seen, index| {
-        const answer: PlanAnswer = @fromBackingInt(@intCast(index));
-        const expected: usize = switch (answer) {
-            .switched, .busy => 0,
-            .unavailable, .sign_in_required => seen,
-        };
-        if (began != expected) std.debug.print("{d} Google sign-ins began on {d} {t} answers\n", .{ began, seen, answer });
-        try std.testing.expectEqual(expected, began);
-    }
-    // With no saved plan, Enter on the plan opens the Google sign-in at once,
-    // without asking for the plan: one sign-in for each such pick.
-    if (plan_picks_with_no_saved_plan == 0 or google_sign_ins_with_no_answer != plan_picks_with_no_saved_plan) {
-        std.debug.print("{d} Google sign-ins began on {d} picks of the plan with no saved plan\n", .{ google_sign_ins_with_no_answer, plan_picks_with_no_saved_plan });
-    }
-    try std.testing.expect(plan_picks_with_no_saved_plan > 0);
-    try std.testing.expectEqual(plan_picks_with_no_saved_plan, google_sign_ins_with_no_answer);
-    // Enter on oauth with no session to list teams for (`needs_sign_in`), or
-    // after credential preparation failed (`blocked`), switches to an ambient
-    // OIDC token that is not the credential already. Else `needs_sign_in`
-    // opens a Vercel sign-in and `blocked` does nothing. A list that cannot
-    // load (`unavailable`) keeps the login: one switch to it. A list that
-    // loads, at once or when it arrives later in this walk, does none of
-    // these; a list that arrives later and cannot load keeps the login too,
-    // checked below with the lists that could not load.
-    for (vercel_sign_ins_by_outcome, oidc_switches_by_outcome, fx_login_switches_by_outcome, token_answers_by_outcome, team_outcomes_seen, 0..) |began, switched, kept_login, with_token, seen, index| {
-        const outcome: TeamOutcome = @fromBackingInt(@intCast(index));
-        const expected_sign_ins: usize = switch (outcome) {
-            .ready, .loading, .blocked, .unavailable => 0,
-            .needs_sign_in => seen - with_token,
-        };
-        const expected_switches: usize = switch (outcome) {
-            .ready, .loading, .unavailable => 0,
-            .needs_sign_in, .blocked => with_token,
-        };
-        const expected_logins: usize = switch (outcome) {
-            .ready, .loading, .needs_sign_in, .blocked => 0,
-            .unavailable => seen,
-        };
-        if (began != expected_sign_ins or switched != expected_switches or kept_login != expected_logins) {
-            std.debug.print("{d} Vercel sign-ins, {d} OIDC switches, and {d} switches to the login began on {d} {t} answers, {d} with a token to switch to\n", .{ began, switched, kept_login, seen, outcome, with_token });
-        }
-        try std.testing.expectEqual(expected_sign_ins, began);
-        try std.testing.expectEqual(expected_switches, switched);
-        try std.testing.expectEqual(expected_logins, kept_login);
-    }
-    const sign_in_answers = team_outcomes_seen[@backingInt(TeamOutcome.needs_sign_in)];
-    const sign_in_with_token = token_answers_by_outcome[@backingInt(TeamOutcome.needs_sign_in)];
-    const blocked_with_token = token_answers_by_outcome[@backingInt(TeamOutcome.blocked)];
-    const sign_in_token_in_use = token_in_use_answers_by_outcome[@backingInt(TeamOutcome.needs_sign_in)];
-    const blocked_token_in_use = token_in_use_answers_by_outcome[@backingInt(TeamOutcome.blocked)];
-    const blocked_no_token = no_token_answers_by_outcome[@backingInt(TeamOutcome.blocked)];
-    if (sign_in_with_token == 0 or sign_in_with_token == sign_in_answers or blocked_with_token == 0 or
-        sign_in_token_in_use == 0 or blocked_token_in_use == 0 or blocked_no_token == 0)
-    {
-        std.debug.print("needs_sign_in: {d} answers, {d} with a token to switch to, {d} with the token in use; blocked: {d} with a token to switch to, {d} with the token in use, {d} with no token\n", .{ sign_in_answers, sign_in_with_token, sign_in_token_in_use, blocked_with_token, blocked_token_in_use, blocked_no_token });
-    }
-    try std.testing.expect(sign_in_with_token > 0);
-    try std.testing.expect(sign_in_with_token < sign_in_answers);
-    try std.testing.expect(blocked_with_token > 0);
-    try std.testing.expect(sign_in_token_in_use > 0);
-    try std.testing.expect(blocked_token_in_use > 0);
-    try std.testing.expect(blocked_no_token > 0);
-    // A token there while another credential is in use is still the one to
-    // switch to: the person's other credential is no reason to open a Vercel
-    // sign-in. Enough answers in that state for each credential a walk starts
-    // with in use that a guard on any of them fails by many: the fx login and
-    // a stored key at least 15 each, the AI Gateway key and the Google plan
-    // at least 5 each.
-    const min_beside_other = 15;
-    const min_beside_rare = 5;
-    const beside_other_answers = token_beside_login_answers + token_beside_key_answers + token_beside_gateway_key_answers + token_beside_plan_answers + token_beside_other_answers;
-    // The rest of the answers with a token to switch to had nothing in use.
-    const token_beside_nothing = sign_in_with_token + blocked_with_token - beside_other_answers;
-    if (token_beside_login_answers < min_beside_other or token_beside_key_answers < min_beside_other or
-        token_beside_gateway_key_answers < min_beside_rare or token_beside_plan_answers < min_beside_rare or
-        token_beside_nothing == 0 or oidc_switches_beside_other != beside_other_answers)
-    {
-        std.debug.print("{d} OIDC switches began on {d} needs_sign_in and blocked answers with a token to switch to and another credential in use: {d} with the fx login, {d} with a stored key, {d} with the AI Gateway key, {d} with the Google plan, {d} with another; {d} such answers had nothing in use\n", .{ oidc_switches_beside_other, beside_other_answers, token_beside_login_answers, token_beside_key_answers, token_beside_gateway_key_answers, token_beside_plan_answers, token_beside_other_answers, token_beside_nothing });
-    }
-    try std.testing.expect(token_beside_nothing > 0);
-    try std.testing.expect(token_beside_login_answers >= min_beside_other);
-    try std.testing.expect(token_beside_key_answers >= min_beside_other);
-    try std.testing.expect(token_beside_gateway_key_answers >= min_beside_rare);
-    try std.testing.expect(token_beside_plan_answers >= min_beside_rare);
-    try std.testing.expectEqual(beside_other_answers, oidc_switches_beside_other);
-    // With no token at all, `needs_sign_in` opens one Vercel sign-in, on
-    // enough answers that a plant on that branch fails by many.
-    const sign_in_no_token = no_token_answers_by_outcome[@backingInt(TeamOutcome.needs_sign_in)];
-    if (sign_in_no_token < min_beside_rare or vercel_sign_ins_with_no_token != sign_in_no_token) {
-        std.debug.print("{d} Vercel sign-ins began on {d} needs_sign_in answers with no token\n", .{ vercel_sign_ins_with_no_token, sign_in_no_token });
-    }
-    try std.testing.expect(sign_in_no_token >= min_beside_rare);
-    try std.testing.expectEqual(sign_in_no_token, vercel_sign_ins_with_no_token);
-    // A token that is the credential already is no reason to switch again.
-    if (oidc_switches_with_token_in_use != 0) {
-        std.debug.print("{d} OIDC switches began on {d} answers whose token was in use\n", .{ oidc_switches_with_token_in_use, sign_in_token_in_use + blocked_token_in_use });
-    }
-    try std.testing.expectEqual(@as(usize, 0), oidc_switches_with_token_in_use);
-    // A list that arrives and could not load keeps the login, as Enter's
-    // `unavailable` answer does: one switch to it for each such list.
-    if (failed_lists_taken == 0 or fx_login_switches_on_failed_lists != failed_lists_taken) {
-        std.debug.print("{d} switches to the login began on {d} team lists that could not load\n", .{ fx_login_switches_on_failed_lists, failed_lists_taken });
-    }
-    try std.testing.expect(failed_lists_taken > 0);
-    try std.testing.expectEqual(failed_lists_taken, fx_login_switches_on_failed_lists);
-    if (vercel_sign_ins_with_no_outcome != 0 or oidc_switches_with_no_outcome != 0 or fx_login_switches_with_no_outcome != 0) {
-        std.debug.print("{d} Vercel sign-ins, {d} OIDC switches, and {d} switches to the login began with no answer to Enter on oauth\n", .{ vercel_sign_ins_with_no_outcome, oidc_switches_with_no_outcome, fx_login_switches_with_no_outcome });
-    }
-    try std.testing.expectEqual(@as(usize, 0), vercel_sign_ins_with_no_outcome);
-    try std.testing.expectEqual(@as(usize, 0), oidc_switches_with_no_outcome);
-    try std.testing.expectEqual(@as(usize, 0), fx_login_switches_with_no_outcome);
-}
-
-/// What the `/provider` walk counts for each answer to Enter on oauth: what
-/// began in that step, by answer, and by what the ambient OIDC token was then:
-/// there to switch to, already the credential in use, or not there at all.
-const OauthTally = struct {
-    const outcome_count = @typeInfo(TeamOutcome).@"enum".field_names.len;
-
-    vercel_sign_ins_by_outcome: [outcome_count]usize = @splat(0),
-    oidc_switches_by_outcome: [outcome_count]usize = @splat(0),
-    fx_login_switches_by_outcome: [outcome_count]usize = @splat(0),
-    token_answers_by_outcome: [outcome_count]usize = @splat(0),
-    token_in_use_answers_by_outcome: [outcome_count]usize = @splat(0),
-    no_token_answers_by_outcome: [outcome_count]usize = @splat(0),
-    oidc_switches_with_token_in_use: usize = 0,
-    /// Answers that switch to a token there (`needs_sign_in`, `blocked`)
-    /// while another credential is in use, by that credential, and the
-    /// switches they began.
-    token_beside_login_answers: usize = 0,
-    token_beside_key_answers: usize = 0,
-    token_beside_gateway_key_answers: usize = 0,
-    token_beside_plan_answers: usize = 0,
-    token_beside_other_answers: usize = 0,
-    oidc_switches_beside_other: usize = 0,
-    /// Vercel sign-ins on `needs_sign_in` answers with no token at all.
-    vercel_sign_ins_with_no_token: usize = 0,
-
-    /// One step's facts, from the walk's own state before the step, and what
-    /// the step began.
-    const Step = struct {
-        token_there: bool,
-        token_in_use: bool,
-        source_before: ?credentials.Source,
-        vercel_began: usize,
-        oidc_switched: usize,
-        fx_login_switched: usize,
-    };
-
-    /// Counts one answer to Enter on oauth, `outcome`, and what its step began.
-    fn record(self: *OauthTally, outcome: usize, step: Step) void {
-        self.vercel_sign_ins_by_outcome[outcome] += step.vercel_began;
-        self.oidc_switches_by_outcome[outcome] += step.oidc_switched;
-        self.fx_login_switches_by_outcome[outcome] += step.fx_login_switched;
-        if (!step.token_there) {
-            self.no_token_answers_by_outcome[outcome] += 1;
-            if (outcome == @backingInt(TeamOutcome.needs_sign_in)) self.vercel_sign_ins_with_no_token += step.vercel_began;
-            return;
-        }
-        if (step.token_in_use) {
-            self.token_in_use_answers_by_outcome[outcome] += 1;
-            self.oidc_switches_with_token_in_use += step.oidc_switched;
-            return;
-        }
-        self.token_answers_by_outcome[outcome] += 1;
-        const switches_to_token = outcome == @backingInt(TeamOutcome.needs_sign_in) or outcome == @backingInt(TeamOutcome.blocked);
-        if (!switches_to_token) return;
-        const other = step.source_before orelse return;
-        self.recordBeside(other);
-        self.oidc_switches_beside_other += step.oidc_switched;
-    }
-
-    fn recordBeside(self: *OauthTally, other: credentials.Source) void {
-        switch (other) {
-            .fx_login => self.token_beside_login_answers += 1,
-            .stored_key => self.token_beside_key_answers += 1,
-            .ai_gateway_api_key => self.token_beside_gateway_key_answers += 1,
-            .google_subscription => self.token_beside_plan_answers += 1,
-            else => self.token_beside_other_answers += 1,
-        }
-    }
-};
-
-/// Whether Enter on `query` would pick the Google plan: the method column,
-/// with `plan` as the row Enter acts on (`Runtime.selectedIndex`).
-fn planSelectedForTest(app: *ColumnTestApp, query: ?Query) bool {
-    const rt = Runtime(ColumnTestApp);
-    const shown = query orelse return false;
-    if (shown.stage != .method) return false;
-    var column: ColumnBuffer = .{};
-    _ = rt.columnOptions(app, shown, &column);
-    const picked = rt.selectedIndex(app, shown, &column) orelse return false;
-    return provider_picker_catalog.parseMethod(column.labels[picked]) == .plan;
 }

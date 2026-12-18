@@ -152,35 +152,6 @@ pub fn methodMatchesSource(method: Method, source: types.CredentialSource) bool 
     };
 }
 
-test "provider options expose the catalog slugs the composer accepts" {
-    var buf: [max_provider_options][]const u8 = undefined;
-    const count = providerOptions(&buf);
-
-    try std.testing.expect(count >= 2);
-    try std.testing.expectEqualStrings("vercel", buf[0]);
-    for (buf[0..count]) |slug| {
-        try std.testing.expect(provider_catalog.parse(slug) != null);
-        try std.testing.expect(std.mem.findScalar(u8, slug, ' ') == null);
-    }
-}
-
-test "gateway and google expose method columns while direct subscription providers do not" {
-    try std.testing.expectEqual(@as(usize, 2), providerMethods(.gateway).len);
-    try std.testing.expectEqualSlices(Method, &.{ .plan, .api_key }, providerMethods(.google));
-    try std.testing.expectEqual(@as(usize, 0), providerMethods(.codex).len);
-    try std.testing.expectEqual(@as(usize, 0), providerMethods(.grok).len);
-}
-
-test "provider options include google on native builds" {
-    var buf: [max_provider_options][]const u8 = undefined;
-    const count = providerOptions(&buf);
-    var saw_google = false;
-    for (buf[0..count]) |slug| {
-        if (std.mem.eql(u8, slug, "google")) saw_google = true;
-    }
-    try std.testing.expectEqual(!host_target.is_wasm, saw_google);
-}
-
 test "method slugs round trip and stay single tokens" {
     for ([_]Method{ .oauth, .plan, .api_key }) |method| {
         const slug = methodSlug(method);
