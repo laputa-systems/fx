@@ -1876,6 +1876,13 @@ test "fleet profile admits only approved connections and OpenRouter request cons
     try std.testing.expect(approved.get("openrouter") != null);
     try std.testing.expect(approved.get("omlx") != null);
 
+    var ephemeral = try Registry.parse_json(alloc,
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:41873/v1","auth":{"type":"none"}}}
+    );
+    defer ephemeral.deinit(alloc);
+    try ephemeral.requireFleetApproved();
+    try std.testing.expectEqualStrings("http://127.0.0.1:41873/v1", ephemeral.get("omlx").?.base_url);
+
     const rejected = [_]struct { json: []const u8, err: ParseError }{
         .{ .json = "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .err = error.FleetConnectionNotApproved },
         .{ .json = "{\"openrouter\":{\"protocol\":\"openai-responses\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"none\"}}}", .err = error.FleetProtocolNotApproved },
