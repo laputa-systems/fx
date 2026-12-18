@@ -2542,6 +2542,8 @@ pub const Session = struct {
     /// is. Read with `usage` while `experimental.provider_usage` is on;
     /// owned, with a foreign record's text.
     providers: ?*session_usage.Saved = null,
+    /// Derived from the committed usage record. Invalidated only by a successful write.
+    footer_usage_cache: ?FooterUsageSnapshot = null,
     /// Next accepted-input id candidate on this session handle.
     next_input_id: u64 = 1,
     /// Highest log seq known on this session, guarded by `host.write_lock`.
@@ -5400,6 +5402,7 @@ pub const Session = struct {
         _ = try self.write(&.{.{ .set = .{ .key = .usage, .value = value } }});
         self.usage = total;
         kept.* = next.*;
+        self.footer_usage_cache = null;
     }
 
     /// `recordUsage` while `experimental.provider_usage` is off: the D92
@@ -5416,38 +5419,36 @@ pub const Session = struct {
         const value = try std.json.Stringify.valueAlloc(sa, total, .{});
         _ = try self.write(&.{.{ .set = .{ .key = .usage, .value = value } }});
         self.usage = total;
+        self.footer_usage_cache = null;
     }
 
-    /// Read the same totals the receipt ledger writes. Cache the initial
-    /// durable read (including an empty session); subsequent reads copy only
-    /// the in-memory value. The session mutex also guards recordUsage.
-    pub fn usageSnapshot(self: *Session) !types.Usage {
-        self.mutex.lockUncancelable(io_mod.getIo());
-        defer self.mutex.unlock(io_mod.getIo());
-        if (self.usage) |value| return value;
-        var scratch = std.heap.ArenaAllocator.init(self.alloc);
-        defer scratch.deinit();
-        const value = try self.savedUsage(scratch.allocator());
-        self.usage = value;
-        return value;
-    }
+    pub const FooterUsageSnapshot = struct {
+        usage: types.Usage = .{},
+        billing: ?session_usage.FooterBilling = null,
+    };
 
-    /// Bounded projection of the existing ledger, without pricing lookup.
-    /// The provider-usage experiment remains opt-in.
-    pub fn footerBilling(self: *Session) !?session_usage.FooterBilling {
-        if (!experiments.on(.provider_usage)) return null;
+    /// Read a coherent, bounded projection of the existing persisted record.
+    /// Only a successful record write invalidates it; normal frames take
+    /// one lock and copy a small value, without ledger walks or allocation.
+    pub fn footerUsageSnapshot(self: *Session) !FooterUsageSnapshot {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
+        if (self.footer_usage_cache) |cached| return cached;
         var scratch = std.heap.ArenaAllocator.init(self.alloc);
         defer scratch.deinit();
         const sa = scratch.allocator();
         const totals = self.usage orelse try self.savedUsage(sa);
         self.usage = totals;
-        const saved = self.providers orelse try self.savedProviders(sa);
-        return switch (saved.*) {
-            .ledger => |*ledger| ledger.footerBilling(totals),
-            .absent, .foreign => null,
-        };
+        var snapshot: FooterUsageSnapshot = .{ .usage = totals };
+        if (experiments.on(.provider_usage)) {
+            const saved = self.providers orelse try self.savedProviders(sa);
+            snapshot.billing = switch (saved.*) {
+                .ledger => |*ledger| ledger.footerBilling(totals),
+                .absent, .foreign => null,
+            };
+        }
+        self.footer_usage_cache = snapshot;
+        return snapshot;
     }
 
     /// The providers record the log's newest `set usage` holds, now owned

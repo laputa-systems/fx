@@ -233,4 +233,5 @@ jobs:
             sessions.test.ts \
             session-recovery.test.ts \
             permission-errors.test.ts \
-            file-tool-permissions.test.ts
+            file-tool-permissions.test.ts \
+            tui-custom-connection-errors.test.ts

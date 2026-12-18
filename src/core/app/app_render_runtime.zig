@@ -1362,8 +1362,9 @@ pub fn Runtime(comptime App: type) type {
             if (comptime agents.hasAgentField(App, "session_persistence")) {
                 if (comptime @hasField(@TypeOf(agent.session_persistence), "v2")) {
                     if (agent.session_persistence.v2) |session| {
-                        items.usage = session.usageSnapshot() catch .{};
-                        items.billing = session.footerBilling() catch null;
+                        const snapshot = session.footerUsageSnapshot() catch .{};
+                        items.usage = snapshot.usage;
+                        items.billing = snapshot.billing;
                     }
                 }
             }
