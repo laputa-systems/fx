@@ -2369,10 +2369,10 @@ test "the turns a provider block kept send another model's reasoning as text, th
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const claude: core_types.ProviderReplay = .{ .source = .{ .provider = .gateway, .model = "anthropic/claude-fable-5.2" }, .parts_json = "[{\"type\":\"reasoning\",\"text\":\"c\"}]" };
-    const gpt: core_types.ProviderReplay = .{ .source = .{ .provider = .gateway, .model = "openai/gpt-6.1-sol" }, .parts_json = "[{\"type\":\"reasoning\",\"text\":\"g\"}]" };
+    const claude: core_types.ProviderReplay = .{ .source = .{ .provider = model_provider.parse("omlx").?, .model = "anthropic/claude-fable-5.2" }, .parts_json = "[{\"type\":\"reasoning\",\"text\":\"c\"}]" };
+    const gpt: core_types.ProviderReplay = .{ .source = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-6.1-sol" }, .parts_json = "[{\"type\":\"reasoning\",\"text\":\"g\"}]" };
     const block: HistoryTurn = .{ .compacted_summary = .{
-        .summary = @constCast("fx-compactor-v1\n{\"earlier\":\"e\",\"provider\":{\"provider\":\"gateway\",\"model\":\"openai/gpt-6.1-sol\",\"parts_json\":\"[]\",\"kept_turns\":2}}"),
+        .summary = @constCast("fx-compactor-v1\n{\"earlier\":\"e\",\"provider\":{\"provider\":\"omlx\",\"model\":\"openai/gpt-6.1-sol\",\"parts_json\":\"[]\",\"kept_turns\":2}}"),
         .removed_turn_count = 1,
         .compaction_count = 1,
     } };
@@ -2410,10 +2410,10 @@ test "the turns a provider block kept send the block model's reasoning from anot
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const elsewhere: core_types.ProviderReplay = .{ .source = .{ .provider = .codex, .model = "openai/gpt-6.1-sol" }, .parts_json = "[{\"type\":\"reasoning\",\"text\":\"x\"}]" };
+    const elsewhere: core_types.ProviderReplay = .{ .source = .{ .provider = model_provider.parse("openrouter").?, .model = "openai/gpt-6.1-sol" }, .parts_json = "[{\"type\":\"reasoning\",\"text\":\"x\"}]" };
     const named = [_]HistoryTurn{
         .{ .compacted_summary = .{
-            .summary = @constCast("fx-compactor-v1\n{\"earlier\":\"e\",\"provider\":{\"provider\":\"gateway\",\"model\":\"openai/gpt-6.1-sol\",\"parts_json\":\"[]\",\"kept_turns\":2}}"),
+            .summary = @constCast("fx-compactor-v1\n{\"earlier\":\"e\",\"provider\":{\"provider\":\"omlx\",\"model\":\"openai/gpt-6.1-sol\",\"parts_json\":\"[]\",\"kept_turns\":2}}"),
             .removed_turn_count = 1,
             .compaction_count = 1,
         } },
@@ -3224,14 +3224,15 @@ fn keptBefore(arena: Allocator, history: []const HistoryTurn, start: usize) !?Ke
 }
 
 /// Sends `projected`'s reasoning from any provider and model but `writer`
-/// as text: it followed what a block of `writer` replaced, and only `writer`
+/// (a provider the block names, compared by name: the request's own check
+/// compares the connection) as text: it followed what a block of `writer` replaced, and only `writer`
 /// reads that block (ProviderCompaction.tla KeptAfterBlock, whose model
 /// stands for the provider and model). The replay is borrowed, so nothing is
 /// freed.
 fn keepOnlyReplayOf(projected: []core_types.ChatMessage, writer: model_provider.ProviderSelection) void {
     for (projected) |*sent| {
         const replay = sent.provider_replay orelse continue;
-        if (!replay.matches(writer)) sent.provider_replay = null;
+        if (!replay.source.provider.eql(writer.provider) or !std.mem.eql(u8, replay.source.model, writer.model)) sent.provider_replay = null;
     }
 }
 

@@ -14,9 +14,7 @@ const secret = @import("../core/auth/secret.zig");
 const model_provider = @import("../core/config/model_provider.zig");
 const host = @import("../core/hosts/host.zig");
 const host_target = @import("../core/hosts/target.zig");
-const session_title_generation = @import("../core/session/session_title_generation.zig");
 const session_display_metadata = @import("../core/session/session_display_metadata.zig");
-const token_pass_team = @import("../core/gateway/token_pass_team.zig");
 const js_host_tools = if (host_target.is_wasm)
     @import("../core/hosts/js_host_tools.zig")
 else
@@ -81,6 +79,7 @@ const context_contract = @import("../core/workspace/context_contract.zig");
 const config_runtime = @import("../core/config/config_runtime.zig");
 const model_capabilities = @import("../core/config/model_capabilities.zig");
 const provider_set = @import("../core/gateway/provider_set.zig");
+const test_provider = @import("../core/session/test_provider.zig");
 const mode_registry = @import("../core/modes/mode_registry.zig");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const display_width = @import("../core/shared/display_width.zig");
@@ -1275,34 +1274,12 @@ const AcpContext = struct {
     }
 
     /// The tool context a call uses, whose sign-in belongs to `alloc`.
-    ///
-    /// The shared web search runtime is configured inside the same locked
-    /// section, because a refresh publishes and re-points it under
-    /// `subagent_authority_mutex` (`server.publishRefreshedCredential`): a
-    /// configure after the unlock would overwrite that newer key with this
-    /// older copy.
     fn toolContext(self: *AcpContext, alloc: Allocator) !tool_runtime.Context {
         self.state.subagent_authority_mutex.lockUncancelable(io_mod.getIo());
         defer self.state.subagent_authority_mutex.unlock(io_mod.getIo());
         const sign_in = try self.toolSignInLocked(alloc);
         const session = if (self.state.active_session) |*active| active else unreachable;
         const grants_copy = try types.dupePermissionGrantSlice(alloc, session.session_grants);
-        const route = self.routeView(session);
-        const provider_capabilities = self.state.cfg.provider_set.select(route.provider).capabilities;
-        // The runtime copies what it is configured with, so a lease, an
-        // adoption or a switch of the model can free the slices afterwards
-        // (`src/core/tooling/web_search_runtime.zig` "web search keeps its own
-        // copy of what it is configured with").
-        if (provider_capabilities.fx_search and self.route == null) {
-            self.state.web_search_runtime.configure(.{
-                .api_key = sign_in.api_key,
-                .credential_source = sign_in.credential_source,
-                .gateway_team = sign_in.gateway_team,
-                .worker_model = route.model,
-                .gateway_retry_count = self.state.cfg.gateway_retry_count,
-                .gateway_chat_url = self.state.cfg.gateway_chat_url,
-            });
-        }
         return self.toolContextWithSignIn(sign_in, grants_copy);
     }
 
@@ -1384,7 +1361,7 @@ const AcpContext = struct {
             .web_fetch_artifact_store = session.session_rt.webFetchArtifactStore(),
             .web_fetch_artifact_error = session.session_rt.webFetchArtifactError(),
             .web_search_runtime_ready = false,
-            .web_search_backend = if (provider_capabilities.fx_search) self.state.web_search_runtime.dispatchBackend() else null,
+            .web_search_backend = null,
             .model_capability_resolver = .{
                 .ctx = @ptrCast(self),
                 .resolve_fn = resolveModelCapabilities,
@@ -2226,7 +2203,7 @@ const TurnSignIn = struct {
     /// The caller owns the result and frees it with `deinit`. The three copies
     /// are one step under `subagent_authority_mutex`, which a refresh that
     /// publishes a credential holds while it replaces and frees the key, the
-    /// account and the team (`server.publishRefreshedCredential`), so the
+    /// account and the team (`server.adoptServerCredential`), so the
     /// result is one whole credential.
     fn capture(alloc: Allocator, state: *server.ServerState, session: *const server.ActiveSessionState) !TurnSignIn {
         state.subagent_authority_mutex.lockUncancelable(io_mod.getIo());
@@ -2280,20 +2257,18 @@ pub fn handlePrompt(
     captured_permission_mode: PermissionMode,
     usage_total: *types.Usage,
 ) !TerminalOutcome {
-    return handlePromptWithInputId(state, alloc, msg, captured_mode, captured_permission_mode, usage_total, null, null, null);
+    return handlePromptWithInputId(state, alloc, msg, captured_mode, captured_permission_mode, usage_total, null, null);
 }
 
 /// A prompt that runs one of fx's own commands instead of a turn. ACP
 /// clients list them from `output_contracts.StatusSnapshot.native_acp_commands`.
-/// `/rename <title>` asks no model; `/rename` alone asks the title model for
-/// a title from the newest messages, so only it needs the sign-in.
+/// `/rename <title>` asks no model.
 pub const PromptCommand = enum {
     compact,
     rename,
-    rename_from_messages,
 
     pub fn renames(self: PromptCommand) bool {
-        return self == .rename or self == .rename_from_messages;
+        return self == .rename;
     }
 };
 
@@ -2351,7 +2326,7 @@ pub fn promptCommand(
     const found = command orelse return null;
     return switch (found) {
         .compact => if (state.cfg.minimalKernel() or session.sink.keeps(.checkpoints)) null else found,
-        .rename, .rename_from_messages => if (session.sink.keeps(.title)) found else null,
+        .rename => if (session.sink.keeps(.title)) found else null,
     };
 }
 
@@ -2370,9 +2345,9 @@ pub fn commandOfText(trimmed: []const u8) ?PromptCommand {
     if (std.mem.eql(u8, trimmed, "/compact")) return .compact;
     if (!std.mem.startsWith(u8, trimmed, rename_command)) return null;
     const after = trimmed[rename_command.len..];
-    if (after.len == 0) return .rename_from_messages;
+    if (after.len == 0) return .rename;
     if (after[0] != ' ' and after[0] != '\t') return null;
-    return if (std.mem.trim(u8, after, " \t\r\n").len == 0) .rename_from_messages else .rename;
+    return .rename;
 }
 
 /// Whether the prompt carries `_meta.fx.rerun`. It is a list of call ids on
@@ -2605,12 +2580,8 @@ fn handleManualCompact(
     return noContextToCompactOutcome(session);
 }
 
-/// `/rename <title>` names the session `title`. A bare `/rename` asks the
-/// title model, with the session's sign-in, for a title from the newest
-/// messages, waiting at most `session_title_generation.default_timeout_ms`
-/// or until the client cancels. A title is saved as the person's own and
-/// goes to the client in a `session_info_update`. When the model gives
-/// none, the session keeps its title and a warning note says why.
+/// `/rename <title>` names the session `title`. A title is saved as the
+/// person's own and goes to the client in a `session_info_update`.
 fn handleRename(
     state: *server.ServerState,
     alloc: Allocator,
@@ -2618,7 +2589,6 @@ fn handleRename(
     captured_mode: []const u8,
     captured_permission_mode: PermissionMode,
     prompt_text: []const u8,
-    launch_sign_in_failure: ?anyerror,
 ) !TerminalOutcome {
     if (session.cancel_flag.load(.seq_cst)) return .{ .stop_reason = .cancelled };
     var ctx = AcpContext{
@@ -2635,25 +2605,7 @@ fn handleRename(
     if (!std.mem.startsWith(u8, command_text, rename_command)) {
         return .{ .rpc_error = .{ .code = ErrorCode.invalid_params, .message = "usage: /rename [title]" } };
     }
-    const after_name = command_text[rename_command.len..];
-    var generated: ?[]u8 = null;
-    defer if (generated) |title| alloc.free(title);
-    const raw_title = if (std.mem.trim(u8, after_name, " \t\r\n").len > 0) after_name else named: {
-        switch (try titleFromRecentMessages(state, alloc, session, launch_sign_in_failure, &ctx)) {
-            .title => |title| generated = title,
-            .cancelled => return .{ .stop_reason = .cancelled },
-            .kept => |kept| {
-                try sendKeptTitleNote(&ctx, session, kept.why, kept.detail);
-                return .{ .stop_reason = .end_turn };
-            },
-        }
-        break :named generated.?;
-    };
-    const title = session_display_metadata.validateTitle(raw_title) catch |err| {
-        if (generated != null) {
-            try sendKeptTitleNote(&ctx, session, session_title_generation.failureText(.unsanitizable), "");
-            return .{ .stop_reason = .end_turn };
-        }
+    const title = session_display_metadata.validateTitle(command_text[rename_command.len..]) catch |err| {
         return .{ .rpc_error = .{ .code = ErrorCode.invalid_params, .message = switch (err) {
             error.EmptyTitle => "usage: /rename [title]",
             error.TitleTooLong => std.fmt.comptimePrint("Title is too long (at most {d} bytes)", .{session_display_metadata.max_title_bytes}),
@@ -2681,121 +2633,10 @@ fn handleRename(
     return .{ .stop_reason = .end_turn };
 }
 
-/// `Kept "<title>": <why> (<detail>).`, for a bare `/rename` that gave no title.
-fn sendKeptTitleNote(ctx: *AcpContext, session: *server.ActiveSessionState, why: []const u8, detail: []const u8) !void {
-    const alloc = ctx.alloc;
-    var current = try session_display_metadata.deriveFromHistory(alloc, session.session_rt.agent.history.items);
-    defer current.deinit(alloc);
-    const info = try session.sink.info(alloc);
-    defer if (info) |saved| if (saved.title) |title| alloc.free(title);
-    const title = if (info) |saved| saved.title orelse current.title else current.title;
-    const note = try keptTitleNote(alloc, title, why, detail);
-    defer alloc.free(note);
-    sendRenameNote(ctx, .warning, note);
-}
-
-/// `Kept "<title>": <why> (<detail>).` Caller owns the result. The title can
-/// come from the first prompt and the detail from a provider's reply, so each
-/// loses its escapes on its own, before fx's words follow it, and the strip of
-/// the whole note never reads those words as part of an escape or a link.
-fn keptTitleNote(alloc: Allocator, title: []const u8, why: []const u8, detail: []const u8) ![]u8 {
-    const shown_title = try stripAnsiAlloc(alloc, title);
-    defer if (shown_title.ptr != title.ptr) alloc.free(shown_title);
-    const shown_detail = try stripAnsiAlloc(alloc, detail);
-    defer if (shown_detail.ptr != detail.ptr) alloc.free(shown_detail);
-    var note: std.Io.Writer.Allocating = .init(alloc);
-    errdefer note.deinit();
-    try note.writer.print("Kept \"{s}\": {s}", .{ shown_title, why });
-    if (shown_detail.len > 0) try note.writer.print(" ({s})", .{shown_detail});
-    try note.writer.writeAll(".");
-    return note.toOwnedSlice();
-}
-
-// From #6151's review (FXC-4416): a title taken from the first prompt, or a
-// detail from a provider's reply, came before fx's words in the note, and the
-// strip of the whole note read those words into an escape or a link that the
-// title or the detail left open.
-test "a kept-title note keeps fx's words out of the title's and the detail's escapes" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct { title: []const u8, detail: []const u8, shown: []const u8 }{
-        // The title's link closes in the title, before fx's words.
-        .{ .title = "\x1b]8;;https://a.example\x1b\\pasted", .detail = "", .shown = "Kept \"[pasted](https://a.example)\": why." },
-        .{ .title = "abc\x1b]8;;htt", .detail = "", .shown = "Kept \"abc\": why." },
-        .{ .title = "plain", .detail = "HTTP 500 \x1b[31", .shown = "Kept \"plain\": why (HTTP 500 )." },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("{f} {f}\n", .{ std.zig.fmtString(case.title), std.zig.fmtString(case.detail) });
-        const note = try keptTitleNote(alloc, case.title, "why", case.detail);
-        defer alloc.free(note);
-        // What `sendNotice` and `sendNoticeAsText` send.
-        const shown = try stripAnsiAlloc(alloc, note);
-        defer if (shown.ptr != note.ptr) alloc.free(shown);
-        try std.testing.expectEqualStrings(case.shown, shown);
-    }
-}
-
 fn sendRenameNote(ctx: *AcpContext, severity: NoticeSeverity, note: []const u8) void {
     const sent = if (ctx.state.client_notices) ctx.sendNotice(severity, note) else ctx.sendNoticeAsText(ctx.operationalMessageId(), note);
     // The title, saved or kept, is unchanged by a note the client never got.
     sent catch |err| debug_trace.logf("acp", "dropped the rename note: bytes={d}: {s}", .{ note.len, @errorName(err) });
-}
-
-const RecentTitle = union(enum) {
-    /// Owned by the caller's allocator.
-    title: []u8,
-    cancelled,
-    kept: struct { why: []const u8, detail: []const u8 = "" },
-};
-
-fn titleFromRecentMessages(
-    state: *server.ServerState,
-    alloc: Allocator,
-    session: *server.ActiveSessionState,
-    launch_sign_in_failure: ?anyerror,
-    ctx: *AcpContext,
-) !RecentTitle {
-    const excerpt = try session_title_generation.recentMessagesExcerpt(alloc, session.session_rt.agent.history.items) orelse
-        return .{ .kept = .{ .why = session_title_generation.nothing_to_name_text } };
-    defer alloc.free(excerpt);
-    // A provider with no title model needs no sign-in to say so.
-    if (!providerNamesTitles(state, session)) return .{ .kept = .{ .why = session_title_generation.no_title_model_text } };
-    if (launch_sign_in_failure) |err| return titleWithoutSignIn(err);
-    const signed_in = server.selectCredentialForProvider(state, session.provider) catch |err| return titleWithoutSignIn(err);
-    if (!signed_in) return .{ .kept = .{ .why = session_title_generation.needs_sign_in_text } };
-    const call = switch (acpTitleCall(state, session)) {
-        .ready => |ready| ready,
-        .unavailable => |why| return .{ .kept = .{ .why = why } },
-    };
-    var usage_receipt: ?session_usage.Receipt = null;
-    defer if (usage_receipt) |receipt| {
-        const reply = receipt.reply(session.provider.label(), types.billingOf(session.credential_source));
-        SessionCallbacks.replyUsage(@ptrCast(ctx), reply) catch |err| {
-            debug_trace.logf("session", "event=title_usage_record_failed surface=acp err={s}", .{@errorName(err)});
-        };
-    };
-    const outcome = try session_title_generation.run(alloc, .{
-        .stream_provider = call.stream,
-        .provider = session.provider,
-        .model = call.model,
-        .api_key = session.api_key,
-        .credential_source = session.credential_source,
-        .account_id = session.account_id,
-        .gateway_team = state.gateway_team,
-        .session_id = session.sink.id(),
-        .prompt_excerpt = excerpt,
-        .source = .recent_messages,
-        .cancel_flag = &session.cancel_flag,
-        .shared_sign_in = auth_runtime.SharedSignIn.forSource(session.credential_source, session.account_id, state.gateway_team),
-        .gateway_routing = .on(session.provider, session.turn_settings.provider_order, session.turn_settings.provider_strict),
-        .usage_out = &usage_receipt,
-    });
-    return switch (outcome) {
-        .generated => |title| .{ .title = title },
-        .unavailable => |failure| if (failure.reason == .cancelled)
-            .cancelled
-        else
-            .{ .kept = .{ .why = session_title_generation.failureText(failure.reason), .detail = failure.detail } },
-    };
 }
 
 const PromptExitScope = struct {
@@ -2820,16 +2661,12 @@ const PromptExitScope = struct {
     sign_in: ?*TurnSignIn = null,
     first_grants: ?[]types.PermissionGrant = null,
     dynamic_tool_arena: ?*std.heap.ArenaAllocator = null,
-    complete_title_task: bool = false,
     /// The prompter this turn lent its session's commands' `fx mcp call`.
     mcp_call_turn: ?*BridgeTurnAsker = null,
 
     noinline fn release(self: *const PromptExitScope) void {
         // First: a question of the turn uses the turn's context and observer.
         if (self.mcp_call_turn) |asker| asker.end();
-        if (self.complete_title_task and self.session.title_task != null) {
-            completeAcpTitleTask(self.state, self.session);
-        }
         if (self.dynamic_tool_arena) |arena| arena.deinit();
         if (self.first_grants) |grants| types.freePermissionGrantSlice(self.alloc, grants);
         if (self.sign_in) |s| s.deinit(self.alloc);
@@ -2870,9 +2707,6 @@ pub fn handlePromptWithInputId(
     usage_total: *types.Usage,
     v2_input_id: ?u64,
     preclassified: ?Preclassified,
-    /// Why the launch credential read gave a bare `/rename` no sign-in, if
-    /// it did (`server.preparePrompt`). The prompt reads no sign-in again.
-    launch_sign_in_failure: ?anyerror,
 ) !TerminalOutcome {
     const session = if (state.active_session) |*active| active else return .{
         .rpc_error = no_active_session_rpc_error,
@@ -2887,8 +2721,7 @@ pub fn handlePromptWithInputId(
     const classified: Preclassified = preclassified orelse
         if (try promptCommand(state, session, alloc, msg.params_raw)) |command| .{ .command = command } else .turn;
     // `/rename` sends no turn, so the turn's sign-in and Ultrafast checks do
-    // not hold it up: a typed title needs no model, and a bare one checks
-    // the sign-in for its own title request (`titleFromRecentMessages`).
+    // not hold it up: a title needs no model.
     const renames = classified == .command and classified.command.renames();
     if (!renames) {
         const selected = server.selectCredentialForProvider(state, session.provider) catch |err|
@@ -2985,7 +2818,7 @@ pub fn handlePromptWithInputId(
             scope.unused_v2_input_id = null;
             return switch (command) {
                 .compact => handleManualCompact(state, alloc, msg, session, captured_mode, captured_permission_mode, &prompt_input, usage_total),
-                .rename, .rename_from_messages => handleRename(state, alloc, session, captured_mode, captured_permission_mode, prompt_text, launch_sign_in_failure),
+                .rename => handleRename(state, alloc, session, captured_mode, captured_permission_mode, prompt_text),
             };
         },
     }
@@ -3267,8 +3100,6 @@ pub fn handlePromptWithInputId(
             .rules = try types.dupePermissionRuleSet(toolbox_arena, permissions.mcpRules(ctx.permissionMode(), session.permission_rules)),
         };
     };
-    maybeStartAcpTitleTask(state, session, owned_prompt, recovery_checkpoint != null, ctx.observer);
-    scope.complete_title_task = true;
     scope.unused_v2_input_id = null;
     const first_turn = agent_runtime.processAgentPrompt(&session.session_rt.agent, &deps, null, .{
         .view = state.lifecycle_view,
@@ -3357,7 +3188,6 @@ fn endPrompt(
         return outcome;
     }
     prompt_input.retainImageSnapshots();
-    completeAcpTitleTask(state, session);
     try sessions.sendActiveSessionInfoUpdate(state, alloc);
     try sessions.sendActiveSessionUsageUpdate(state, alloc);
 
@@ -3370,104 +3200,6 @@ fn endPrompt(
     return .{ .stop_reason = ctx.stop_reason };
 }
 
-/// Starts background title generation for a fresh persisted ACP session. The
-/// task runs concurrently with the first prompt turn and is applied by
-/// `completeAcpTitleTask` before the session info update goes out. The locally
-/// derived title remains when generation is skipped or unavailable.
-fn maybeStartAcpTitleTask(
-    state: *server.ServerState,
-    session: *server.ActiveSessionState,
-    prompt_text: []const u8,
-    recovery: bool,
-    observer: ?*observation.Observer,
-) void {
-    // Unit tests share the real provider bundles; never spawn network side
-    // calls from a test process. Wiring is covered by e2e mock servers.
-    if (comptime @import("builtin").is_test) return;
-    if (comptime host_target.is_wasm) return;
-    if (!state.session_titles or recovery) return;
-    // A prompt cancelled while its MCP tools loaded goes on only to end
-    // cancelled, and sends no model request
-    // (`tests/e2e/acp.test.ts` "ACP session/cancel ends a prompt as cancelled
-    // while it waits on an always-loaded server's tools/list that never answers").
-    if (session.cancel_flag.load(.seq_cst)) return;
-    if (session.title_task != null) return;
-    if (session.session_rt.agent.history.items.len != 0) return;
-    const session_id = session.sink.id() orelse return;
-    const call = switch (acpTitleCall(state, session)) {
-        .ready => |ready| ready,
-        .unavailable => return,
-    };
-    const excerpt = session_title_generation.promptExcerpt(prompt_text) orelse return;
-    const task = session_title_generation.Task.create(.{
-        .observer = observer,
-        .session_id = session_id,
-        .model = call.model,
-        .provider = session.provider,
-        .prompt_excerpt = excerpt,
-        .api_key = if (session.api_key.len > 0) session.api_key else null,
-        .gateway_team = state.gateway_team,
-        .account_id = session.account_id,
-        .credential_source = session.credential_source,
-        .reads_shared_sign_in = true,
-        .stream_provider = call.stream,
-        .gateway_routing = .on(session.provider, session.turn_settings.provider_order, session.turn_settings.provider_strict),
-    }) catch return;
-    task.spawn() catch |err| {
-        debug_trace.logf("session", "event=title_generation result=unavailable reason=spawn err={s}", .{@errorName(err)});
-        task.destroy();
-        return;
-    };
-    session.title_task = task;
-}
-
-/// The model and route a title request for the ACP session takes, or why
-/// none can go.
-const AcpTitleCall = union(enum) {
-    ready: struct {
-        model: []const u8,
-        stream: agent_stream_provider.Provider,
-    },
-    unavailable: []const u8,
-};
-
-/// What a bare `/rename` does when reading its sign-in failed with `err`: a
-/// turn fails on such a sign-in, but `/rename` keeps the title and names the
-/// error. A cancelled read is the person's cancel, not a failure
-/// (`auth_runtime.prepareCredential`), so the prompt ends cancelled.
-fn titleWithoutSignIn(err: anyerror) error{OutOfMemory}!RecentTitle {
-    return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.Cancelled => .cancelled,
-        error.StartupCredentialMissing, error.ProviderCredentialUnavailable => .{ .kept = .{ .why = session_title_generation.needs_sign_in_text } },
-        else => .{ .kept = .{ .why = session_title_generation.needs_sign_in_text, .detail = @errorName(err) } },
-    };
-}
-
-/// Whether a bare `/rename` sends a title request at all, and so needs the
-/// sign-in: a session with no message, or a provider with no title model,
-/// keeps its title without one.
-pub fn renameAsksModel(state: *server.ServerState, session: *const server.ActiveSessionState) bool {
-    return session_title_generation.hasRecentMessages(session.session_rt.agent.history.items) and providerNamesTitles(state, session);
-}
-
-/// Whether a prompt sends any model request, and so waits for what one
-/// needs, such as the Token Pass answer: a turn and `/compact` do,
-/// `/rename <title>` never does, and a bare `/rename` only when it has a
-/// sign-in and something to name.
-pub fn promptAsksModel(
-    state: *server.ServerState,
-    session: *const server.ActiveSessionState,
-    command: ?PromptCommand,
-    launch_sign_in_failure: ?anyerror,
-) bool {
-    return switch (command orelse return true) {
-        .compact => true,
-        .rename => false,
-        .rename_from_messages => launch_sign_in_failure == null and renameAsksModel(state, session),
-    };
-}
-
 /// A turn's answer when reading its sign-in failed with `err`: a cancelled
 /// read is the person's cancel, not a failure (`auth_runtime.prepareCredential`),
 /// so the turn ends cancelled; a missing sign-in is the client's error; any
@@ -3475,66 +3207,6 @@ pub fn promptAsksModel(
 fn turnSignInFailure(err: anyerror, provider: model_provider.ProviderId) !TerminalOutcome {
     if (err == error.Cancelled) return .{ .stop_reason = .cancelled };
     return .{ .rpc_error = server.signInRequiredError(err, provider) orelse return err };
-}
-
-/// Whether the session's provider has a model that writes titles, and a
-/// route to send it on.
-fn providerNamesTitles(state: *server.ServerState, session: *const server.ActiveSessionState) bool {
-    const bundle = state.cfg.provider_set.select(session.provider);
-    return bundle.title_model != null and bundle.agent_stream != null;
-}
-
-fn acpTitleCall(state: *server.ServerState, session: *const server.ActiveSessionState) AcpTitleCall {
-    const no_model: AcpTitleCall = .{ .unavailable = session_title_generation.no_title_model_text };
-    const bundle = state.cfg.provider_set.select(session.provider);
-    const provider_title_model = bundle.title_model orelse return no_model;
-    // A Token Pass session of a team with Token Pass titles itself with a
-    // Token Pass model.
-    const title_model = if (session.provider == .gateway)
-        token_pass_team.modelForSideCall(.title, session.model, provider_title_model)
-    else
-        provider_title_model;
-    const agent_stream = bundle.agent_stream orelse return no_model;
-    // A custom connection may need no key; its adapter checks the one it gets.
-    if (session.credential_source != .host_managed and session.credential_source != .configured and session.api_key.len == 0) {
-        return .{ .unavailable = session_title_generation.needs_sign_in_text };
-    }
-    return .{ .ready = .{ .model = title_model, .stream = agent_stream } };
-}
-
-/// Gives the title task a short grace after the turn, then installs the
-/// generated title unless the session already carries a user-set title. A
-/// title still pending after the grace is dropped, and the session keeps the
-/// title derived from its first prompt. No-op without a pending task.
-fn completeAcpTitleTask(state: *server.ServerState, session: *server.ActiveSessionState) void {
-    _ = state;
-    const task = session.title_task orelse return;
-    session.title_task = null;
-    defer task.destroy();
-    task.joinOrCancel(&session.cancel_flag, session_title_generation.after_turn_grace_ms);
-    const reply = task.takeReply();
-    const title = task.takeTitle();
-    defer if (title) |value| std.heap.c_allocator.free(value);
-    session.session_write_mutex.lockUncancelable(io_mod.getIo());
-    defer session.session_write_mutex.unlock(io_mod.getIo());
-    const stored_id = session.sink.id() orelse {
-        if (reply != null) debug_trace.logf("session", "event=title_usage_not_saved reason=no_session surface=acp session={s}", .{task.session_id});
-        return;
-    };
-    if (!std.mem.eql(u8, stored_id, task.session_id)) {
-        debug_trace.logf("session", "event=title_generation_apply result=dropped reason=session_changed session={s}", .{task.session_id});
-        if (reply != null) debug_trace.logf("session", "event=title_usage_not_saved reason=session_changed surface=acp session={s}", .{task.session_id});
-        return;
-    }
-    if (reply) |usage| session.sink.replyUsage(usage) catch |err| {
-        debug_trace.logf("session", "event=title_usage_record_failed surface=acp err={s}", .{@errorName(err)});
-    };
-    const value = title orelse return;
-    const installed = session.sink.generatedTitle(session.session_rt.agent.history.items, value) catch |err| {
-        debug_trace.logf("session", "event=title_generation_apply result=failed session={s} err={s}", .{ task.session_id, @errorName(err) });
-        return;
-    };
-    if (installed) debug_trace.logf("session", "event=title_generation_apply result=installed session={s}", .{task.session_id});
 }
 
 pub fn runSubagentChild(
@@ -4242,15 +3914,6 @@ fn localFileTargetPath(alloc: Allocator, uri_text: []const u8) Allocator.Error!?
     };
 }
 
-/// The session's cache warmer, when the profile keeps it on. Unit tests
-/// share the real provider bundles and never ping, and a libfx host owns
-/// its sessions' lifetimes, so its kernel sends no requests of its own.
-fn acpCacheWarmer(state: *server.ServerState, session: *server.ActiveSessionState) ?*@import("../core/agent/runtime/cache_warmer.zig").Warmer {
-    if (comptime @import("builtin").is_test or host_target.is_wasm) return null;
-    if (state.cfg.minimalKernel() or !state.cache_warming) return null;
-    return session.session_rt.cacheWarmer();
-}
-
 fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
     const session = if (ctx.state.active_session) |*active| active else unreachable;
     session.capture_home = if (!ctx.state.workspace_capture)
@@ -4302,7 +3965,6 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
         // (`tests/tla/acp/AcpStopReasons.tla` dropped_failure).
         .session_log_turns = false,
         .record_usage = if (session.sink.keeps(.usage)) SessionCallbacks.replyUsage else null,
-        .cache_warmer = acpCacheWarmer(ctx.state, session),
         .save_prompt_images = if (session.sink.keeps(.prompt_images)) SessionCallbacks.promptImages else null,
         .start_workspace_capture = if (comptime !turn_capture.supported) null else if (session.sink.keeps(.workspace_captures) and session.capture_home != null) startWorkspaceCapture else null,
         .reach_workspace = if (comptime !turn_capture.supported) null else if (session.sink.keeps(.workspace_captures) and session.capture_home != null) reachWorkspace else null,
@@ -4334,7 +3996,6 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
         .push_session_notice = pushSessionNotice,
         .push_command_output_complete = pushCommandOutputComplete,
         .push_http_error = pushHttpError,
-        .refresh_gateway_credential = refreshGatewayCredential,
         .available_model_capabilities = availableModelCapabilities,
         .resolve_model_capabilities = resolveModelCapabilities,
         .model_catalog_failure = modelCatalogFailure,
@@ -4591,28 +4252,6 @@ fn releaseAgentTerminalLease(raw_ctx: *anyopaque, session_id: []const u8) !void 
     var sign_in = std.heap.ArenaAllocator.init(ctx.alloc);
     defer sign_in.deinit();
     return tool_runtime.release_agent_terminal_lease(try ctx.toolContext(sign_in.allocator()), session_id);
-}
-
-fn refreshGatewayCredential(
-    raw: *anyopaque,
-    alloc: Allocator,
-    source: types.CredentialSource,
-    mode: auth_runtime.CredentialRefreshMode,
-    expected_account_id: ?[]const u8,
-    rejected_token: ?[]const u8,
-) !?agent_runtime.RefreshedGatewayCredential {
-    const ctx: *AcpContext = @ptrCast(@alignCast(raw));
-    // The server refuses a team change during a request, so the request
-    // keeps its team.
-    const token = (try server.refreshModelCredential(
-        @ptrCast(ctx.state),
-        alloc,
-        source,
-        mode,
-        expected_account_id,
-        rejected_token,
-    )) orelse return null;
-    return .{ .token = token };
 }
 
 /// The prompt's session while it is still the active one.
@@ -9121,7 +8760,7 @@ test "ACP auth failure emits a valid detail-free JSON-RPC notification" {
     var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
     defer state.deinit();
     state.writer = .{ .stdout = capture };
-    state.active_session.?.credential_source = .vercel_oidc_token;
+    state.active_session.?.credential_source = .configured;
     var ctx = AcpContext{
         .alloc = alloc,
         .state = &state,
@@ -9131,7 +8770,7 @@ test "ACP auth failure emits a valid detail-free JSON-RPC notification" {
     defer sign_in_arena.deinit();
     const arena = sign_in_arena.allocator();
     try std.testing.expectEqual(
-        types.CredentialSource.vercel_oidc_token,
+        types.CredentialSource.configured,
         (try ctx.toolContext(arena)).credential_source.?,
     );
 
@@ -9156,7 +8795,7 @@ test "ACP auth failure emits a valid detail-free JSON-RPC notification" {
     const update = parsed.value.object.get("params").?.object.get("update").?.object;
     const content = update.get("content").?.object;
     try std.testing.expectEqualStrings(
-        "VERCEL_OIDC_TOKEN authentication failed · HTTP 401",
+        "configured provider authentication failed · HTTP 401",
         content.get("text").?.string,
     );
     try std.testing.expect(std.mem.find(u8, captured, "access-token-secret") == null);
@@ -9522,9 +9161,6 @@ fn initTestAcpState(alloc: Allocator, workspace_root: []const u8, mode: Permissi
         .workspace_root = owned_workspace,
         .api_key = api_key,
         .credential_source = .ai_gateway_api_key,
-        .web_search_runtime = @import("../core/tooling/web_search_runtime.zig").Runtime.init(.{
-            .provider = cfg.provider_set.gateway.fx_search.?,
-        }),
         .active_session = .{
             .session_id = session_id,
             .model = model,
@@ -10369,61 +10005,19 @@ test "a subagent's model route is its own copy, which a switch of the session le
     try std.testing.expect(own.capabilityResolver() == &state.capability_resolver);
 }
 
-/// What a subagent's one model request carried, and how often its run read
-/// fx's own sign-in through the OAuth transport or the secret store.
+/// What a subagent's one model request carried.
 const AcpRoutedChildForTest = struct {
-    const oauth_transport = @import("../core/auth/oauth_transport.zig");
     const authority = @import("../core/subagent/authority.zig");
 
     source: ?types.CredentialSource = null,
-    secret_buf: [64]u8 = undefined,
-    secret_len: usize = 0,
     requests: usize = 0,
-    transport_calls: usize = 0,
-    store_calls: usize = 0,
-
-    fn secret(self: *const AcpRoutedChildForTest) []const u8 {
-        return self.secret_buf[0..self.secret_len];
-    }
 
     fn stream(raw: ?*anyopaque, _: Allocator, request: agent_stream_provider.ModelRequest) anyerror!agent_stream_provider.Result {
         const self: *AcpRoutedChildForTest = @ptrCast(@alignCast(raw.?));
         try request.admission.admit();
         self.requests += 1;
         self.source = request.credential.credentialSource();
-        const bytes = request.credential.secret() orelse "";
-        self.secret_len = @min(bytes.len, self.secret_buf.len);
-        @memcpy(self.secret_buf[0..self.secret_len], bytes[0..self.secret_len]);
         return .{ .completed = .{ .completion = .{ .content = "done", .finish_reason = .stop } } };
-    }
-
-    fn execute(raw: ?*anyopaque, _: Allocator, _: oauth_transport.Request) !oauth_transport.Response {
-        const self: *AcpRoutedChildForTest = @ptrCast(@alignCast(raw.?));
-        self.transport_calls += 1;
-        return error.TestUnexpectedResult;
-    }
-
-    fn storePresence(raw: ?*anyopaque) host.SecretStorePresence {
-        const self: *AcpRoutedChildForTest = @ptrCast(@alignCast(raw.?));
-        self.store_calls += 1;
-        return .missing;
-    }
-
-    fn storeLoad(raw: ?*anyopaque, _: Allocator) host.SecretStoreLoadError!?[]u8 {
-        const self: *AcpRoutedChildForTest = @ptrCast(@alignCast(raw.?));
-        self.store_calls += 1;
-        return null;
-    }
-
-    fn storeWrite(raw: ?*anyopaque, _: Allocator, _: []const u8) host.SecretStoreWriteError!void {
-        const self: *AcpRoutedChildForTest = @ptrCast(@alignCast(raw.?));
-        self.store_calls += 1;
-    }
-
-    fn storeInteractive(raw: ?*anyopaque) host.SecretStoreWriteError!bool {
-        const self: *AcpRoutedChildForTest = @ptrCast(@alignCast(raw.?));
-        self.store_calls += 1;
-        return false;
     }
 
     fn resolve(_: ?*anyopaque, alloc: Allocator, _: []const u8) authority.HostResolveError!authority.HostAuthority {
@@ -10431,94 +10025,43 @@ const AcpRoutedChildForTest = struct {
     }
 };
 
-const AcpRoutedChildCase = struct {
-    parent_provider: model_provider.ProviderId = .gateway,
-    child_provider: model_provider.ProviderId,
-    child_model: []const u8,
-    /// A libfx host that manages every provider route but Gateway and hands
-    /// fx its Gateway key; otherwise plain `fx acp`.
-    libfx_host: bool = true,
-    /// The live session holds a ready Grok login of its own.
-    live_grok_login: bool = false,
-    /// When that login is due for a refresh; null when never.
-    live_refresh_after_ms: ?i64 = null,
-    /// Runs the adapter with ACP's route rule on this copy of the parent's
-    /// sign-in, the copy `runSubagentChild` holds when the client switched
-    /// the session after it was taken.
-    stale_copy: ?ToolSignIn = null,
+const AcpRoutedChildRun = struct {
+    observed: AcpRoutedChildForTest,
+    outcome: anyerror!subagent_execution.RunOutcome,
 };
 
-/// Runs one subagent turn as `case` says: through `runSubagentChild`, or the
-/// adapter with ACP's route rule on a stale copy. HOME holds a stored Grok
-/// and Codex login.
-fn runAcpRoutedChildForTest(case: AcpRoutedChildCase) !AcpRoutedChildForTest {
-    const parent_provider = case.parent_provider;
+/// Runs one subagent turn through `runSubagentChild` under a parent on the
+/// configured omlx connection, with the child admitted on `child_provider`.
+fn runAcpRoutedChildForTest(child_provider: model_provider.ProviderId, child_model: []const u8) !AcpRoutedChildRun {
     const alloc = std.testing.allocator;
-    const profile_paths = @import("../core/shared/profile_paths.zig");
-    const stored_login_testing = @import("../core/auth/stored_login_testing.zig");
     const child_state = @import("../core/subagent/child_state.zig");
     const tool_host = @import("../core/subagent/tool_host.zig");
 
-    var home: stored_login_testing.StoredLoginHome = undefined;
+    var home: test_provider.OmlxHome = undefined;
     try home.install(alloc);
     defer home.deinit();
-    const login = "{\"version\":1,\"access_token\":\"stored-access\",\"refresh_token\":\"saved-refresh\",\"expires_at_ms\":4102444800000,\"account_id\":\"acct_fixture\"}";
-    for ([_][]const u8{ profile_paths.grok_auth_file_name, profile_paths.chatgpt_auth_file_name }) |file_name| {
-        var path_buf: [128]u8 = undefined;
-        try home.tmp.dir.writeFile(io_mod.getIo(), .{
-            .sub_path = try std.mem.print(&path_buf, ".fx/{s}", .{file_name}),
-            .data = login,
-            .flags = .{ .permissions = std.Io.File.Permissions.fromMode(0o600) },
-        });
-    }
 
     var observed: AcpRoutedChildForTest = .{};
     var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
     defer state.deinit();
-    state.cfg.auth_mode = .local;
-    if (case.libfx_host) {
-        // What a libfx host's ACP config sets (`napi_core_main.zig`, `wasm_core_main.zig`).
-        state.cfg.provider_auth_mode = .host_managed;
-        state.cfg.credential_override = "host-gateway-key";
-    }
-    state.cfg.gateway_provider.oauth_transport = .{ .context = &observed, .execute_fn = AcpRoutedChildForTest.execute };
-    state.cfg.secret_store = .{
-        .context = &observed,
-        .backend_label = "counting store",
-        .presence_fn = AcpRoutedChildForTest.storePresence,
-        .load_fn = AcpRoutedChildForTest.storeLoad,
-        .store_fn = AcpRoutedChildForTest.storeWrite,
-        .store_interactive_fn = AcpRoutedChildForTest.storeInteractive,
-    };
-    const fake_stream: provider_set.Bundle = .{
+    const bundle: provider_set.Bundle = .{
         .agent_stream = .{ .context = &observed, .stream_fn = AcpRoutedChildForTest.stream },
     };
-    state.cfg.provider_set = .{ .gateway = fake_stream, .codex = fake_stream, .grok = fake_stream, .google = fake_stream };
+    state.cfg.provider_set = test_provider.omlxSet(&bundle);
+    const omlx = try test_provider.omlx();
+    state.provider = omlx;
+    state.credential_source = .configured;
+    secret.zeroAndFree(alloc, state.api_key);
+    state.api_key = &.{};
+    const active = &state.active_session.?;
+    active.provider = omlx;
+    active.credential_source = .configured;
+    active.api_key = &.{};
     var capture_dir = std.testing.tmpDir(.{});
     defer capture_dir.cleanup();
     var capture = try capture_dir.dir.createFile(io_mod.getIo(), "acp-out.jsonl", .{ .read = true });
     defer capture.close(io_mod.getIo());
     state.writer = .{ .stdout = capture };
-
-    const active = &state.active_session.?;
-    active.provider = parent_provider;
-    if (case.live_grok_login) {
-        // The client switched the session to Grok, which signed in.
-        secret.zeroAndFree(alloc, state.api_key);
-        state.api_key = try alloc.dupe(u8, "live-grok-token");
-        state.credential_source = .grok_subscription;
-        state.credential_refresh_after_ms = case.live_refresh_after_ms;
-        active.api_key = state.api_key;
-        active.credential_source = .grok_subscription;
-        active.credential_refresh_after_ms = case.live_refresh_after_ms;
-    } else if (parent_provider != .gateway) {
-        // The parent's turn on a route the host manages left the host marker.
-        secret.zeroAndFree(alloc, state.api_key);
-        state.api_key = &.{};
-        state.credential_source = .host_managed;
-        active.api_key = &.{};
-        active.credential_source = .host_managed;
-    }
 
     var parent: child_state.TestParent = undefined;
     try parent.init(alloc);
@@ -10556,10 +10099,10 @@ fn runAcpRoutedChildForTest(case: AcpRoutedChildCase) !AcpRoutedChildForTest {
     var admission = try subagent_domain.captureAdmission(alloc, .{
         .parent_id = parent.parent.id(),
         .source_id = parent.parent.id(),
-        .model = case.child_model,
+        .model = child_model,
         .effort = .auto,
         .permission_mode = .yolo,
-        .provider = case.child_provider,
+        .provider = child_provider,
     });
     defer admission.deinit(alloc);
     var cancel = std.atomic.Value(bool).init(false);
@@ -10569,85 +10112,23 @@ fn runAcpRoutedChildForTest(case: AcpRoutedChildCase) !AcpRoutedChildForTest {
         .content = @constCast("hello"),
         .created_at_ms = 0,
     };
-    const outcome = if (case.stale_copy) |copy| outcome: {
-        var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-        break :outcome try subagent_agent_adapter.run(.{
-            .host = subagent_host,
-            .tool_context = ctx.toolContextWithSignIn(copy, &.{}),
-            .provider_set = state.cfg.provider_set,
-            .system_prompt = "",
-            .context_registry = state.cfg.context_registry,
-            .context_enabled = false,
-            .route_credential = .{ .context = &state, .prepare_fn = childRouteCredential },
-        }, &turn, message, admission, &cancel);
-    } else try runSubagentChild(&state, &turn, message, admission, &cancel);
-    try std.testing.expectEqual(subagent_execution.RunOutcome.completed, outcome);
-    return observed;
+    const outcome = runSubagentChild(&state, &turn, message, admission, &cancel);
+    return .{ .observed = observed, .outcome = outcome };
 }
 
-test "a libfx subagent sends the host marker on the routes its host manages and the host's key on Gateway" {
-    // A Grok child under a Gateway parent reads no login of fx's own.
-    const grok = try runAcpRoutedChildForTest(.{ .child_provider = .grok, .child_model = "grok-4.5" });
-    try std.testing.expectEqual(@as(usize, 1), grok.requests);
-    try std.testing.expectEqual(types.CredentialSource.host_managed, grok.source.?);
-    try std.testing.expectEqualStrings("", grok.secret());
-    try std.testing.expectEqual(@as(usize, 0), grok.transport_calls);
-    try std.testing.expectEqual(@as(usize, 0), grok.store_calls);
-
-    // A Gateway child under a Grok parent, which holds the host marker, sends the host's Gateway key.
-    const gateway = try runAcpRoutedChildForTest(.{ .parent_provider = .grok, .child_provider = .gateway, .child_model = "test-model" });
-    try std.testing.expectEqual(@as(usize, 1), gateway.requests);
-    try std.testing.expectEqual(types.CredentialSource.ai_gateway_api_key, gateway.source.?);
-    try std.testing.expectEqualStrings("host-gateway-key", gateway.secret());
-    try std.testing.expectEqual(@as(usize, 0), gateway.transport_calls);
-    try std.testing.expectEqual(@as(usize, 0), gateway.store_calls);
+test "a subagent on the configured connection sends one request with its configured credential" {
+    const run = try runAcpRoutedChildForTest(try test_provider.omlx(), "test-model");
+    try std.testing.expectEqual(subagent_execution.RunOutcome.completed, try run.outcome);
+    try std.testing.expectEqual(@as(usize, 1), run.observed.requests);
+    try std.testing.expectEqual(types.CredentialSource.configured, run.observed.source.?);
 }
 
-test "a subagent never sends its copy of the Gateway key on a Grok route that the live session signed in to" {
-    // The child took its copy while the session was on Gateway; the client
-    // then switched the session to Grok. Only the copy decides what it keeps.
-    const grok = try runAcpRoutedChildForTest(.{
-        .parent_provider = .grok,
-        .child_provider = .grok,
-        .child_model = "grok-4.5",
-        .libfx_host = false,
-        .live_grok_login = true,
-        .stale_copy = .{ .api_key = "gateway-key", .credential_source = .ai_gateway_api_key, .account_id = null, .gateway_team = null },
-    });
-    try std.testing.expectEqual(@as(usize, 1), grok.requests);
-    try std.testing.expectEqual(types.CredentialSource.grok_subscription, grok.source.?);
-    try std.testing.expect(!std.mem.eql(u8, grok.secret(), "gateway-key"));
-    try std.testing.expectEqualStrings("stored-access", grok.secret());
-}
-
-test "a subagent signs in again when its copy of the Grok login is due for a refresh, and keeps the copy before then" {
-    // A refresh time long past: the copy is due, so the child reads the stored login.
-    const refreshed = try runAcpRoutedChildForTest(.{
-        .parent_provider = .grok,
-        .child_provider = .grok,
-        .child_model = "grok-4.5",
-        .libfx_host = false,
-        .live_grok_login = true,
-        .live_refresh_after_ms = 1,
-    });
-    try std.testing.expectEqual(@as(usize, 1), refreshed.requests);
-    try std.testing.expectEqual(types.CredentialSource.grok_subscription, refreshed.source.?);
-    try std.testing.expectEqualStrings("stored-access", refreshed.secret());
-
-    // A refresh time in 2100: the copy is not due, so the child sends it and reads nothing.
-    const kept = try runAcpRoutedChildForTest(.{
-        .parent_provider = .grok,
-        .child_provider = .grok,
-        .child_model = "grok-4.5",
-        .libfx_host = false,
-        .live_grok_login = true,
-        .live_refresh_after_ms = 4102444800000,
-    });
-    try std.testing.expectEqual(@as(usize, 1), kept.requests);
-    try std.testing.expectEqual(types.CredentialSource.grok_subscription, kept.source.?);
-    try std.testing.expectEqualStrings("live-grok-token", kept.secret());
-    try std.testing.expectEqual(@as(usize, 0), kept.transport_calls);
-    try std.testing.expectEqual(@as(usize, 0), kept.store_calls);
+test "a subagent admitted on a retired provider is refused before any model request" {
+    for ([_]model_provider.ProviderId{ .gateway, .codex, .grok, .google }) |retired| {
+        const run = try runAcpRoutedChildForTest(retired, "test-model");
+        try std.testing.expectError(error.ProviderFailed, run.outcome);
+        try std.testing.expectEqual(@as(usize, 0), run.observed.requests);
+    }
 }
 
 test "ACP refreshes typed registry context and propagates enabled gathering errors" {
@@ -10703,8 +10184,18 @@ test "a copy of the project context keeps its bytes when the next prompt gathers
 
 test "ACP prompt propagates context provider errors before pending prompt state" {
     const alloc = std.testing.allocator;
+    var home: test_provider.OmlxHome = undefined;
+    try home.install(alloc);
+    defer home.deinit();
     var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
     defer state.deinit();
+    const bundle: provider_set.Bundle = .{};
+    state.cfg.provider_set = test_provider.omlxSet(&bundle);
+    const omlx = try test_provider.omlx();
+    state.provider = omlx;
+    state.credential_source = .configured;
+    state.active_session.?.provider = omlx;
+    state.active_session.?.credential_source = .configured;
     var msg = jsonrpc.Message{
         .id = .{ .integer = 7 },
         .method = "session/prompt",
@@ -10992,123 +10483,6 @@ test "ACP deps reject malformed native web_search calls" {
         .arguments_json = "{\"query\":\"x\"}",
     })).result;
     try std.testing.expectEqualStrings("web_search field \"query\" must contain at least two characters", result.failure);
-}
-
-const web_search_runtime_mod = @import("../core/tooling/web_search_runtime.zig");
-
-/// What the runtime holds now, read the way a request reads it: one owned
-/// snapshot taken under the config lock.
-fn expectWebSearchInputs(alloc: Allocator, runtime: *web_search_runtime_mod.Runtime, want: struct {
-    api_key: []const u8,
-    worker_model: []const u8,
-    gateway_retry_count: usize,
-    gateway_chat_url: []const u8,
-}) !void {
-    var live = try runtime.inputsSnapshot(alloc);
-    defer live.deinit(alloc);
-    try std.testing.expectEqualStrings(want.api_key, live.api_key);
-    try std.testing.expectEqualStrings(want.worker_model, live.worker_model);
-    try std.testing.expectEqual(want.gateway_retry_count, live.gateway_retry_count);
-    try std.testing.expectEqualStrings(want.gateway_chat_url, live.gateway_chat_url);
-}
-
-test "ACP prompt projection configures web search then blocks native execution" {
-    const alloc = std.testing.allocator;
-    const web_search_contract = @import("../core/tooling/web_search_contract.zig");
-    const web_search_runtime = @import("../core/tooling/web_search_runtime.zig");
-    const ProviderState = struct {
-        calls: usize = 0,
-    };
-    const FailingWebSearchProvider = struct {
-        fn execute(
-            raw_ctx: ?*anyopaque,
-            _: Allocator,
-            _: web_search_runtime.Inputs,
-            _: web_search_contract.ProviderRequest,
-            _: ?web_search_contract.ProgressFn,
-            _: ?*anyopaque,
-        ) anyerror!web_search_contract.ProviderResponse {
-            const state: *ProviderState = @ptrCast(@alignCast(raw_ctx orelse return error.TestWebSearchProvider));
-            state.calls += 1;
-            return error.TestWebSearchProvider;
-        }
-    };
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var capture = try tmp.dir.createFile(io_mod.getIo(), "acp-web-runtime-timing.jsonl", .{});
-    defer capture.close(io_mod.getIo());
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = .{ .stdout = capture };
-    var ctx = AcpContext{ .alloc = arena, .state = &state, .session_id = "session_1" };
-    var provider_state = ProviderState{};
-    var provider = state.web_search_runtime.provider orelse return error.TestExpectedEqual;
-    provider.context = @ptrCast(&provider_state);
-    provider.execute_fn = FailingWebSearchProvider.execute;
-    state.web_search_runtime = web_search_runtime.Runtime.init(.{
-        .provider = provider,
-    });
-
-    state.web_search_runtime.configure(.{
-        .api_key = "stale-key",
-        .worker_model = "stale-model",
-        .gateway_retry_count = 99,
-        .gateway_chat_url = "https://stale.invalid/chat",
-    });
-
-    var messages: std.ArrayList(ChatMessage) = .empty;
-    defer messages.deinit(arena);
-    const deps = agentRuntimeDeps(&ctx);
-    const append_static = deps.append_static_context orelse return error.TestExpectedEqual;
-    try append_static(deps.ctx, arena, &messages);
-    try deps.append_runtime_context(deps.ctx, arena, state.active_session.?.model, &messages);
-
-    {
-        var live = try state.web_search_runtime.inputsSnapshot(alloc);
-        defer live.deinit(alloc);
-        try std.testing.expectEqualStrings("stale-key", live.api_key);
-    }
-
-    const validate = deps.validate_tool_call_texts orelse return error.TestExpectedEqual;
-    const validation = (try validate(deps.ctx, arena, .{
-        .id = "search",
-        .name = "web_search",
-        .arguments_json = "{\"query\":\"x\"}",
-    })).result;
-    const session = if (state.active_session) |*active| active else return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("web_search field \"query\" must contain at least two characters", validation.failure);
-    try expectWebSearchInputs(alloc, &state.web_search_runtime, .{
-        .api_key = session.api_key,
-        .worker_model = session.model,
-        .gateway_retry_count = state.cfg.gateway_retry_count,
-        .gateway_chat_url = state.cfg.gateway_chat_url,
-    });
-
-    const execute = deps.execute_tool_call;
-    const execution = try execute(deps.ctx, .{
-        .call_allocator = arena,
-        .result_allocator = arena,
-        .call = .{
-            .id = "search-execute",
-            .name = "web_search",
-            .arguments_json = "{\"query\":\"current Zig release\"}",
-        },
-        .authority = .ordinary,
-        .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
-        .agent_settings = .{ .max_tool_result_bytes = session.turn_settings.max_tool_result_bytes },
-    });
-    try expectWebSearchInputs(alloc, &state.web_search_runtime, .{
-        .api_key = session.api_key,
-        .worker_model = session.model,
-        .gateway_retry_count = state.cfg.gateway_retry_count,
-        .gateway_chat_url = state.cfg.gateway_chat_url,
-    });
-    try std.testing.expectEqual(.failure, execution.status);
-    try std.testing.expectEqual(@as(usize, 0), provider_state.calls);
 }
 
 test "ACP ChatGPT route removes Gateway-backed auxiliary capabilities" {
@@ -11493,7 +10867,7 @@ test "ACP turn sign-in outlives a refreshed credential the server publishes" {
 
 /// A turn's sign-in copied beside a refresh that publishes a new credential:
 /// the publisher replaces and frees the key, account and team under
-/// `subagent_authority_mutex`, as `publishRefreshedCredential` does for a
+/// `subagent_authority_mutex`, as `adoptServerCredential` does for a
 /// subagent's refresh, and every credential it publishes has one number in all
 /// three.
 const SignInRace = struct {
@@ -11625,19 +10999,9 @@ test "ACP prompt agent config carries request options from active session" {
     const arena = sign_in_arena.allocator();
     const tool_ctx = try ctx.toolContext(arena);
     try std.testing.expect(!tool_ctx.web_search_runtime_ready);
-    try std.testing.expect(tool_ctx.web_search_backend != null);
-    try std.testing.expect(state.web_search_runtime.provider.?.execute_fn == state.cfg.provider_set.gateway.fx_search.?.execute_fn);
-    try std.testing.expect(state.web_search_runtime.provider.?.preferred_backends_fn == state.cfg.provider_set.gateway.fx_search.?.preferred_backends_fn);
+    try std.testing.expect(tool_ctx.web_search_backend == null);
     try std.testing.expect(tool_ctx.web_fetch_runtime.? == &state.web_fetch_runtime);
     try std.testing.expectEqualStrings("team_123", tool_ctx.gateway_team.?);
-    {
-        var live = try state.web_search_runtime.inputsSnapshot(alloc);
-        defer live.deinit(alloc);
-        try std.testing.expectEqualStrings("team_123", live.gateway_team.?);
-        try std.testing.expectEqualStrings(session.model, live.worker_model);
-        try std.testing.expectEqual(state.cfg.gateway_retry_count, live.gateway_retry_count);
-        try std.testing.expectEqualStrings(state.cfg.gateway_chat_url, live.gateway_chat_url);
-    }
     try std.testing.expectEqualStrings("/models", tool_ctx.gateway_models_path);
     try std.testing.expect(tool_ctx.agent_settings.ultrafast_mode);
 }
@@ -12844,10 +12208,18 @@ test "ACP manual compaction records each summary request with provider source an
         }
     };
     var fake: u8 = 0;
-    state.cfg.provider_set.gateway.agent_stream = .{ .context = &fake, .stream_fn = Fake.stream };
-    state.cfg.provider_set.gateway.fallback_model_capabilities_fn = Fake.capabilities;
+    const bundle: provider_set.Bundle = .{
+        .agent_stream = .{ .context = &fake, .stream_fn = Fake.stream },
+        .fallback_model_capabilities_fn = Fake.capabilities,
+    };
+    state.cfg.provider_set = test_provider.omlxSet(&bundle);
+    const omlx = try test_provider.omlx();
+    state.provider = omlx;
+    state.credential_source = .configured;
+    state.active_session.?.provider = omlx;
+    state.active_session.?.credential_source = .configured;
     const session_v2 = try session_adapter.Session.create(alloc, &store, home, .acp, .{
-        .preferences = .{ .model = @constCast("test-model"), .effort = .auto, .fast_mode = false },
+        .preferences = .{ .provider = omlx, .model = @constCast("test-model"), .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     });
@@ -12886,74 +12258,13 @@ test "ACP manual compaction records each summary request with provider source an
         else => return error.TestExpectedProviderLedger,
     };
     try std.testing.expectEqual(@as(usize, 1), provider_usage.rows().len);
-    try std.testing.expectEqualStrings("gateway", provider_usage.rows()[0].provider());
-    try std.testing.expectEqual(@as(?session_usage.Billing, .metered), provider_usage.rows()[0].billing);
+    try std.testing.expectEqualStrings("omlx", provider_usage.rows()[0].provider());
+    try std.testing.expectEqual(@as(?session_usage.Billing, null), provider_usage.rows()[0].billing);
     try std.testing.expectEqual(@as(u32, 1), provider_usage.total(0).requests);
     try std.testing.expectEqual(@as(?u64, 500), provider_usage.total(0).usage.input_tokens);
     try std.testing.expectEqual(@as(?u64, 25), provider_usage.total(0).usage.output_tokens);
     try std.testing.expectEqual(@as(?u64, 400), provider_usage.total(0).usage.cache_read_tokens);
     try std.testing.expectEqual(@as(?u64, 5), provider_usage.total(0).usage.reasoning_tokens);
-}
-
-test "only a prompt that sends a model request asks for one" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var state: server.ServerState = .{
-        .alloc = alloc,
-        .cfg = .{
-            .default_model = "m",
-            .default_agent_step_limit = 1,
-            .gateway_retry_count = 0,
-            .gateway_chat_url = "",
-            .gateway_models_path = "",
-            .gateway_provider = test_builtin_gateway.provider,
-            .provider_set = provider_set.gateway_only(test_builtin_gateway.provider_bundle),
-            .secret_store = host.unavailable_secret_store,
-            .prompt_policy = .{ .system_prompt = "" },
-            .ignored_list_entries = &.{},
-            .max_list_entries = 0,
-            .max_read_file_bytes = 0,
-            .max_read_file_lines = 0,
-            .max_read_file_line_len = 0,
-            .max_command_output_bytes = 0,
-            .max_tool_result_bytes = 1024,
-            .max_history_turns = 10,
-            .context_registry = undefined,
-            .mode_registry = undefined,
-        },
-        .writer = undefined,
-    };
-    var session: server.ActiveSessionState = .{
-        .session_id = @constCast("s1"),
-        .model = @constCast("test/model"),
-        .api_key = @constCast(""),
-        .mode = "ask",
-        .workspace_root = @constCast("/Users/example/work"),
-        .agent_step_limit = 1,
-        .turn_settings = .{ .max_tool_result_bytes = 1024 },
-        .permission_mode = .ask,
-        .permission_rules = .{},
-        .session_rt = session_runtime.SessionRuntime.init(10),
-        .cancel_flag = .init(false),
-        .pending_prompt_id = null,
-    };
-    try std.testing.expect(promptAsksModel(&state, &session, null, null));
-    try std.testing.expect(promptAsksModel(&state, &session, .compact, null));
-    try std.testing.expect(!promptAsksModel(&state, &session, .rename, null));
-    // A bare `/rename` in a chat with nothing to name sends nothing.
-    try std.testing.expect(!promptAsksModel(&state, &session, .rename_from_messages, null));
-    try session.session_rt.appendHistoryEntry(std.testing.allocator, .{ .assistant = .{
-        .user = .{ .text = @constCast("fix the resize test") },
-        .assistant = @constCast("done"),
-    } });
-    defer session.session_rt.deinit(std.testing.allocator);
-    // Nor with no sign-in, or with no title model.
-    try std.testing.expect(!promptAsksModel(&state, &session, .rename_from_messages, error.StartupCredentialMissing));
-    state.cfg.provider_set.gateway.title_model = null;
-    try std.testing.expect(!promptAsksModel(&state, &session, .rename_from_messages, null));
-    state.cfg.provider_set.gateway.title_model = "test/title";
-    state.cfg.provider_set.gateway.agent_stream = .{ .stream_fn = undefined };
-    try std.testing.expect(promptAsksModel(&state, &session, .rename_from_messages, null));
 }
 
 test "ACP isManualCompactParams matches only bare text /compact on native non-journaled sessions" {
@@ -13024,16 +12335,6 @@ test "a turn ends cancelled on a cancelled sign-in read, and fails on a missing 
     const missing = try turnSignInFailure(error.StartupCredentialMissing, .gateway);
     try std.testing.expect(missing == .rpc_error);
     try std.testing.expectError(error.OutOfMemory, turnSignInFailure(error.OutOfMemory, .gateway));
-}
-
-test "a bare /rename ends cancelled on a cancelled sign-in read, and keeps the title on any other failure" {
-    try std.testing.expectEqual(RecentTitle.cancelled, try titleWithoutSignIn(error.Cancelled));
-    try std.testing.expectError(error.OutOfMemory, titleWithoutSignIn(error.OutOfMemory));
-    const missing = try titleWithoutSignIn(error.StartupCredentialMissing);
-    try std.testing.expectEqualStrings(session_title_generation.needs_sign_in_text, missing.kept.why);
-    try std.testing.expectEqualStrings("", missing.kept.detail);
-    const unreadable = try titleWithoutSignIn(error.CredentialStorageUnavailable);
-    try std.testing.expectEqualStrings("CredentialStorageUnavailable", unreadable.kept.detail);
 }
 
 test "FXC-2262: grantsForAdmission matches inline session-grant merge for null and non-null live_authority" {

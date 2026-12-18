@@ -18,13 +18,10 @@ const debug_trace = @import("../shared/debug_trace.zig");
 const fuzzy_match = @import("../shared/fuzzy_match.zig");
 const host = @import("../hosts/host.zig");
 const io_mod = @import("../shared/io.zig");
-const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
 const model_cache_runtime = @import("../app/model_cache_runtime.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const model_provider = @import("../config/model_provider.zig");
-const token_pass = @import("../gateway/token_pass.zig");
-const token_pass_team = @import("../gateway/token_pass_team.zig");
 const output_contracts = @import("../output/output_contracts.zig");
 const permissions = @import("../permissions/permissions.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
@@ -42,11 +39,6 @@ const status_note = @import("../output/status_note.zig");
 const freeStringList = collections.freeStringList;
 const containsIgnoreCase = text_utils.containsIgnoreCase;
 const permissions_usage = "usage: /permissions [ask|auto|full-access|reset]\n       /permissions remember <allow|deny> <tool-name> <arguments-json>\n       /permissions revoke <rule-id>";
-
-/// The Gateway endpoint's address for `/status` while the setting is on.
-fn gatewayEndpointBase(provider: model_provider.ProviderId) ?[]const u8 {
-    return if (provider == .gateway) gateway_endpoint.shownBaseUrl() else null;
-}
 
 pub fn reportUserSettingsCommit(
     app: anytype,
@@ -357,9 +349,9 @@ pub fn Commands(comptime App: type) type {
                 .model = provider_runtime.modelOf(app, agent),
                 .provider = provider,
                 .provider_endpoint = if (comptime @hasField(App, "provider_selection"))
-                    if (app.provider_selection.definitions.get(provider.label())) |definition| definition.base_url else gatewayEndpointBase(provider)
+                    if (app.provider_selection.definitions.get(provider.label())) |definition| definition.base_url else null
                 else
-                    gatewayEndpointBase(provider),
+                    null,
                 .update_channel = update_channel_label(app),
                 .build_channel = if (@hasDecl(App, "build_update_channel")) App.build_update_channel.label() else "stable",
                 .build_revision = if (@hasDecl(App, "build_revision")) App.build_revision else "",
@@ -373,7 +365,6 @@ pub fn Commands(comptime App: type) type {
                 .history_turns = agent.session.historyLen(),
                 .session_permission_grants = app_permission_runtime.Runtime(App).liveGrantCount(app, agent),
                 .agent_step_limit = app.agent_step_limit,
-                .ultrafast_requested = agent.worker.ultrafastMode(),
             };
             var arena = std.heap.ArenaAllocator.init(app.alloc);
             errdefer arena.deinit();
@@ -1030,8 +1021,7 @@ pub fn Commands(comptime App: type) type {
         }
 
         /// Changes fast mode from `availability` without taking it as the
-        /// person's choice, as for the start model fx picks for the person
-        /// (`adoptStartModel`): the launch's `--fast` and `--ultrafast` stay.
+        /// person's choice: the launch's `--fast` and `--ultrafast` stay.
         fn changeFastModeFrom(app: *App, agent: *AppAgent, enabled: bool, availability: model_capabilities.FastAvailability, announce: bool, persist: bool) !void {
             const previous = fastModeOf(app, agent);
             const previous_ultrafast = agent.worker.ultrafastMode();
@@ -1071,10 +1061,6 @@ pub fn Commands(comptime App: type) type {
             if (announce) {
                 const label = if (fastModeOf(app, agent)) "on" else "off";
                 try status_note.showNamedOn(app, .{ .topic = "fast", .tone = .neutral, .body = label });
-                const model = provider_runtime.modelOf(app, agent);
-                if (fastModeOf(app, agent) and isGatewayTokenPassModel(app, agent, model) and availability == .available) {
-                    try warnTokenPassFast(app);
-                }
                 if (comptime @hasDecl(App, "playInteractionSound")) app.playInteractionSound();
             }
             app.shell.render_requests.request(.footer);
@@ -1783,7 +1769,6 @@ pub fn Commands(comptime App: type) type {
             try applyResolvedModel(app, agent, change.to);
             personChose(app, agent, .pair);
             if (model_changed) app_agent_runtime.announceModelSwitch(app, agent, previous, change.to);
-            settleStartModel(app, agent);
             if (change.picker) |choice| {
                 try finishPickerChoiceFrom(app, agent, change.to, choice, picked orelse model_capabilities.resolveForApp(App, app, change.to));
             } else {
@@ -1917,34 +1902,6 @@ pub fn Commands(comptime App: type) type {
             app_session_runtime.Runtime(App).syncTerminalTitle(app, agent);
         }
 
-        /// A model the user chose for the first instance keeps its place: the
-        /// Token Pass check no longer picks its start model
-        /// (`src/core/gateway/token_pass_check.zig`). A choice for another
-        /// instance or a subagent leaves that start model to the check.
-        fn settleStartModel(app: *App, agent: *const AppAgent) void {
-            if (comptime !@hasField(App, "token_pass_check")) return;
-            if (comptime @hasField(App, "main_agent")) {
-                if (agent != &app.main_agent) return;
-            }
-            app.token_pass_check.settle("model_choice");
-        }
-
-        /// Puts `agent` on `model` at `speeds`, without a notice: the model a
-        /// new session starts on for its team, at the speeds
-        /// `token_pass.runSpeeds` gives it (`src/core/app/token_pass_runtime.zig`).
-        /// The session saves the model and no setting changes. The launch's
-        /// flags stay the person's choice.
-        pub fn adoptStartModel(app: *App, agent: *AppAgent, model: []const u8, speeds: token_pass.Speeds) !void {
-            // Not asked of the hooks or announced: the token-pass start model is picked for the person.
-            try applyResolvedModel(app, agent, model);
-            app_session_runtime.Runtime(App).saveStartModel(app, agent, model);
-            if (fastModeOf(app, agent) != speeds.fast_mode) try changeFastModeFrom(app, agent, speeds.fast_mode, fastAvailabilityOf(app, agent), false, false);
-            if (agent.worker.ultrafastMode() != speeds.ultrafast_mode) {
-                agent.worker.syncQueuedPromptUltrafastMode(speeds.ultrafast_mode);
-                app.shell.render_requests.request(.footer);
-            }
-        }
-
         /// The line a model change writes: the view's own for the agent on
         /// screen, and the agent's name for a change made for another agent,
         /// since that choice never reaches the agent on screen. A subagent
@@ -2004,35 +1961,7 @@ pub fn Commands(comptime App: type) type {
             const line = try modelChangeLine(app, agent, selected, capabilities, effort_stands);
             defer app.alloc.free(line);
             try app.writeDomainNotice(.{ .topic = "", .tone = .neutral, .body = line }, true);
-            try announceTokenPass(app, agent, selected, capabilities);
             if (comptime @hasDecl(App, "playInteractionSound")) app.playInteractionSound();
-        }
-
-        /// After a switch to a Token Pass model of a team with Token Pass: a
-        /// warning when Fast mode would bill AI Gateway credits instead.
-        fn announceTokenPass(app: *App, agent: *AppAgent, selected: []const u8, capabilities: model_capabilities.Capabilities) !void {
-            if (!isGatewayTokenPassModel(app, agent, selected)) return;
-            if (tokenPassModelRunsFast(app, agent, capabilities)) try warnTokenPassFast(app);
-        }
-
-        /// Whether Token Pass credit can pay for `model` on the agent's
-        /// provider: only AI Gateway serves Token Pass, and only for a model
-        /// the team's catalog marks.
-        fn isGatewayTokenPassModel(app: *App, agent: *AppAgent, model: []const u8) bool {
-            if (comptime !provider_runtime.supported(App)) return false;
-            if (provider_runtime.providerOf(app, agent) != .gateway) return false;
-            return token_pass_team.paysFor(model);
-        }
-
-        /// Whether the agent's speed setting sends a model with `capabilities` at a speed Token
-        /// Pass credit does not pay for.
-        fn tokenPassModelRunsFast(app: *App, agent: *AppAgent, capabilities: model_capabilities.Capabilities) bool {
-            return agent.worker.ultrafastMode() or
-                (fastModeOf(app, agent) and capabilities.supports_fast_mode);
-        }
-
-        fn warnTokenPassFast(_: *App) !void {
-            return;
         }
 
         /// The model `/model <query>` switches to: the one the Models menu
@@ -3068,13 +2997,13 @@ test "session_commands handleModel resolves fuzzy cached model and syncs queued 
     var app = try FakeApp.init(alloc, "/tmp/workspace", "openai/gpt-4o");
     defer app.deinit();
     app.cached_ids = &ids;
-    app.selected_provider = .codex;
+    app.selected_provider = model_provider.parse("openrouter").?;
 
     try Commands(FakeApp).handleModel(&app, (&app).agent(), "claude sonnet");
 
     try std.testing.expectEqualStrings("anthropic/claude-sonnet-4-20250514", app.selected_model.items);
     try std.testing.expectEqualStrings("anthropic/claude-sonnet-4-20250514", app.agent().worker.synced_model.?);
-    try std.testing.expectEqual(model_provider.ProviderId.codex, app.last_preference_provider.?);
+    try std.testing.expectEqual(model_provider.parse("openrouter").?, app.last_preference_provider.?);
     try std.testing.expectEqualStrings(
         "fx v" ++ build_options.app_version ++ " | workspace",
         app.terminalTitleLabelText(),
@@ -3892,15 +3821,8 @@ test "session_commands applyFastChange refuses fast mode on an unlisted Gateway 
     try expectTranscriptContains(&app, "» fast: fx cannot confirm that this model has a fast mode, so fast mode stays off.");
 }
 
-test "session_commands /fast on a Token Pass model reads capabilities once" {
+test "session_commands /fast on reads capabilities once" {
     const alloc = std.testing.allocator;
-    const model_catalog = @import("../gateway/model_catalog.zig");
-    var entries = [_]model_catalog.ModelCatalogEntry{
-        .{ .id = @constCast("zai/glm-5.3"), .model_type = @constCast("language"), .token_pass = true },
-    };
-    token_pass_team.clear();
-    defer token_pass_team.clear();
-    token_pass_team.publishCatalog(&entries);
     var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
     defer app.deinit();
     app.setGatewayControls("zai/glm-5.3", &.{}, true);
@@ -3908,55 +3830,10 @@ test "session_commands /fast on a Token Pass model reads capabilities once" {
     try Commands(FakeApp).toggleFast(&app, (&app).agent());
 
     try std.testing.expect(app.fast_mode);
-    try expectTranscriptContains(&app, "Fast mode bills AI Gateway credits, not Token Pass.");
     try std.testing.expectEqual(@as(usize, 1), app.capability_reads);
 }
 
-test "session_commands picker choice for a hidden subagent warns about Token Pass fast from the subagent's fast mode" {
-    const alloc = std.testing.allocator;
-    const model_catalog = @import("../gateway/model_catalog.zig");
-    var entries = [_]model_catalog.ModelCatalogEntry{
-        .{ .id = @constCast("zai/glm-5.3"), .model_type = @constCast("language"), .token_pass = true },
-    };
-    token_pass_team.clear();
-    defer token_pass_team.clear();
-    token_pass_team.publishCatalog(&entries);
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
-    defer app.deinit();
-    app.setGatewayControls("zai/glm-5.3", &.{}, true);
-    // The screen is off fast mode and the hidden subagent is on it, so the warning must follow the subagent.
-    app.fast_mode = false;
-    app.hidden_fast_mode = true;
-    var hidden: @FieldType(FakeApp, "main_agent") = .{};
-
-    try Commands(FakeApp).finishPickerChoice(&app, &hidden, "zai/glm-5.3", .{ .effort = .auto, .fast_mode = true, .ultrafast_mode = false });
-
-    try expectTranscriptContains(&app, "Fast mode bills AI Gateway credits, not Token Pass.");
-}
-
-test "session_commands picker choice for a hidden subagent does not warn from the screen's fast mode" {
-    const alloc = std.testing.allocator;
-    const model_catalog = @import("../gateway/model_catalog.zig");
-    var entries = [_]model_catalog.ModelCatalogEntry{
-        .{ .id = @constCast("zai/glm-5.3"), .model_type = @constCast("language"), .token_pass = true },
-    };
-    token_pass_team.clear();
-    defer token_pass_team.clear();
-    token_pass_team.publishCatalog(&entries);
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
-    defer app.deinit();
-    app.setGatewayControls("zai/glm-5.3", &.{}, true);
-    // The screen is on fast mode and the hidden subagent is off it, so the warning must not follow the screen.
-    app.fast_mode = true;
-    app.hidden_fast_mode = false;
-    var hidden: @FieldType(FakeApp, "main_agent") = .{};
-
-    try Commands(FakeApp).finishPickerChoice(&app, &hidden, "zai/glm-5.3", .{ .effort = .auto, .fast_mode = false, .ultrafast_mode = false });
-
-    try std.testing.expect(std.mem.find(u8, app.text(), "Fast mode bills AI Gateway credits, not Token Pass.") == null);
-}
-
-test "session_commands a Token Pass start model keeps the launch's speed flags, and /fast replaces them" {
+test "session_commands a launch's speed flags give way to /fast" {
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
     defer app.deinit();
@@ -3968,69 +3845,11 @@ test "session_commands a Token Pass start model keeps the launch's speed flags, 
     persistence.process_ultrafast_override = false;
     persistence.launch_choices = .{ .fast_mode = true, .ultrafast_mode = false };
 
-    // fx picks the start model for the person at standard speed.
-    try Commands(FakeApp).adoptStartModel(&app, &app.main_agent, "zai/glm-5.3", .{ .fast_mode = false, .ultrafast_mode = false });
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expectEqual(@as(?bool, true), persistence.launch_choices.fast_mode);
-    try std.testing.expectEqual(@as(?bool, true), persistence.process_fast_override);
-    try std.testing.expectEqual(@as(?bool, false), persistence.process_ultrafast_override);
-
     // The person's `/fast on` replaces the launch's choice for the speed.
     try Commands(FakeApp).setFastMode(&app, &app.main_agent, true);
     try std.testing.expect(app.fast_mode);
     try std.testing.expect(persistence.launch_choices.fast_mode == null and persistence.process_fast_override == null);
     try std.testing.expect(persistence.launch_choices.ultrafast_mode == null and persistence.process_ultrafast_override == null);
-}
-
-test "session_commands adoptStartModel turns ultrafast mode off for the start model without a notice or a save" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
-    defer app.deinit();
-    app.setGatewayControls("zai/glm-5.3", &.{}, true);
-    // Ultrafast mode from the settings, which no flag set.
-    app.main_agent.worker.syncQueuedPromptUltrafastMode(true);
-
-    try Commands(FakeApp).adoptStartModel(&app, &app.main_agent, "zai/glm-5.3", .{ .fast_mode = false, .ultrafast_mode = false });
-
-    try std.testing.expect(!app.main_agent.worker.ultrafastMode());
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expectEqual(@as(usize, 0), app.preference_commit_count);
-    try std.testing.expect(std.mem.find(u8, app.text(), "ltrafast") == null);
-}
-
-test "session_commands adoptStartModel keeps a hidden subagent's fast mode when it already matches" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
-    defer app.deinit();
-    app.setGatewayControls("zai/glm-5.3", &.{}, true);
-    // The screen is off fast mode and the hidden subagent is on it, so asking for fast mode changes nothing.
-    app.fast_mode = false;
-    app.hidden_fast_mode = true;
-    var hidden: @FieldType(FakeApp, "main_agent") = .{};
-
-    try Commands(FakeApp).adoptStartModel(&app, &hidden, "zai/glm-5.3", .{ .fast_mode = true, .ultrafast_mode = false });
-
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expect(app.hidden_fast_mode);
-    try std.testing.expectEqual(@as(usize, 0), app.capability_reads);
-    try std.testing.expectEqual(@as(usize, 0), app.preference_commit_count);
-    try std.testing.expect(std.mem.find(u8, app.text(), "Fast mode") == null);
-}
-
-test "session_commands adoptStartModel changes only the hidden subagent's fast mode when it differs" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
-    defer app.deinit();
-    app.setGatewayControls("zai/glm-5.3", &.{}, true);
-    // The screen is on fast mode and the hidden subagent is off it, so only the subagent's mode may change.
-    app.fast_mode = true;
-    app.hidden_fast_mode = false;
-    var hidden: @FieldType(FakeApp, "main_agent") = .{};
-
-    try Commands(FakeApp).adoptStartModel(&app, &hidden, "zai/glm-5.3", .{ .fast_mode = true, .ultrafast_mode = false });
-
-    try std.testing.expect(app.fast_mode);
-    try std.testing.expect(app.hidden_fast_mode);
 }
 
 test "session_commands selectModelFromPicker with a speed reads the picked model's capabilities once" {
@@ -4058,15 +3877,8 @@ test "session_commands continuePickedModel reads the picked model's capabilities
     try std.testing.expectEqual(@as(usize, 1), app.capability_reads);
 }
 
-test "session_commands fast on for a hidden subagent warns about Token Pass fast from the subagent's fast mode" {
+test "session_commands fast on for a hidden subagent turns on only the subagent's fast mode" {
     const alloc = std.testing.allocator;
-    const model_catalog = @import("../gateway/model_catalog.zig");
-    var entries = [_]model_catalog.ModelCatalogEntry{
-        .{ .id = @constCast("zai/glm-5.3"), .model_type = @constCast("language"), .token_pass = true },
-    };
-    token_pass_team.clear();
-    defer token_pass_team.clear();
-    token_pass_team.publishCatalog(&entries);
     var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
     defer app.deinit();
     app.setGatewayControls("zai/glm-5.3", &.{}, true);
@@ -4077,18 +3889,10 @@ test "session_commands fast on for a hidden subagent warns about Token Pass fast
 
     try std.testing.expect(app.hidden_fast_mode);
     try std.testing.expect(!app.fast_mode);
-    try expectTranscriptContains(&app, "Fast mode bills AI Gateway credits, not Token Pass.");
 }
 
-test "session_commands picker choice for fast mode and a Token Pass model reads capabilities once" {
+test "session_commands picker choice for fast mode reads capabilities once" {
     const alloc = std.testing.allocator;
-    const model_catalog = @import("../gateway/model_catalog.zig");
-    var entries = [_]model_catalog.ModelCatalogEntry{
-        .{ .id = @constCast("zai/glm-5.3"), .model_type = @constCast("language"), .token_pass = true },
-    };
-    token_pass_team.clear();
-    defer token_pass_team.clear();
-    token_pass_team.publishCatalog(&entries);
     var app = try FakeApp.init(alloc, "/tmp/workspace", "zai/glm-5.3");
     defer app.deinit();
     app.setGatewayControls("zai/glm-5.3", &.{}, true);
@@ -4096,7 +3900,6 @@ test "session_commands picker choice for fast mode and a Token Pass model reads 
     try Commands(FakeApp).finishPickerChoice(&app, (&app).agent(), "zai/glm-5.3", .{ .effort = .auto, .fast_mode = true, .ultrafast_mode = false });
 
     try std.testing.expect(app.fast_mode);
-    try expectTranscriptContains(&app, "Fast mode bills AI Gateway credits, not Token Pass.");
     try std.testing.expectEqual(@as(usize, 1), app.capability_reads);
 }
 
@@ -4140,6 +3943,8 @@ test "session_commands toggleFast disables stale fast mode for unsupported model
     const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
     defer std.testing.allocator.free(workspace_root);
 
+    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
+    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"provider\":\"omlx\",\"providers\":{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}}\n");
     const home = try SessionCommandTestHome.install(std.testing.allocator, home_root);
     defer home.deinit();
     var fast_outcome = try config_runtime.setUserPreferences(
@@ -4150,6 +3955,7 @@ test "session_commands toggleFast disables stale fast mode for unsupported model
 
     var app = try FakeApp.init(std.testing.allocator, workspace_root, "openai/gpt-4o");
     defer app.deinit();
+    app.selected_provider = model_provider.parse("omlx").?;
     app.fast_mode = true;
     app.agent().worker.synced_fast_mode = true;
 
@@ -4472,7 +4278,7 @@ test "session_commands model picker emits one combined preference transaction" {
         "anthropic/claude-opus-4.7",
     );
     defer app.deinit();
-    app.selected_provider = .codex;
+    app.selected_provider = model_provider.parse("openrouter").?;
     const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("high")};
     app.setGatewayControls("anthropic/claude-opus-4.7", &efforts, true);
 
@@ -4486,7 +4292,7 @@ test "session_commands model picker emits one combined preference transaction" {
     );
 
     try std.testing.expectEqual(@as(usize, 1), app.preference_commit_count);
-    try std.testing.expectEqual(model_provider.ProviderId.codex, app.last_preference_provider.?);
+    try std.testing.expectEqual(model_provider.parse("openrouter").?, app.last_preference_provider.?);
     try std.testing.expectEqualStrings(
         "anthropic/claude-opus-4.7",
         app.last_preference_model.items,
@@ -4498,7 +4304,7 @@ test "session_commands model picker emits one combined preference transaction" {
     try std.testing.expectEqual(true, app.last_preference_fast_mode.?);
 }
 
-test "session_commands user save notice uses one post-commit load after legacy cleanup" {
+test "session_commands user save notice uses one post-commit load" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
@@ -4508,27 +4314,22 @@ test "session_commands user save notice uses one post-commit load after legacy c
     defer std.testing.allocator.free(home_root);
     const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
     defer std.testing.allocator.free(workspace_root);
-    const fixture = try std.testing.allocator.print(
-        "{{\"model\":\"user/old\",\"workspaces\":{{\"{s}\":{{\"model\":\"legacy/local\"}}}}}}\n",
-        .{workspace_root},
-    );
-    defer std.testing.allocator.free(fixture);
-    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
-    try writeFixtureFile(tmp.dir, "workspace/.fx.json", "{\"model\":\"project/model\"}\n");
+    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"provider\":\"omlx\",\"providers\":{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}},\"models\":{\"omlx\":\"user/old\"}}\n");
+    try writeFixtureFile(tmp.dir, "workspace/.fx.json", "{\"models\":{\"omlx\":\"project/model\"}}\n");
 
     const home = try SessionCommandTestHome.install(std.testing.allocator, home_root);
     defer home.deinit();
     var app = try FakeApp.init(std.testing.allocator, workspace_root, "old/runtime");
     defer app.deinit();
+    app.selected_provider = model_provider.parse("omlx").?;
     app.fail_fetch = true;
 
     try Commands(FakeApp).handleModel(&app, (&app).agent(), "user/new");
 
     try std.testing.expectEqual(@as(usize, 1), app.post_commit_resolution_count);
-    try expectTranscriptContains(&app, "» model: saved to global settings (scope=global)");
+    try expectTranscriptContains(&app, "» Switched to user/new");
+    try std.testing.expect(std.mem.find(u8, app.text(), "saved to global settings") == null);
     try std.testing.expect(std.mem.find(u8, app.text(), "model=project") == null);
-    try expectTranscriptContains(&app, "normalized 1 legacy value across 1 workspace");
-    try expectTranscriptContains(&app, "settings.json.preference-migration.model.");
 }
 
 test "session_commands durable user save survives post-commit resolver failure" {
@@ -4541,17 +4342,13 @@ test "session_commands durable user save survives post-commit resolver failure" 
     defer std.testing.allocator.free(home_root);
     const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
     defer std.testing.allocator.free(workspace_root);
-    const fixture = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"model\":\"legacy/local\"}}}}}}\n",
-        .{workspace_root},
-    );
-    defer std.testing.allocator.free(fixture);
-    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
+    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"provider\":\"omlx\",\"providers\":{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}}\n");
 
     const home = try SessionCommandTestHome.install(std.testing.allocator, home_root);
     defer home.deinit();
     var app = try FakeApp.init(std.testing.allocator, workspace_root, "old/runtime");
     defer app.deinit();
+    app.selected_provider = model_provider.parse("omlx").?;
     app.fail_fetch = true;
     app.post_commit_resolution_error = error.InjectedPostCommitResolutionFailure;
 
@@ -4560,15 +4357,13 @@ test "session_commands durable user save survives post-commit resolver failure" 
     try std.testing.expectEqual(@as(usize, 1), app.post_commit_resolution_count);
     try expectTranscriptContains(&app, "! model: saved to global settings (scope=global)");
     try expectTranscriptContains(&app, "next-startup source unknown");
-    try expectTranscriptContains(&app, "normalized 1 legacy value across 1 workspace");
-    try expectTranscriptContains(&app, "settings.json.preference-migration.model.");
 
     var settings = try config_runtime.loadMergedSettings(
         std.testing.allocator,
         workspace_root,
     );
     defer settings.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("user/new", settings.models.get(.gateway).?);
+    try std.testing.expectEqualStrings("user/new", settings.models.get(model_provider.parse("omlx").?).?);
 }
 
 test "session_commands durable user save survives post-commit resolver diagnostic" {
@@ -4981,19 +4776,4 @@ test "a model change's line draws escapes in the model id and the subagent's nam
     const child_line = try Commands(HostileApp).modelChangeLine(&app, &app.child_agent, model, model_capabilities.resolveForApp(HostileApp, &app, model), false);
     defer alloc.free(child_line);
     try std.testing.expectEqualStrings("pay\\x1b[2Jer continues with acme/\\x1b[31mred\\x1b]0;owned\\x07 (effort: default, speed: normal)", child_line);
-}
-
-test "a model choice for another instance or a subagent leaves the first instance's start model to the Token Pass check" {
-    const SettleFakeApp = struct {
-        main_agent: agents.Agent = .{},
-        token_pass_check: @import("../gateway/token_pass_check.zig").State = .{},
-    };
-    var app: SettleFakeApp = .{};
-    defer app.token_pass_check.deinit();
-    var other: agents.Agent = .{};
-
-    Commands(SettleFakeApp).settleStartModel(&app, &other);
-    try std.testing.expect(!app.token_pass_check.start_settled);
-    Commands(SettleFakeApp).settleStartModel(&app, &app.main_agent);
-    try std.testing.expect(app.token_pass_check.start_settled);
 }
