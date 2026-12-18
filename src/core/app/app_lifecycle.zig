@@ -1460,6 +1460,49 @@ fn suspendTerminalForJobControl(
     finishLeavingInteractiveMode(terminal, shell, metrics);
 }
 
+fn externalEditorSignalHandler(_: std.posix.SIG) callconv(.c) void {}
+
+/// Transfer inherited stdio using the same terminal lifecycle as Ctrl+Z.
+/// Caught INT/QUIT handlers are reset by exec in the editor; the parent
+/// keeps its workers and restores its original handlers on every exit.
+pub fn runExternalEditor(
+    terminal: *TerminalState,
+    shell: *TranscriptRuntime,
+    metrics: *Metrics,
+    footer_rows: u16,
+    paste_events_enabled: bool,
+    editor: @import("../hosts/host.zig").ExternalEditor,
+    alloc: std.mem.Allocator,
+    seed: []const u8,
+    max_bytes: usize,
+) !@import("../hosts/host.zig").ExternalEditor.EditResult {
+    if (comptime !shell_runtime.supports_resize_signal) return .{ .failed = .{ .reason = .unavailable } };
+    const action: std.posix.Sigaction = .{
+        .handler = .{ .handler = externalEditorSignalHandler },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESTART,
+    };
+    var old_int: std.posix.Sigaction = undefined;
+    var old_quit: std.posix.Sigaction = undefined;
+    std.posix.sigaction(std.posix.SIG.INT, &action, &old_int);
+    defer std.posix.sigaction(std.posix.SIG.INT, &old_int, null);
+    std.posix.sigaction(std.posix.SIG.QUIT, &action, &old_quit);
+    defer std.posix.sigaction(std.posix.SIG.QUIT, &old_quit, null);
+
+    suspendTerminalForJobControl(terminal, shell, metrics);
+    var restored = false;
+    defer if (!restored) {
+        resumeTerminalAfterJobControl(terminal, shell, metrics, footer_rows, paste_events_enabled) catch |err| {
+            debug_trace.logf("input", "external editor terminal restore failed err={s}", .{@errorName(err)});
+        };
+    };
+    var result = try editor.edit(alloc, seed, max_bytes);
+    errdefer result.deinit(alloc);
+    try resumeTerminalAfterJobControl(terminal, shell, metrics, footer_rows, paste_events_enabled);
+    restored = true;
+    return result;
+}
+
 /// Raise SIGTSTP after restoring cooked mode; on SIGCONT rebuild interactive
 /// terminal state and request a full repaint. Platforms without job-control
 /// signals (same set as `supports_resize_signal`) are a no-op.

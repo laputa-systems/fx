@@ -466,6 +466,8 @@ fn currentBuild() update_target.CurrentBuild {
 const App = struct {
     pub const app_version = version;
     pub const host_profile = selected_host_profile;
+    /// Fleet releases are managed externally, not by the update shortcut.
+    pub const external_editor_shortcut = fleet_profile.enabled and !host_target.is_wasm;
     pub const input_limits = paste_framing.default_input_limits;
     pub const build_update_channel = compiled_update_channel;
     pub const build_revision = build_options.git_commit;
@@ -1992,6 +1994,73 @@ const App = struct {
     pub fn noteScreenRepainted(self: *App) void {
         self.program_status.invalidate();
         AgentsAppRuntime.resendSubagentStatus(self);
+    }
+
+    pub fn editComposerWithExternalEditor(self: *App, max_bytes: usize) !void {
+        if (comptime !external_editor_shortcut) return;
+        const agent = agents.screenAgentOf(self);
+        const input = &self.input_runtime;
+        if (input.entities.pasted_blocks.items.len > 0 or
+            input.entities.image_tokens.items.len > 0 or
+            input.entities.skill_tokens.items.len > 0 or
+            agent.pending_images.items.len > 0 or
+            input.composer_history.activeIndex() != null)
+        {
+            try self.writeDomainNotice(.{ .topic = "editor", .tone = .warning, .body = "external editing requires a plain draft; leave history browsing and resolve pasted blocks, images or skills first" }, true);
+            return;
+        }
+
+        const seed = input.edit_state.input.items;
+        try self.flushBeforeBlockingExternalWork();
+        self.terminalTitle().clear();
+        defer SessionAppRuntime.syncTerminalTitle(self, agents.screenAgentOf(self));
+        defer self.terminal_progress.invalidate();
+        defer self.program_status.invalidate();
+        defer AgentsAppRuntime.invalidateSubagentStatus(self);
+        defer self.terminal_input_runtime.terminal_theme_monitor.requestRearm();
+        var result = try app_lifecycle.runExternalEditor(
+            &self.terminal,
+            &self.shell,
+            &self.metrics,
+            footer_rows,
+            self.terminal_input_runtime.paste_events_enabled,
+            @import("core/hosts/native_external_editor.zig").external_editor,
+            self.alloc,
+            seed,
+            max_bytes,
+        );
+        defer result.deinit(self.alloc);
+        switch (result) {
+            .edited => |text| {
+                // Do not manufacture a trailing newline that the editor added.
+                const normalized = if (!std.mem.endsWith(u8, seed, "\n") and std.mem.endsWith(u8, text, "\n"))
+                    text[0 .. text.len - 1]
+                else
+                    text;
+                if (!std.mem.eql(u8, seed, normalized)) {
+                    try input.textReplacementState().replace(self.alloc, normalized);
+                }
+            },
+            .canceled => {},
+            .failed => |failure| {
+                const reason = switch (failure.reason) {
+                    .unavailable => "external editor unavailable",
+                    .missing_editor => "set VISUAL or EDITOR to use Ctrl+G",
+                    .invalid_command => "VISUAL or EDITOR must name an executable and arguments without shell operators",
+                    .editor_failed => "external editor failed",
+                    .output_invalid => "external editor returned invalid text",
+                    .output_too_large => "external editor output exceeded the composer limit",
+                };
+                if (failure.kept_path) |path| {
+                    const body = try std.fmt.allocPrint(self.alloc, "{s}; saved draft: {s}", .{ reason, path });
+                    defer self.alloc.free(body);
+                    try self.writeDomainNotice(.{ .topic = "editor", .tone = .warning, .body = body }, true);
+                } else {
+                    try self.writeDomainNotice(.{ .topic = "editor", .tone = .warning, .body = reason }, true);
+                }
+            },
+        }
+        self.shell.render_requests.request(.footer);
     }
 
     pub fn suspendToJobControl(self: *App) !void {

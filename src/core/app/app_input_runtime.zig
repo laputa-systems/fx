@@ -1929,7 +1929,7 @@ pub fn Runtime(comptime App: type) type {
             }
             if (try full_transcript_rt.routeByte(app, agent, byte)) return endArmedExitOnCtrlC(app, byte);
             if (try routeActiveModalInput(app, agent, raw, input_limits.decision_bytes)) return endArmedExitOnCtrlC(app, byte);
-            if (try routeUpgradeShortcut(app, agent, byte)) return;
+            if (try routeCtrlG(app, agent, byte, max_input_len)) return;
             // A byte that a prompt lets through, such as Ctrl+U past `/fork`'s
             // question or a wait card, moves no picker and closes no menu
             // or sign-in behind it, as the sign-in picker took none of it
@@ -2330,8 +2330,20 @@ pub fn Runtime(comptime App: type) type {
             return true;
         }
 
-        fn routeUpgradeShortcut(app: *App, agent: *AppAgent, byte: u8) !bool {
+        fn routeCtrlG(app: *App, agent: *AppAgent, byte: u8, max_input_len: usize) !bool {
             if (byte != ctrl_g_upgrade_byte) return false;
+            if (comptime @hasDecl(App, "external_editor_shortcut")) {
+                if (comptime App.external_editor_shortcut) {
+                    // Do not edit a modal's hidden draft or a menu's search.
+                    if (modalPromptShows(app, agent) or composer_menus.top(app, agent) != null or pickerRowAsks(agent)) return true;
+                    if (comptime @hasField(App, "terminal")) {
+                        if (app.terminal.alternate_screen_owner != .none) return true;
+                    }
+                    if (try dropKeyOverKeyField(app, "byte", keyFieldNoteForByte(byte))) return true;
+                    try app.editComposerWithExternalEditor(max_input_len);
+                    return true;
+                }
+            }
             if (comptime @hasDecl(App, "applyReadyUpgradeShortcut")) {
                 try app.applyReadyUpgradeShortcut(agent);
             }
@@ -2349,7 +2361,7 @@ pub fn Runtime(comptime App: type) type {
             // bytes it passes on.
             if (agentsMenuActive(app)) return false;
             if ((agent.question_prompt.isActive() or approvalOwnsCurrentSurface(app, agent)) and byte == ctrl_g_upgrade_byte) {
-                _ = try routeUpgradeShortcut(app, agent, byte);
+                _ = try routeCtrlG(app, agent, byte, max_input_len);
                 return true;
             }
             // Ctrl+L draws the screen again under a decision prompt, as under
