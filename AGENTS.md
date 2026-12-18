@@ -6,7 +6,7 @@ New or substantially reworked first-party automation is XSH-first. Use the owned
 
 Read the instructions that apply to your change:
 
-* [tests/AGENTS.md](tests/AGENTS.md) for E2E, evals, fuzzing, or models. [sdk/AGENTS.md](sdk/AGENTS.md) for `sdk/` or any libfx entry point.
+* [tests/AGENTS.md](tests/AGENTS.md) for E2E, evals, fuzzing, or models.
 * [Zig](.fx/skills/zig/SKILL.md) for Zig changes, [CLI shape](.fx/skills/fx-cli-shape/SKILL.md) for commands, flags, settings, environment variables, output fields, or exit codes, and [technical writing](.fx/skills/technical-writer/SKILL.md) for prose. Repository rules take precedence over skills.
 * If you use the [fx development skills](https://github.com/fazxes/fxstack), start with `factory`.
 

@@ -62,7 +62,7 @@ def pull_request_paths(workflow: str) -> list[str]:
 def scripts_run_by(workflow: str) -> set[str]:
     """Each `scripts/` file that `workflow`'s jobs run, by its path (such as
     `scripts/smoke-binary.sh`) or as a module (such as `python3 -m
-    scripts.pgso.stale`, with the package files it loads), as a path from the
+    scripts.check_boundaries`, with the package files it loads), as a path from the
     root (`job_files.files_job_steps_name`)."""
     text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
     # Raises unless jobs: is a whole header line, which may end in a comment.
@@ -75,5 +75,5 @@ def scripts_run_by(workflow: str) -> set[str]:
 
 def covered(path: str, paths: list[str]) -> bool:
     """Whether a change to `path` matches one of a trigger's `paths`, such as
-    `scripts/pgso/**`."""
+    `scripts/fuzz/**`."""
     return any(fnmatch.fnmatchcase(path, pattern) for pattern in paths)

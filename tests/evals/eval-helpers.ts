@@ -679,8 +679,7 @@ export const DEFAULT_UNSET_ENV_KEYS = [
   // the environment is in DEFAULT_UNSET_ENV_KEYS, except the few the harness
   // passes on purpose" finds. A developer's traces would write to their files
   // and to every test's stderr, a bench run changes what starts, the sign-in,
-  // search, skill, and hook switches change what a test's fx does, and libfx
-  // reads its own settings from its host's environment.
+  // search, skill, and hook switches change what a test's fx does.
   "FX_TRACE",
   "FX_TRACE_LOG",
   "FX_TRACE_SCOPES",
