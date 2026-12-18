@@ -234,3 +234,10 @@ jobs:
             session-recovery.test.ts \
             permission-errors.test.ts \
             file-tool-permissions.test.ts
+      - name: Build fleet profile for editor contract
+        run: make build ZIG_FLAGS="-Doptimize=ReleaseSafe -Dprofile=fleet"
+      - name: Run offline fleet external-editor PTY contract
+        working-directory: tests/e2e
+        run: |
+          command -v tmux
+          ./ci-run-files.sh tui-external-editor.test.ts

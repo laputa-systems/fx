@@ -306,6 +306,7 @@ test {
     _ = @import("core/hosts/js_host_url_opener.zig");
     _ = @import("core/hosts/js_host_workspace.zig");
     _ = @import("core/hosts/native.zig");
+    _ = @import("core/hosts/native_external_editor.zig");
     _ = @import("core/hosts/native_keychain.zig");
     _ = @import("core/hosts/native_keychain_reply_tests.zig");
     _ = @import("core/hosts/native_secret_store.zig");
