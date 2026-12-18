@@ -13016,6 +13016,10 @@ test "a session keeps each provider's requests across a stop and a resume, and t
     const resumed = try Session.resumeSession(testing.allocator, &t.store, .{ .id = id }, "/w", .ask);
     defer resumed.close();
     const after_stop = try savedProviderUsage(resumed, a);
+    const initial_footer = try resumed.footerUsageSnapshot();
+    try testing.expectEqual(@as(?u64, 650), initial_footer.usage.input_tokens);
+    try testing.expect(initial_footer.billing.?.unattributed);
+    try testing.expectEqualDeep(initial_footer, try resumed.footerUsageSnapshot());
     try testing.expectEqual(@as(?u64, 650), after_stop.totals.input_tokens);
     try testing.expectEqual(@as(?u64, 89), after_stop.totals.cache_read_tokens);
     const ledger = &after_stop.saved.ledger;
@@ -13028,6 +13032,9 @@ test "a session keeps each provider's requests across a stop and a resume, and t
     // The resume replays nothing into the record; a new request counts.
     try resumed.recordUsage(.{ .usage = .{ .input_tokens = 12_000, .output_tokens = 800 }, .source = .{ .provider = "codex", .billing = .subscription, .request_id = "resp_1" } });
     const after_resume = try savedProviderUsage(resumed, a);
+    const updated_footer = try resumed.footerUsageSnapshot();
+    try testing.expectEqual(@as(?u64, 12_650), updated_footer.usage.input_tokens);
+    try testing.expectEqual(@as(u32, 1), updated_footer.billing.?.subscription_requests);
     try testing.expectEqual(@as(?u64, 12_650), after_resume.totals.input_tokens);
     try testing.expectEqual(@as(usize, 2), after_resume.saved.ledger.rows().len);
     try testing.expectEqual(@as(u32, 2), after_resume.saved.ledger.total(0).requests);

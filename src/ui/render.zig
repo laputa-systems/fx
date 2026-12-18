@@ -477,7 +477,7 @@ fn appendUsageCount(out: []u8, end: *usize, limit: usize, label: []const u8, cou
     appendStatusMetric(out, end, limit, segment catch return);
 }
 
-fn appendSessionUsage(out: []u8, end: *usize, limit: usize, items: StatuslineItems) void {
+fn appendCacheHit(out: []u8, end: *usize, limit: usize, items: StatuslineItems) void {
     if (items.latest_cache_hit_tenths) |hit| {
         var buf: [24]u8 = undefined;
         const segment = std.mem.print(&buf, "CH{d}.{d}%", .{ hit / 10, hit % 10 }) catch return;
@@ -485,6 +485,9 @@ fn appendSessionUsage(out: []u8, end: *usize, limit: usize, items: StatuslineIte
     } else if (items.usage.input_tokens != null) {
         appendStatusMetric(out, end, limit, "CH?");
     }
+}
+
+fn appendSessionUsage(out: []u8, end: *usize, limit: usize, items: StatuslineItems) void {
     // FX input includes cache reads and writes. Label it as total reported
     // input rather than Pi's disjoint uncached input. Nullable counts are
     // omitted, not rendered as fabricated zeroes.
@@ -688,6 +691,7 @@ fn appendSessionStatusSegments(
             appendStatusMetric(out, end, status_limit, std.mem.print(&ctx_buf, "?/{d}k", .{@as(u64, total) / 1000}) catch "");
         }
     }
+    appendCacheHit(out, end, status_limit, statusline);
     if (statusline.auto_compact_percent) |percent| {
         var auto_buf: [24]u8 = undefined;
         appendStatusMetric(out, end, status_limit, std.mem.print(&auto_buf, "auto{d}%", .{percent}) catch "");
@@ -1740,7 +1744,9 @@ test "statusline shows latest cache hit and reported session totals" {
     };
     const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, items, 120, &buf);
     try std.testing.expectEqualStrings("ask · gpt-5 · 43k/1000k 4% · CH99.6% · in100k · ↓2.0k · R99k · W0 · cost?", line);
-    const narrow = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, items, 40, &buf);
+    var narrow_items = items;
+    narrow_items.auto_compact_percent = 80;
+    const narrow = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, narrow_items, 40, &buf);
     try std.testing.expect(display_width.visibleWidthIgnoringAnsi(narrow) <= 40);
     try std.testing.expect(std.mem.find(u8, narrow, "CH99.6%") != null);
 }
