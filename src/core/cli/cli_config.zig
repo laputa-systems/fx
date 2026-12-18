@@ -279,7 +279,6 @@ fn secretChange(options: Options, experiment: experiments.Experiment, problem: *
         .child_cooperation => patch.experimental_child_cooperation = enabled,
         .remove_env_secrets => patch.experimental_remove_env_secrets = enabled,
         .provider_usage => patch.experimental_provider_usage = enabled,
-        .live_steering => patch.experimental_live_steering = enabled,
     }
     return .{ .patch = patch, .value = .{ .bool = enabled } };
 }
@@ -1750,7 +1749,7 @@ test "a run's --config keeps experimental.sandbox_execution" {
 
 test "config set and unset change the secret experiments without naming them anywhere" {
     var problem: WriteProblem = .none;
-    for ([_][:0]const u8{ "experimental.mods", "experimental.inline_tool_images", "experimental.child_cooperation", "experimental.remove_env_secrets", "experimental.provider_usage", "experimental.live_steering" }) |key| {
+    for ([_][:0]const u8{ "experimental.mods", "experimental.inline_tool_images", "experimental.child_cooperation", "experimental.remove_env_secrets", "experimental.provider_usage" }) |key| {
         const options = try parseForTest(&.{ "set", key, "true" });
         const set = try change(options, &problem);
         try std.testing.expect(set.value.?.bool);
@@ -1762,10 +1761,8 @@ test "config set and unset change the secret experiments without naming them any
             set.patch.experimental_child_cooperation
         else if (std.mem.eql(u8, key, "experimental.remove_env_secrets"))
             set.patch.experimental_remove_env_secrets
-        else if (std.mem.eql(u8, key, "experimental.provider_usage"))
-            set.patch.experimental_provider_usage
         else
-            set.patch.experimental_live_steering;
+            set.patch.experimental_provider_usage;
         try std.testing.expect(switched.?);
 
         const unset = try change(try parseForTest(&.{ "unset", key }), &problem);
