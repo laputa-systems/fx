@@ -5452,8 +5452,7 @@ pub const Session = struct {
         };
     }
 
-    /// A title the user chose. It differs from the derived one, so a
-    /// generated title never replaces it.
+    /// A title the user chose.
     pub fn rename(self: *Session, title: []const u8) !void {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -5461,30 +5460,6 @@ pub const Session = struct {
         defer self.alloc.free(value);
         _ = try self.write(&.{.{ .set = .{ .key = .title, .value = value } }});
         self.titled = true;
-    }
-
-    /// v1's rule: a generated title never replaces one the user chose, only
-    /// none or the one derived from the first message.
-    pub fn installGeneratedTitle(self: *Session, history: []const types.HistoryTurn, title: []const u8) !bool {
-        self.mutex.lockUncancelable(io_mod.getIo());
-        defer self.mutex.unlock(io_mod.getIo());
-        var arena = std.heap.ArenaAllocator.init(self.alloc);
-        defer arena.deinit();
-        const a = arena.allocator();
-        var state = try self.handle.state(a);
-        defer state.deinit(a);
-        if (state.title) |raw| {
-            const current = try decodeSavedText(a, raw);
-            var display = try session_display_metadata.deriveFromHistory(a, history);
-            defer display.deinit(a);
-            if (!display.present or !std.mem.eql(u8, current, display.title)) {
-                debug_trace.logf("session", "event=title_generation_apply result=dropped reason=user_title_present", .{});
-                return false;
-            }
-        }
-        _ = try self.write(&.{.{ .set = .{ .key = .title, .value = try jsonString(a, title) } }});
-        self.titled = true;
-        return true;
     }
 
     // -- resume --------------------------------------------------------------
@@ -23605,8 +23580,6 @@ test "a resumed session gives v1's state and the title the user chose" {
     try testing.expectEqualStrings("Chosen title", resumed.title.?);
     try testing.expect(resumed.state.created_at_ms > 0);
     try testing.expect(resumed.state.updated_at_ms >= resumed.state.created_at_ms);
-    // A generated title does not replace the one the user chose.
-    try testing.expect(!try r.installGeneratedTitle(resumed.state.history, "Generated"));
 }
 
 /// A root session made in /w with one turn. The caller frees the id.

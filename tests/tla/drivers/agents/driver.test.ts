@@ -118,7 +118,7 @@ async function startFx(dir: string, instances: number | undefined) {
   mkdirSync(join(home, ".fx"), { recursive: true });
   mkdirSync(workspace, { recursive: true });
   // Titles off: a title request would start work no step asked for.
-  writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ sandbox: "none", session_titles: false }));
+  writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ sandbox: "none" }));
   const trace = join(dir, "trace.log");
   const gateway = helpers.startDynamicFakeGateway((body: string) => {
     // The newest prompt's token: the request also carries the earlier turns.

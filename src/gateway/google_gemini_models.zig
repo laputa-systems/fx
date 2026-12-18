@@ -28,7 +28,6 @@ const carbon_id = "gemini-4-carbon";
 const flash_lite_id = "gemini-3.5-flash-lite";
 const flash_lite_alias = "gemini-flash-lite-latest";
 
-pub const title_model = flash_lite_id;
 /// Google asks partners to preselect gemini-4-hydrogen. The Google route
 /// lists it first, then `model_catalog.gemini_lineup`; AI Gateway keeps its
 /// own default and order.

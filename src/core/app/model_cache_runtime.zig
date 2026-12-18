@@ -212,8 +212,7 @@ const CatalogSignIn = struct {
     stored: ?credentials.Credential = null,
     replacement: ?credentials.Credential = null,
 
-    /// The stored token when it differs from `current`
-    /// (tests/tla/session_title/SessionTitle.tla CatalogFirstSendUsesStore).
+    /// The stored token when it differs from `current`.
     fn storedToken(self: *CatalogSignIn, current: []const u8) ?[]const u8 {
         var credential = (auth_runtime.readStoredCredential(self.alloc, self.sign_in) catch |err| {
             debug_trace.logf("catalog", "model catalog keeps its credential reason=stored_read_failed err={s}", .{@errorName(err)});

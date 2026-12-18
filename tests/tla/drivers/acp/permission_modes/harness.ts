@@ -229,7 +229,7 @@ export class Fixture {
     this.workspace = join(this.root, "workspace");
     mkdirSync(join(this.home, ".fx"), { recursive: true, mode: 0o700 });
     mkdirSync(this.workspace, { recursive: true, mode: 0o700 });
-    const settings: Record<string, unknown> = { session_titles: false };
+    const settings: Record<string, unknown> = {};
     if (profile !== "unset") settings.permission_mode = profile;
     writeFileSync(join(this.home, ".fx", "settings.json"), `${JSON.stringify(settings)}\n`, { mode: 0o600 });
 

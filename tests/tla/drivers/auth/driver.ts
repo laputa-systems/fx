@@ -240,7 +240,6 @@ function startFakes(c: SubscriptionCase, authPath: string, helpers: any) {
         return Response.json({ sub: reply.account === "changed" ? OTHER_ACCOUNT : ACCOUNT });
       }
       if (path === "/responses") {
-        if (body.includes(helpers.TITLE_GENERATION_MARKER)) return helpers.fakeResponsesTitleDefault();
         modelRequests += 1;
         return new Response(
           `data: ${JSON.stringify({ type: "response.output_text.delta", delta: ANSWER })}\n\n` +

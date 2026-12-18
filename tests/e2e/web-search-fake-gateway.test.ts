@@ -29,7 +29,7 @@ import {
   contentText,
 } from "./conditional-guidance-oracle";
 import { expectPermissionModeContext } from "./permission-mode-context";
-import { fakeGatewayTitleDefault, TITLE_GENERATION_MARKER } from "./tmux-helpers";
+import { TITLE_GENERATION_MARKER } from "./tmux-helpers";
 import { logLines, onlySessionId, savedText, sessionDir } from "./saved-sessions";
 import { bunSpawnFx, spawnFx } from "./fx-spawn";
 

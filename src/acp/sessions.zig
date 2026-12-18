@@ -4955,7 +4955,7 @@ test "ACP writeAvailableCommandsArray advertises native commands" {
     defer native_out.deinit();
     try writeAvailableCommandsArray(&native_out.writer);
     try std.testing.expectEqualStrings(
-        "[{\"name\":\"compact\",\"description\":\"Summarize context into a fresh window\"},{\"name\":\"rename\",\"description\":\"Rename the session, or name it again from recent messages\"}]",
+        "[{\"name\":\"compact\",\"description\":\"Summarize context into a fresh window\"},{\"name\":\"rename\",\"description\":\"Rename the session\"}]",
         native_out.writer.buffered(),
     );
 }

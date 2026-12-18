@@ -14,7 +14,6 @@ const versions = @import("../core/gateway/provider_versions.zig");
 const catalog_fetch_failure = @import("catalog_fetch_failure.zig");
 
 const max_catalog_models: usize = 128;
-pub const title_model = "grok-4.5";
 const max_model_id_bytes: usize = durable_model.max_bytes;
 pub const max_catalog_bytes: usize = 1024 * 1024;
 const fetch_timeout_ms: i64 = 30_000;

@@ -276,7 +276,7 @@ export function abstractRequest(body: string, family: Family): Abstraction {
   return { blocks, manual, sources, errors };
 }
 
-/** Abstracts every agent request, in send order. Title requests are a separate prefix and are left out. */
+/** Abstracts every agent request, in send order. */
 export function observe(requests: CapturedRequest[], family: Family): { observed: ObservedRequest[]; errors: string[] } {
   const observed: ObservedRequest[] = [];
   const errors: string[] = [];

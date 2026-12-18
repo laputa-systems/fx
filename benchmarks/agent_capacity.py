@@ -382,7 +382,7 @@ def run(args) -> dict:
     (home / ".fx").mkdir(parents=True, mode=0o700)
     workspace.mkdir()
     # Titles off: a title request is work that no round asked for.
-    (home / ".fx/settings.json").write_text(json.dumps({"provider": "gateway", "model": MODEL, "session_titles": False}))
+    (home / ".fx/settings.json").write_text(json.dumps({"provider": "gateway", "model": MODEL}))
     gateway = Gateway(args.children)
     trace = root / "trace.log"
     env = {key: value for key, value in os.environ.items() if not key.startswith(("FX_", "OPENAI_", "GROK_", "XAI_", "AI_GATEWAY_", "VERCEL_", "TMUX"))}

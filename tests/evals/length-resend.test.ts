@@ -60,8 +60,7 @@ function startCuttingProxy(upstream = DEFAULT_UPSTREAM) {
     async fetch(req) {
       const url = new URL(req.url);
       const raw = req.method === "GET" || req.method === "HEAD" ? undefined : await req.text();
-      const agent = req.method === "POST" && url.pathname.endsWith("/language-model") &&
-        !raw?.includes("Generate a short title");
+      const agent = req.method === "POST" && url.pathname.endsWith("/language-model");
       if (agent && agentRequests.length === 0) {
         agentRequests.push({ body: JSON.parse(raw!), status: 200 });
         return cutOffReply();

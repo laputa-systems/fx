@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { cleanupIsolatedTestHome, createIsolatedTestHome, FX_BIN, fxChildEnv, plainEnv, runFx } from "../evals/eval-helpers";
 import { writeFxLogin } from "./fx-login-fakes";
 import { storedKeyedFxLogin } from "./fx-login-store";
-import { fakeGatewayFinalText, TITLE_GENERATION_MARKER } from "./tmux-helpers";
+import { fakeGatewayFinalText } from "./tmux-helpers";
 import { ipv6LoopbackAvailable } from "./fixtures/shared-helpers";
 
 const TIMEOUT = 30_000;
@@ -60,9 +60,8 @@ class StrictGateway {
           this.unplanned.push(route);
           return new Response("unplanned request", { status: 418 });
         }
-        const agentChat = route === CHAT && !body.includes(TITLE_GENERATION_MARKER);
-        if (agentChat) this.agentChatBearers.push(authorization ?? "");
-        if (this.rotation?.route === route && (route !== CHAT || agentChat)) {
+        if (route === CHAT) this.agentChatBearers.push(authorization ?? "");
+        if (this.rotation?.route === route) {
           // The gateway's owner writes a new key, and the gateway takes only
           // that one from now on.
           writeFileSync(this.rotation.keyPath, `${this.rotation.key}\n`, { mode: 0o600 });
@@ -76,7 +75,6 @@ class StrictGateway {
         if (route === MODELS) return Response.json({ data: [{ id: MODEL, type: "language", tags: ["tool-use"] }] });
         if (route === CREDITS) return Response.json({ balance: "5.00", token_pass: null });
         if (route === "GET /v1/report") return Response.json({ results: [] });
-        // A title request also goes to chat; it gets the same short answer.
         return fakeGatewayFinalText(ANSWER);
       },
     });

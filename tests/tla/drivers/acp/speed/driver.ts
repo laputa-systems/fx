@@ -147,7 +147,7 @@ async function runPlan(plan: Plan, worktree: string, helpers: Helpers, dir: stri
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(home, ".fx", "settings.json"),
-    `${JSON.stringify({ session_titles: false, fast_mode: plan.defaultFast, models: { gateway: plan.initialModel } })}\n`,
+    `${JSON.stringify({ fast_mode: plan.defaultFast, models: { gateway: plan.initialModel } })}\n`,
     { mode: 0o600 },
   );
 

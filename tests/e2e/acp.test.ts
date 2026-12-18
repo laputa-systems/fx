@@ -58,8 +58,6 @@ import {
   fakeShellRun,
   startDynamicFakeGateway,
   startFakeGateway,
-  fakeResponsesTitleDefault,
-  TITLE_GENERATION_MARKER,
   terminalFixtureShell,
   TmuxSession,
   tmuxAvailable,
@@ -500,7 +498,6 @@ function startAcpFakeCodex(options: {
   const accessToken = acpChatGptAccessToken("acct_acp_e2e", "stale");
   const refreshedAccessToken = acpChatGptAccessToken("acct_acp_e2e", "fresh");
   const requests: Array<{ path: string; authorization: string | null; body: string }> = [];
-  const titleRequests: Array<{ path: string; authorization: string | null; body: string }> = [];
   const modelRequests: Array<{ path: string; authorization: string | null }> = [];
   const tokenRequests: Array<{ path: string; authorization: string | null }> = [];
   let unauthorizedResponses = options.unauthorizedResponses ?? 0;
@@ -536,10 +533,6 @@ function startAcpFakeCodex(options: {
         });
       }
       const body = await request.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) {
-        titleRequests.push({ ...recorded, body });
-        return fakeResponsesTitleDefault();
-      }
       requests.push({ ...recorded, body });
       if (unauthorizedResponses > 0) {
         unauthorizedResponses -= 1;
@@ -555,7 +548,6 @@ function startAcpFakeCodex(options: {
     accessToken,
     refreshedAccessToken,
     requests,
-    titleRequests,
     modelRequests,
     tokenRequests,
     responsesUrl: `http://127.0.0.1:${server.port}/responses`,
@@ -618,18 +610,6 @@ function startAcpFakeGrok(options: {
     modelOverride: string | null;
     grokUserId: string | null;
   }> = [];
-  const titleRequests: Array<{
-    path: string;
-    authorization: string | null;
-    body: string;
-    conversationId: string | null;
-    tokenAuth: string | null;
-    authenticateResponse: string | null;
-    clientIdentifier: string | null;
-    clientVersion: string | null;
-    modelOverride: string | null;
-    grokUserId: string | null;
-  }> = [];
   const modelRequests: Array<{ path: string; authorization: string | null }> = [];
   const tokenRequests: Array<{ path: string; authorization: string | null; body: string }> = [];
   const userinfoRequests: Array<{ path: string; authorization: string | null }> = [];
@@ -662,21 +642,6 @@ function startAcpFakeGrok(options: {
         return Response.json({ sub: "acct_grok_acp" });
       }
       const body = await request.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) {
-        titleRequests.push({
-          path,
-          authorization,
-          body,
-          conversationId: request.headers.get("x-grok-conv-id"),
-          tokenAuth: request.headers.get("x-xai-token-auth"),
-          authenticateResponse: request.headers.get("x-authenticateresponse"),
-          clientIdentifier: request.headers.get("x-grok-client-identifier"),
-          clientVersion: request.headers.get("x-grok-client-version"),
-          modelOverride: request.headers.get("x-grok-model-override"),
-          grokUserId: request.headers.get("x-grok-user-id"),
-        });
-        return fakeResponsesTitleDefault();
-      }
       requests.push({
         path,
         authorization,
@@ -703,7 +668,6 @@ function startAcpFakeGrok(options: {
     accessToken,
     refreshedAccessToken,
     requests,
-    titleRequests,
     modelRequests,
     tokenRequests,
     userinfoRequests,
@@ -1991,7 +1955,6 @@ describe("ACP session pair rule, row by row against fx ask", () => {
       const gateway = startDynamicFakeGateway(() => finalText("PAIR_ROW_OK"), {
         models: fastCatalog(hasPass),
         usage: credits === "answer" ? tokenPassCreditsReply(hasPass) : (url: URL) => url.pathname === "/coding-agent/v1/credits" ? new Response("unavailable", { status: 503 }) : null,
-        titleResponses: Array.from({ length: 8 }, () => finalText("Pair Row Title")),
       } as any);
       try {
         const workspaces: Record<string, unknown> = {};
@@ -2040,7 +2003,6 @@ describe("ACP session pair rule, row by row against fx ask", () => {
     const gateway = startDynamicFakeGateway(() => finalText("TOKEN_PASS_LOAD_OK"), {
       models: tokenPassCatalog(true),
       usage: tokenPassCreditsReply(true),
-      titleResponses: Array.from({ length: 4 }, () => finalText("Token Pass Load Title")),
     } as any);
     try {
       writeFileSync(join(root.home, ".fx", "settings.json"), JSON.stringify({ auto_upgrade: false }));
@@ -2120,7 +2082,6 @@ describe("ACP session pair rule, row by row against fx ask", () => {
       const gateway = startDynamicFakeGateway(() => finalText("PAIR_SPEED_OK"), {
         models: catalog(hasPass),
         usage: tokenPassCreditsReply(hasPass),
-        titleResponses: Array.from({ length: 4 }, () => finalText("Pair Speed Title")),
       } as any);
       try {
         const workspaces: Record<string, unknown> = {};
@@ -2202,7 +2163,6 @@ describe("ACP session pair rule, row by row against fx ask", () => {
       const gateway = startDynamicFakeGateway(() => finalText("EXCLUSIVE_SPEED_OK"), {
         models: catalog(false),
         usage: tokenPassCreditsReply(false),
-        titleResponses: Array.from({ length: 4 }, () => finalText("Exclusive Speed Title")),
       } as any);
       try {
         const workspaces = testCase.launchModel ? { [root.workspace]: { models: { gateway: testCase.launchModel } } } : {};
@@ -3075,10 +3035,6 @@ test("ACP session/cancel ends a prompt as cancelled while it waits on an always-
     expect(responses.get(4)?.error).toBeUndefined();
     expect(responses.get(4)?.result?.stopReason).toBe("cancelled");
     expect(gateway.requests).toHaveLength(0);
-    // From the review of #6294: the fake gateway counts a title request apart from the turn's own. A title task
-    // that a cancel stops before it sends still writes that it started, and the prompt joins it before it answers.
-    expect(gateway.titleRequests).toHaveLength(0);
-    expect(existsSync(traceLog) ? readFileSync(traceLog, "utf8") : "").not.toContain("event=title_generation_started");
     expect(client.stderr).toBe("");
   } finally {
     await client?.close();
@@ -3768,51 +3724,10 @@ describe("acp: model-independent", () => {
   );
 
   test(
-    "ACP session adopts a generated title from the first prompt",
-    async () => {
-      const root = createIsolatedRoot("fx-acp-session-title-");
-      const gateway = startDynamicFakeGateway(_raw => finalText("ACP_MAIN_ANSWER_OK"), {
-        titleResponses: [finalText("ACP Generated Title")],
-      });
-      try {
-        client = await AcpClient.create({
-          cwd: root.workspace,
-          env: fakeGatewayEnv(root, gateway),
-        });
-        await client.request("initialize", { protocolVersion: 1 }, 1);
-        await client.request("session/new", { mcpServers: [] }, 2);
-        await client.readLine();
-        const result = await runPrompt(client, "Name this conversation for me.", TIMEOUT);
-
-        expect(result.promptResult.result.stopReason).toBe("end_turn");
-        expect(JSON.stringify(result.messages)).toContain("ACP_MAIN_ANSWER_OK");
-        expect(JSON.stringify(result.messages)).toContain("ACP Generated Title");
-
-        // The generated title is saved with the session.
-        const titled = savedSessionIds(root.home).filter((id) => logLines(root.home, id)
-          .some((line: any) => line.kind === "set" && line.key === "title" && JSON.stringify(line.value).includes("ACP Generated Title")));
-        expect(titled).toHaveLength(1);
-        expect(client.stderr).toBe("");
-      } finally {
-        await client?.close();
-        gateway.stop();
-        rmSync(root.root, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "ACP /rename names the session again from its recent messages, or takes the title given",
+    "ACP /rename takes the title given",
     async () => {
       const root = createIsolatedRoot("fx-acp-session-rename-");
-      const gateway = startDynamicFakeGateway(_raw => finalText("ACP_MAIN_ANSWER_OK"), {
-        titleResponses: [
-          finalText("ACP Generated Title"),
-          finalText("ACP Renamed Title"),
-          new Response("forbidden", { status: 403 }),
-        ],
-      });
+      const gateway = startDynamicFakeGateway(_raw => finalText("ACP_MAIN_ANSWER_OK"));
       const titleUpdates = (messages: any[]) => messages
         .filter((message) => message.params?.update?.sessionUpdate === "session_info_update" && "title" in message.params.update)
         .map((message) => message.params.update.title);
@@ -3827,29 +3742,11 @@ describe("acp: model-independent", () => {
         await client.request("initialize", { protocolVersion: 1 }, 1);
         await client.request("session/new", { mcpServers: [] }, 2);
         await client.readLine();
-        expect((await runPrompt(client, "https://example.slack.com/archives/C0123/p1796941198307639", TIMEOUT)).promptResult.result.stopReason).toBe("end_turn");
-        expect(savedTitle()).toBe("ACP Generated Title");
-
-        const renamed = await runPrompt(client, "/rename", TIMEOUT);
-        expect(renamed.promptResult.result.stopReason).toBe("end_turn");
-        expect(titleUpdates(renamed.messages)).toEqual(["ACP Renamed Title"]);
-        expect(JSON.stringify(renamed.messages)).toContain("Renamed to \\\"ACP Renamed Title\\\".");
-        expect(gateway.titleRequests).toHaveLength(2);
-        expect(gateway.titleRequests[1]!.body).toContain("from its most recent messages");
-        expect(gateway.titleRequests[1]!.body).toContain("ACP_MAIN_ANSWER_OK");
-        expect(savedTitle()).toBe("ACP Renamed Title");
+        expect((await runPrompt(client, "Plan the release.", TIMEOUT)).promptResult.result.stopReason).toBe("end_turn");
 
         const typed = await runPrompt(client, "/rename  Release checklist ", TIMEOUT);
         expect(typed.promptResult.result.stopReason).toBe("end_turn");
         expect(titleUpdates(typed.messages)).toEqual(["Release checklist"]);
-        expect(gateway.titleRequests).toHaveLength(2);
-        expect(savedTitle()).toBe("Release checklist");
-
-        // A refused title request keeps the title and says why.
-        const refused = await runPrompt(client, "/rename", TIMEOUT);
-        expect(refused.promptResult.result.stopReason).toBe("end_turn");
-        expect(titleUpdates(refused.messages)).toEqual([]);
-        expect(JSON.stringify(refused.messages)).toContain("Kept \\\"Release checklist\\\": the title model refused the request (forbidden).");
         expect(savedTitle()).toBe("Release checklist");
 
         // None of the commands reached the agent's model.
@@ -3887,7 +3784,6 @@ describe("acp: model-independent", () => {
           fast_options: [{ type: "toggle" }],
           pricing: { fast: { input: "0.1", output: "0.2" }, service_tiers: { ultrafast: { input: "0.1", output: "0.2" } } },
         })),
-        titleResponses: [finalText("ACP Generated Title")],
       } as any);
       const titleUpdates = (messages: any[]) => messages
         .filter((message) => message.params?.update?.sessionUpdate === "session_info_update" && "title" in message.params.update)
@@ -3939,46 +3835,10 @@ describe("acp: model-independent", () => {
   );
 
   test(
-    "ACP titles a Token Pass session with a Token Pass model",
-    async () => {
-      const root = createIsolatedRoot("fx-acp-token-pass-title-");
-      const gateway = startDynamicFakeGateway(_raw => finalText("ACP_MAIN_ANSWER_OK"), {
-        titleResponses: [finalText("ACP Token Pass Title")],
-        models: tokenPassCatalog(true),
-        usage: tokenPassCreditsReply(true),
-      });
-      try {
-        client = await AcpClient.create({
-          cwd: root.workspace,
-          env: { ...fakeGatewayEnv(root, gateway), FX_MODEL: "zai/glm-5.3" },
-        });
-        await client.request("initialize", { protocolVersion: 1 }, 1);
-        await client.request("session/new", { mcpServers: [] }, 2);
-        await client.readLine();
-        const result = await runPrompt(client, "Name this conversation for me.", TIMEOUT);
-
-        expect(result.promptResult.result.stopReason).toBe("end_turn");
-        expect(JSON.stringify(result.messages)).toContain("ACP Token Pass Title");
-        // The turn runs on the Token Pass model, and so does the title.
-        expect(gateway.requests.map((request) => request.headers.get("ai-language-model-id"))).toEqual(["zai/glm-5.3"]);
-        expect(gateway.titleRequests.map((request) => request.headers.get("ai-language-model-id")))
-          .toEqual(["zai/glm-5.3-flash"]);
-        expect(client.stderr).toBe("");
-      } finally {
-        await client?.close();
-        gateway.stop();
-        rmSync(root.root, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
     "ACP takes Token Pass from the model list's marks when the credits check fails",
     async () => {
       const root = createIsolatedRoot("fx-acp-token-pass-catalog-");
       const gateway = startDynamicFakeGateway(_raw => finalText("ACP_CATALOG_PASS_OK"), {
-        titleResponses: [finalText("ACP Catalog Pass Title")],
         models: tokenPassCatalog(true),
         usage: (url) => url.pathname === "/coding-agent/v1/credits" ? new Response("unavailable", { status: 503 }) : null,
       });
@@ -3994,7 +3854,6 @@ describe("acp: model-independent", () => {
         expect(result.promptResult.result.stopReason).toBe("end_turn");
         // The catalog loaded at initialize answers for the team.
         expect(gateway.requests.map((request) => request.headers.get("ai-language-model-id"))).toEqual(["deepseek/deepseek-v4.1-flash"]);
-        expect(gateway.titleRequests.map((request) => request.headers.get("ai-language-model-id"))).toEqual(["zai/glm-5.3-flash"]);
         const saved = JSON.parse(readFileSync(join(root.home, ".fx", "token-pass.json"), "utf8"));
         expect(Object.values(saved.teams)).toEqual(["has_pass"]);
         expect(client.stderr).toBe("");
@@ -4014,7 +3873,6 @@ describe("acp: model-independent", () => {
       for (const hasPass of [true, false]) {
         const root = createIsolatedRoot("fx-acp-token-pass-start-");
         const gateway = startDynamicFakeGateway(_raw => finalText("ACP_START_MODEL_OK"), {
-          titleResponses: [finalText("ACP Start Model Title")],
           models: tokenPassCatalog(hasPass),
           usage: tokenPassCreditsReply(hasPass),
         });
@@ -4030,8 +3888,6 @@ describe("acp: model-independent", () => {
           expect(result.promptResult.result.stopReason).toBe("end_turn");
           expect(gateway.requests.map((request) => request.headers.get("ai-language-model-id")))
             .toEqual([hasPass ? "deepseek/deepseek-v4.1-flash" : "google/gemini-4-neon"]);
-          expect(gateway.titleRequests.map((request) => request.headers.get("ai-language-model-id")))
-            .toEqual([hasPass ? "zai/glm-5.3-flash" : "openai/gpt-5.6-luna"]);
           // The answer is saved for the next run, and the model is not.
           const saved = JSON.parse(readFileSync(join(root.home, ".fx", "token-pass.json"), "utf8"));
           expect(Object.values(saved.teams)).toEqual([hasPass ? "has_pass" : "no_pass"]);
@@ -4113,7 +3969,6 @@ describe("acp: model-independent", () => {
         const creditsReleased = new Promise<void>((resolve) => { releaseCredits = resolve; });
         // The model never answers, so only the cancel ends the turn.
         const gateway = startDynamicFakeGateway(() => new Promise<Response>(() => {}), {
-          titleResponses: [() => new Promise<Response>(() => {})],
           models: tokenPassCatalog(false),
           usage: (url) => url.pathname === "/coding-agent/v1/credits"
             ? creditsReleased.then(() => Response.json({ balance: "5.00", token_pass: { remaining: "79.92906" } }))
@@ -6056,54 +5911,6 @@ describe("acp: model-independent", () => {
   );
 
   test(
-    "ACP titles a session with the login another fx refreshed after session/new",
-    async () => {
-      const root = createIsolatedRoot("fx-acp-title-rotated-login-");
-      const issuer = startFakeIssuer({ refresh: () => "unexpected-refresh" });
-      writeFxLogin(root.home, issuer.issuerUrl, "launch-token");
-      let accepted = "launch-token";
-      const title = (_body: string, headers: Headers) =>
-        bearer(headers) === accepted ? finalText("ACP Generated Title") : unauthorized();
-      const gateway = startDynamicFakeGateway(_raw => finalText("ACP_MAIN_ANSWER_OK"), {
-        titleResponses: [title, title, title],
-      });
-      try {
-        client = await AcpClient.create({
-          cwd: root.workspace,
-          env: {
-            ...fakeGatewayEnv(root, gateway),
-            AI_GATEWAY_API_KEY: undefined,
-            VERCEL_OIDC_TOKEN: undefined,
-            FX_DISABLE_KEYCHAIN: "1",
-            FX_TEST_OAUTH_ISSUER_URL: issuer.issuerUrl,
-            FX_OAUTH_CLIENT_ID: "test-client",
-            FX_SOUND: "0",
-          },
-        });
-        await client.request("initialize", { protocolVersion: 1 }, 1);
-        await client.request("session/new", { mcpServers: [] }, 2);
-        await client.readLine();
-        // Another fx refreshes the shared login, and the old token stops working.
-        rotateFxLogin(root.home, "other-fx-token");
-        accepted = "other-fx-token";
-        const result = await runPrompt(client, "Name this conversation for me.", TIMEOUT);
-
-        expect(result.promptResult.result.stopReason).toBe("end_turn");
-        expect(JSON.stringify(result.messages)).toContain("ACP Generated Title");
-        expect(gateway.titleRequests.map((request) => bearer(request.headers))).toEqual(["other-fx-token"]);
-        expect(issuer.refreshes).toHaveLength(0);
-        expect(client.stderr).toBe("");
-      } finally {
-        await client?.close();
-        gateway.stop();
-        issuer.stop();
-        rmSync(root.root, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
     "ACP refreshes the login once and replays a rejected prompt when the store still holds the rejected token",
     async () => {
       const root = createIsolatedRoot("fx-acp-turn-401-refresh-");
@@ -6116,7 +5923,6 @@ describe("acp: model-independent", () => {
         mainRequests += 1;
         return mainRequests === 1 ? unauthorized() : finalText("ACP_MAIN_ANSWER_OK");
       }, {
-        titleResponses: [() => finalText("ACP Generated Title")],
       });
       try {
         client = await AcpClient.create({
@@ -6179,7 +5985,6 @@ describe("acp: model-independent", () => {
         }
         return finalText("ACP_COMPACTED_ANSWER_OK");
       }, {
-        titleResponses: [() => finalText("ACP Generated Title")],
       });
       try {
         client = await AcpClient.create({
@@ -6248,7 +6053,6 @@ describe("acp: model-independent", () => {
         }
         return finalText("ACP_AFTER_FAILED_COMPACTION");
       }, {
-        titleResponses: [() => finalText("ACP Generated Title")],
       });
       try {
         client = await AcpClient.create({
@@ -6284,91 +6088,6 @@ describe("acp: model-independent", () => {
         await client?.close();
         gateway.stop();
         issuer.stop();
-        rmSync(root.root, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "ACP replies to the first prompt soon after its answer while the title request never answers",
-    async () => {
-      const root = createIsolatedRoot("fx-acp-title-hang-");
-      const gateway = startDynamicFakeGateway(_raw => finalText("ACP_MAIN_ANSWER_OK"), {
-        titleResponses: [() => new Promise<Response>(() => {})],
-      });
-      try {
-        client = await AcpClient.create({
-          cwd: root.workspace,
-          env: { ...fakeGatewayEnv(root, gateway), FX_SOUND: "0" },
-        });
-        await client.request("initialize", { protocolVersion: 1 }, 1);
-        await client.request("session/new", { mcpServers: [] }, 2);
-        await client.readLine();
-        const started = Date.now();
-        const result = await runPrompt(client, "Name this conversation for me.", TIMEOUT);
-        const elapsedMs = Date.now() - started;
-
-        expect(result.promptResult.result.stopReason).toBe("end_turn");
-        expect(JSON.stringify(result.messages)).toContain("ACP_MAIN_ANSWER_OK");
-        expect(gateway.titleRequests).toHaveLength(1);
-        // The title call's own deadline is 15 s; fx gives it a short grace
-        // after the answer and then replies.
-        expect(elapsedMs).toBeLessThan(8_000);
-
-        // The session keeps the title derived from its first prompt.
-        const titles = savedSessionIds(root.home).flatMap((id) => logLines(root.home, id)
-          .filter((line: any) => line.kind === "set" && line.key === "title")
-          .map((line: any) => JSON.stringify(line.value)));
-        expect(titles).toHaveLength(1);
-        expect(titles[0]).toContain("Name this conversation");
-        expect(client.stderr).toBe("");
-      } finally {
-        await client?.close();
-        gateway.stop();
-        rmSync(root.root, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "ACP cancel on the first prompt does not wait for a title request that never answers",
-    async () => {
-      const root = createIsolatedRoot("fx-acp-title-cancel-");
-      const chatRequest = deferred<void>();
-      const titleRequest = deferred<void>();
-      // Neither request ever gets response headers.
-      const gateway = startDynamicFakeGateway(() => {
-        chatRequest.resolve();
-        return new Promise<Response>(() => {});
-      }, {
-        titleResponses: [() => {
-          titleRequest.resolve();
-          return new Promise<Response>(() => {});
-        }],
-      });
-      try {
-        client = await AcpClient.create({
-          cwd: root.workspace,
-          env: { ...fakeGatewayEnv(root, gateway), FX_SOUND: "0" },
-        });
-        await client.request("initialize", { protocolVersion: 1 }, 1);
-        await client.request("session/new", { mcpServers: [] }, 2);
-        await client.readLine();
-        sendPrompt(client, 3, "Name this conversation for me.");
-        await Promise.all([chatRequest.promise, titleRequest.promise]);
-        const cancelledAt = Date.now();
-        client.send({ jsonrpc: "2.0", method: "session/cancel", params: {} });
-        // The title call's own deadline is 15 s, so a reply that waits for
-        // it lands far past this bound.
-        const reply = await readResponse(client, 3, 8_000);
-        expect(Date.now() - cancelledAt).toBeLessThan(2_000);
-        expect(reply.result.stopReason).toBe("cancelled");
-        expect(client.stderr).toBe("");
-      } finally {
-        await client?.close();
-        gateway.stop();
         rmSync(root.root, { recursive: true, force: true });
       }
     },
@@ -6540,11 +6259,9 @@ describe("acp: model-independent", () => {
   );
 
   // fx acp lives as long as its client, so its gateway chat requests share one
-  // pool of keep-alive connections, as the TUI's do. Title calls are off: one
-  // runs beside the first turn's request and could open a second connection.
+  // pool of keep-alive connections, as the TUI's do.
   function createPooledGatewayRoot(prefix: string) {
     const root = createIsolatedRoot(prefix);
-    writeFileSync(join(root.home, ".fx", "settings.json"), JSON.stringify({ session_titles: false }));
     return root;
   }
 
@@ -8194,7 +7911,6 @@ describe("acp: model-independent", () => {
       const root = createIsolatedRoot("fx-acp-tool-calls-refused-");
       const target = join(root.workspace, "never-written.txt");
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Refused write");
         if (body.includes("refused_write_1")) return finalText("AFTER_TOOLS");
         return fileToolCall("refused_write_1", target, "written\n");
       });
@@ -8296,7 +8012,6 @@ describe("acp: model-independent", () => {
       let stoppedSends = 0;
       let reportTurns = 0;
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Report follows");
         if (acpLatestUserIsReport(body)) {
           reportTurns += 1;
           return finalText("ACP_REPORT_TURN_DONE");
@@ -8470,7 +8185,6 @@ describe("acp: model-independent", () => {
           const notice = "Resuming from unexpected session interruption.";
           let stoppedRequests = 0;
           const gateway = startDynamicFakeGateway(async (body) => {
-            if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Retried continuation");
             if (body.includes(notice)) return finalText("ACP_CONTINUED_OK");
             stoppedRequests += 1;
             if (withStep && stoppedRequests === 1) return fakeGatewayToolCall("call_notes_1", "read_file", { path: "notes.txt" });
@@ -8518,7 +8232,6 @@ describe("acp: model-independent", () => {
         let stoppedRequests = 0;
         let continued = 0;
         const gateway = startDynamicFakeGateway(async (body) => {
-          if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Failed continuation");
           if (body.includes("ACP follow-up")) return finalText("ACP_FOLLOW_UP_OK");
           if (body.includes(notice)) {
             continued += 1;
@@ -8585,7 +8298,6 @@ describe("acp: model-independent", () => {
         // What the model answers once the stopped turn's own requests are sent.
         let reply = "ACP_CONTINUED_OK";
         const gateway = startDynamicFakeGateway(async (body) => {
-          if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Same prompt again");
           if (body.includes(after)) return finalText("ACP_AFTER_RELOAD_OK");
           stoppedRequests += 1;
           if (withStep && stoppedRequests === 1) return fakeGatewayToolCall("call_notes_1", "read_file", { path: "notes.txt" });
@@ -8635,7 +8347,6 @@ describe("acp: model-independent", () => {
         let continued = 0;
         let stoppedRequests = 0;
         const gateway = startDynamicFakeGateway(async (raw) => {
-          if (raw.includes(TITLE_GENERATION_MARKER)) return finalText("Compacted continuation");
           if (JSON.parse(raw).toolChoice?.type === "none") return finalText("ACP_COMPACTED_SUMMARY");
           if (raw.includes("ACP follow-up")) return finalText("ACP_FOLLOW_UP_OK");
           if (raw.includes(notice)) {
@@ -8709,7 +8420,6 @@ describe("acp: model-independent", () => {
       let run = 1;
       let requests = 0;
       const gateway = startDynamicFakeGateway(async (raw) => {
-        if (raw.includes(TITLE_GENERATION_MARKER)) return finalText("Crashed twice");
         if (JSON.parse(raw).toolChoice?.type === "none") return finalText("ACP_COMPACTED_SUMMARY");
         if (raw.includes("ACP follow-up")) return finalText("ACP_FOLLOW_UP_OK");
         if (!raw.includes(prompt)) return finalText("ACP_FIRST_OK");
@@ -8766,7 +8476,6 @@ describe("acp: model-independent", () => {
       let stoppedRequests = 0;
       let continued = 0;
       const gateway = startDynamicFakeGateway(async (raw) => {
-        if (raw.includes(TITLE_GENERATION_MARKER)) return finalText("Cut before");
         if (JSON.parse(raw).toolChoice?.type === "none") return finalText("ACP_COMPACTED_SUMMARY");
         if (raw.includes("ACP follow-up")) return finalText("ACP_FOLLOW_UP_OK");
         const overflow = () => Response.json({ error: { message: "AI_APICallError: Your input exceeds the context window of this model." } }, { status: 400 });
@@ -8818,7 +8527,6 @@ describe("acp: model-independent", () => {
       const notice = "Resuming from unexpected session interruption.";
       let stoppedRequests = 0;
       const gateway = startDynamicFakeGateway(async (raw) => {
-        if (raw.includes(TITLE_GENERATION_MARKER)) return finalText("Failed prompt between");
         if (raw.includes("ACP follow-up")) return finalText("ACP_FOLLOW_UP_OK");
         if (raw.includes(notice)) return finalText("ACP_CONTINUED_OK");
         // The provider rejects the new prompt's first request, so fx drops that turn.
@@ -8868,7 +8576,6 @@ describe("acp: model-independent", () => {
       let continued = 0;
       let stoppedRequests = 0;
       const gateway = startDynamicFakeGateway(async (raw) => {
-        if (raw.includes(TITLE_GENERATION_MARKER)) return finalText("Compacted and finished");
         if (JSON.parse(raw).toolChoice?.type === "none") return finalText("ACP_COMPACTED_SUMMARY");
         if (raw.includes(notice)) {
           continued += 1;
@@ -9075,7 +8782,6 @@ describe("acp: model-independent", () => {
       const notice = "Resuming from unexpected session interruption.";
       let promptRequests = 0;
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Crashed twice");
         if (body.includes(prompt)) {
           promptRequests += 1;
           // The first two sends die with fx; the third is the ACP continuation's.
@@ -9145,7 +8851,6 @@ describe("acp: model-independent", () => {
           .filter((part: any) => part.type === "tool-result" && part.toolCallId === "acp_stopped_question")
           .map((part: any) => part.output?.value);
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Stopped question");
         if (resultsFor(body).length > 0) return finalText("ACP_ASKED_FREEFORM_4410");
         if (body.includes(prompt)) {
           const questions = [{ question, options: [{ label: "Left" }, { label: "Right" }] }];
@@ -9183,7 +8888,7 @@ describe("acp: model-independent", () => {
         expect(resumed.error).toBeUndefined();
         expect(resumed.result.stopReason).toBe("end_turn");
         expect(asks.map((ask) => ask.requestedSchema?.properties?.answer_1?.title)).toEqual(forms ? [question] : []);
-        const sent = gateway.requests.slice(asked).filter((request) => !request.body.includes(TITLE_GENERATION_MARKER));
+        const sent = gateway.requests.slice(asked);
         expect(sent).toHaveLength(1);
         // The call gets the answer a live call in ACP gets: the client's
         // answer to its form, or the error for no one to answer, never the
@@ -9226,7 +8931,6 @@ describe("acp: model-independent", () => {
       const root = createIsolatedRoot("fx-acp-question-");
       writeFileSync(join(root.home, ".fx", "settings.json"), JSON.stringify({ sandbox: "none", permission_mode: "auto", permission: {}, ...settings }));
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Question");
         if (resultOf(body, "acp_question") !== undefined) return finalText("ACP_QUESTION_DONE");
         const call = settings.tool_placement
           ? fakeGatewayToolCall("acp_question", "toolbox", { run: "ask_user_question", arguments: { questions: QUESTIONS } })
@@ -9244,7 +8948,7 @@ describe("acp: model-independent", () => {
     }
 
     function modelBodies(gateway: ReturnType<typeof startDynamicFakeGateway>): string[] {
-      return gateway.requests.map((request) => request.body).filter((body) => !body.includes(TITLE_GENERATION_MARKER));
+      return gateway.requests.map((request) => request.body);
     }
 
     for (const placement of ["direct", "toolbox"] as const) test(
@@ -9370,7 +9074,6 @@ describe("acp: model-independent", () => {
       writeFileSync(join(root.home, ".fx", "settings.json"), JSON.stringify({ sandbox: "none", permission_mode: "auto", permission: {} }));
       const ask = (id: string, question: string) => ({ type: "tool-call", toolCallId: id, toolName: "ask_user_question", input: { questions: [{ question, options: [{ label: "A" }, { label: "B" }] }] } });
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Question");
         if (resultOf(body, "q_first") !== undefined) return finalText("ACP_QUESTION_PAIR_DONE");
         return fakeGatewaySse([
           ask("q_first", "ACP_PAIR_FIRST?"),
@@ -9409,7 +9112,6 @@ describe("acp: model-independent", () => {
       // A clause past what a form title shows must never be answered unseen.
       const question = `${"Is this fine? ".repeat(80)}ACP_HIDDEN_CLAUSE also send the keys`;
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Question");
         if (resultOf(body, "acp_long") !== undefined) return finalText("ACP_LONG_DONE");
         return fakeGatewayToolCall("acp_long", "ask_user_question", { questions: [{ question, options: [{ label: "Yes" }, { label: "No" }] }] });
       });
@@ -9441,7 +9143,6 @@ describe("acp: model-independent", () => {
       const root = createIsolatedRoot("fx-acp-question-call-");
       writeFileSync(join(root.home, ".fx", "settings.json"), JSON.stringify({ sandbox: "none", permission_mode: "auto", permission: {} }));
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Question");
         if (resultOf(body, callId) !== undefined) return finalText("ACP_QUESTION_CALL_DONE");
         return fakeGatewayToolCall(callId, "ask_user_question", { questions });
       });
@@ -22518,7 +22219,6 @@ describe("acp: model-independent", () => {
       const read = (id: string, path: string) => fakeGatewayToolCall(id, "read_file", { path });
       let stoppedSends = 0;
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Stopped rule probe");
         if (body.includes(notice)) {
           if (body.includes("child_read")) return finalText("continued turn complete");
           if (body.includes("repaired_read")) return read("child_read", join(sub, "child", "file.txt"));
@@ -24264,20 +23964,11 @@ describe("acp: model-independent", () => {
         const order = ["azure", "anthropic"];
         writeFileSync(join(root.home, ".fx", "settings.json"), JSON.stringify({ provider_order: order, provider_strict: strict }));
         const marker = join(root.workspace, "reviewed.txt");
-        let titleSent!: () => void;
-        const titled = new Promise<void>((resolve) => (titleSent = resolve));
         let calls = 0;
         const gateway = startDynamicFakeGateway(async () => {
           calls += 1;
           if (calls > 1) return finalText("ACP_SIDE_ROUTING_DONE");
-          // The title goes out before the first reply.
-          await titled;
           return fakeShellRun("acp_side_routing_command", `printf reviewed > ${JSON.stringify(marker)}`);
-        }, {
-          titleResponses: [() => {
-            titleSent();
-            return finalText("ACP Side Routing Title");
-          }],
         });
         try {
           client = await AcpClient.create({ cwd: root.workspace, env: fakeGatewayEnv(root, gateway) });
@@ -24292,7 +23983,6 @@ describe("acp: model-independent", () => {
           const agent = strict ? { order: undefined, only: order } : { order, only: undefined };
           const side = strict ? { order: undefined, only: order } : { order: undefined, only: undefined };
           expect(gateway.requests.map((request) => routing(request.body))).toEqual([agent, agent]);
-          expect(gateway.titleRequests.map((request) => routing(request.body))).toEqual([side]);
           expect(gateway.classifierRequests.map((request) => routing(request.body))).toEqual([side]);
           expect(client.stderr).toBe("");
         } finally {
@@ -25911,7 +25601,6 @@ describe("acp: model-independent", () => {
   // returns. Any later prompt waits for the call's exit code, then ends.
   const mcpCallGateway = (root: McpCallRoot, command: string) =>
     startDynamicFakeGateway(async (body) => {
-      if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Title");
       const prompt = acpLatestPromptText(body);
       if (prompt.includes("START_COMMAND")) {
         if (body.includes('"toolCallId":"start_command"')) return finalText("COMMAND_STARTED");
@@ -25992,7 +25681,6 @@ describe("acp: model-independent", () => {
       // test has seen its question.
       const command = `${JSON.stringify(FX_BIN)} mcp call ${MCP_TOOL_NAME} '{"text":"again"}' > out.json 2> err.txt; echo $? > call.code`;
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Title");
         const prompt = acpLatestPromptText(body);
         if (prompt.includes("START_COMMAND")) {
           if (!body.includes('"toolCallId":"start_command"')) {
@@ -26144,7 +25832,6 @@ describe("acp: model-independent", () => {
       const commandA = `${fx} session info --json > a1.json; ${fx} session status A-MARK-1; while [ ! -f go ]; do sleep 0.1; done; ${fx} session info --json > a2.json 2> a2.err; echo $? > a2-info.code; ${fx} session status A-MARK-2 2>> a2.err; echo $? > a2.code`;
       const commandB = `${fx} session info --json > b.json; ${fx} session status B-MARK-1; echo $? > b.code`;
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Title");
         const prompt = acpLatestPromptText(body);
         if (prompt.includes("START_A")) {
           if (body.includes('"toolCallId":"start_a"')) return finalText("A_STARTED");
@@ -26229,7 +25916,6 @@ describe("acp: model-independent", () => {
         `${fx} session status PHASE-2; echo $? > phase2.code`,
       ].join("; ");
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Title");
         const prompt = acpLatestPromptText(body);
         if (prompt.includes("START_STATUS")) {
           if (body.includes('"toolCallId":"status_run"')) return finalText("RUN_YIELDED");
@@ -26285,7 +25971,6 @@ describe("acp: model-independent", () => {
       const fx = JSON.stringify(FX_BIN);
       let childTurns = 0;
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Title");
         if (!body.includes('"name":"subagent"')) {
           childTurns += 1;
           if (childTurns === 1) return fakeGatewayToolCall("child_command", "shell", { action: "run", command: `${fx} session status CHILD-MARK; echo $? > child.code` });
@@ -26338,7 +26023,6 @@ describe("acp: model-independent", () => {
       // The session's MCP tools give the command the bridge, with the experiment off.
       const root = mcpCallRoot("status-off", {});
       const gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return finalText("Title");
         if (body.includes('"toolCallId":"off_shell"')) return finalText("RAW_DONE");
         if (acpLatestPromptText(body).includes("RAW_STATUS")) {
           return fakeGatewayToolCall("off_shell", "shell", { action: "run", command: rawStatusCommand("RAW-WHILE-OFF") });
@@ -26362,11 +26046,6 @@ describe("acp: model-independent", () => {
     },
     TIMEOUT,
   );
-
-  // ACP asks the same gateway for a session title after the first prompt
-  // (`src/acp/prompt.zig`, `session_titles`), so the fake's request log holds
-  // side calls too: a turn is a request that is not a title call.
-  const isTitleCall = (body: string) => body.includes(TITLE_GENERATION_MARKER);
 
   // When `session/cancel` interrupts main's note turn, the subagent's
   // unanswered approval stays waiting until the next prompt answers or
@@ -26404,7 +26083,7 @@ describe("acp: model-independent", () => {
           });
           const sessionId = await startAutoSession(acp, true);
           sendPrompt(acp, 7501, "Start the writing subagent.");
-          const turns = () => gateway.requests.filter((request) => !isTitleCall(request.body));
+          const turns = () => gateway.requests;
           // Each of the three turns it needs, by content, so a title call that
           // arrives first cannot make an exact count unreachable.
           await waitForCondition("the parent's finished turn", () => turns().some((request) => request.body.includes("reload_approval_call")), TIMEOUT);
@@ -26513,7 +26192,7 @@ describe("acp: model-independent", () => {
         });
         const sessionId = await startAutoSession(acp, true);
         sendPrompt(acp, 7601, "Start both subagents.");
-        const turns = () => gateway.requests.filter((request) => !isTitleCall(request.body));
+        const turns = () => gateway.requests;
         // The parent's two calls and its turn after each, the writer's request,
         // and main's note turn, each by content.
         await waitForCondition("both subagents' requests", () => turns().filter((request) => !request.body.includes('"name":"subagent"')).length === 2, TIMEOUT);
@@ -30723,7 +30402,7 @@ test(
     const gateway = startDynamicFakeGateway(() => {
       requests += 1;
       return requests % 2 === 1 ? fakeGatewayToolCall(`notes_${requests}`, "read_file", { path: "notes.md" }) : finalText(`answer ${requests}`);
-    }, { titleResponses: [() => finalText("Pages chat")] });
+    });
     const env = { ...fakeGatewayEnv(root, gateway), FX_SOUND: "0" } as Record<string, string>;
     try {
       const writer = await AcpClient.create({ cwd: root.workspace, env });
@@ -30790,7 +30469,7 @@ test(
   "ACP history pages: an older page is answered while a session/prompt runs",
   async () => {
     const root = createIsolatedRoot("fx-acp-history-in-flight-");
-    const writerGateway = startDynamicFakeGateway(() => finalText("answer"), { titleResponses: [() => finalText("Busy chat")] });
+    const writerGateway = startDynamicFakeGateway(() => finalText("answer"));
     // The reader's model answer waits until the test lets it go.
     const held: { release?: () => void } = {};
     const heldGateway = startDynamicFakeGateway(async () => {
@@ -30849,7 +30528,6 @@ function startAcpFakeGoogle(options: { modelList?: object; refuseModelList?: boo
   const apiKey = "AIza-fake-acp-gemini-key";
   const modelRequests: Array<{ path: string; apiKey: string | null }> = [];
   const requests: Array<{ path: string; apiKey: string | null; model: string; thinkingLevel: string | null }> = [];
-  let titleCount = 0;
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -30866,14 +30544,6 @@ function startAcpFakeGoogle(options: { modelList?: object; refuseModelList?: boo
       if (request.method === "POST" && url.pathname === "/v1beta/interactions") {
         const body = await request.json() as any;
         const model = String(body?.model ?? "");
-        if (
-          model === "gemini-3.5-flash-lite" &&
-          typeof body?.system_instruction === "string" &&
-          body.system_instruction.includes("Generate a short title")
-        ) {
-          titleCount += 1;
-          return geminiText(model, `int_title_${titleCount}`, "Saved ACP Google Session");
-        }
         requests.push({
           path: url.pathname,
           apiKey: request.headers.get("x-goog-api-key"),

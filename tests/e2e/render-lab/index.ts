@@ -17,11 +17,9 @@ import { FX_BIN, REPO_ROOT, fxPaneEnvArgs } from "../../evals/eval-helpers";
 import { execFxSync } from "../fx-spawn";
 import { endPending, untilStopped } from "../fixtures/held-replies";
 import {
-  fakeGatewayTitleDefault,
   fxChildEnv,
   isVolatileTokenStatusRow,
   shellQuote,
-  TITLE_GENERATION_MARKER,
   TMUX_NO_CONFIG,
   tmux as testTmux,
 } from "../tmux-helpers";
@@ -1693,11 +1691,6 @@ function startLocalGatewayFixture(expectedPromptTail: string): LocalGatewayFixtu
     idleTimeout: 0,
     fetch: (request) => untilStopped(pending, (async () => {
       const url = new URL(request.url);
-      // Title generation side calls never count as scenario gateway traffic.
-      if (request.method === "POST" && url.pathname === LOCAL_GATEWAY_CHAT_PATH) {
-        const bodyPeek = await request.clone().text();
-        if (bodyPeek.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
-      }
       requests.push(`${request.method} ${url.pathname}`);
 
       if (request.method === "GET" && url.pathname === LOCAL_GATEWAY_MODELS_PATH) {
@@ -1798,7 +1791,6 @@ function startActiveToolGatewayFixture(): LocalGatewayFixture {
       const url = new URL(request.url);
       if (request.method === "POST" && url.pathname === LOCAL_GATEWAY_CHAT_PATH) {
         const bodyPeek = await request.clone().text();
-        if (bodyPeek.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
       }
       if (request.method === "GET" && url.pathname === LOCAL_GATEWAY_MODELS_PATH) {
         requests.push(`${request.method} ${url.pathname}`);
@@ -1884,7 +1876,6 @@ function startObservabilityGatewayFixture(
       const url = new URL(request.url);
       if (request.method === "POST" && url.pathname === LOCAL_GATEWAY_CHAT_PATH) {
         const bodyPeek = await request.clone().text();
-        if (bodyPeek.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
       }
       if (request.method === "GET" && url.pathname === LOCAL_GATEWAY_MODELS_PATH) {
         requests.push(`${request.method} ${url.pathname}`);

@@ -401,7 +401,6 @@ test("a resumed continuation whose commit fails after the close's mark stays ope
   let answerSecond = () => {};
   const secondAnswered = new Promise<void>((resolve) => (answerSecond = resolve));
   const gateway = helpers.startDynamicFakeGateway(async (body: string) => {
-    if (body.includes(helpers.TITLE_GENERATION_MARKER)) return helpers.fakeGatewayTitleDefault();
     if (!body.includes(prompt)) return helpers.fakeGatewayFinalText("UNRELATED");
     count += 1;
     if (count === 1) {

@@ -79,7 +79,7 @@ function makeRun(prefix: string, settings: object = {}): Run {
   const workspace = join(root, "workspace");
   mkdirSync(join(home, ".fx"), { recursive: true, mode: 0o700 });
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
-  writeFileSync(join(home, ".fx", "settings.json"), `${JSON.stringify({ session_titles: false, ...settings })}\n`, { mode: 0o600 });
+  writeFileSync(join(home, ".fx", "settings.json"), `${JSON.stringify({ ...settings })}\n`, { mode: 0o600 });
   return { root, home, workspace };
 }
 

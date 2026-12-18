@@ -22,7 +22,7 @@ async function trial(model: string, task: BaseCase, variant: "baseline" | "defau
     home = createEvalHome();
     const verify = setupCase(dir, task);
     const args = buildEvalArgs(task.prompt, timeoutSec, variant === "baseline" ? baseline : undefined);
-    args.splice(1, 0, "--config", "max_agent_steps=18", "--config", "session_titles=false");
+    args.splice(1, 0, "--config", "max_agent_steps=18");
     const start = performance.now();
     const run = await runFx(args, {
       cwd: join(dir, task.cwd ?? "."),

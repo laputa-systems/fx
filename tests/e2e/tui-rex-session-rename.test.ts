@@ -77,7 +77,7 @@ function createFixture(options: FixtureOptions = {}): Fixture {
     mkdirSync(workspace, { recursive: true });
     mkdirSync(rexBin, { recursive: true });
     // A model-written title would replace the first prompt's title later.
-    writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ session_titles: false, ...options.settings }));
+    writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ ...options.settings }));
     if (options.script !== null) {
       writeFileSync(join(rexBin, "rex"), options.script ?? fakeRexScript());
       chmodSync(join(rexBin, "rex"), 0o755);
@@ -164,9 +164,8 @@ async function waitForTrace(fixture: Fixture, needle: string, count = 1): Promis
 async function runChat(
   fixture: Fixture,
   steps: (session: TmuxSession) => Promise<void>,
-  titleResponses: Response[] = [],
 ): Promise<string> {
-  const gateway = startDynamicFakeGateway(() => fakeGatewayFinalText(ANSWER), { titleResponses });
+  const gateway = startDynamicFakeGateway(() => fakeGatewayFinalText(ANSWER));
   const session = await launchFx(fixture, gateway);
   try {
     await session.waitForStableComposer(15_000);

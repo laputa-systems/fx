@@ -120,7 +120,6 @@ pub const StartupState = struct {
     statusline_context: bool = false,
     statusline_session: bool = false,
     statusline_workspace: bool = false,
-    session_title_generation: bool = true,
     /// Resolved `rex_session_rename` preference.
     rex_session_rename: bool = true,
     /// Resolved `message_background` preference.
@@ -875,7 +874,6 @@ pub fn resolveSettings(alloc: Allocator, state: *StartupState, detailed: *const 
     state.statusline_context = settings.statusline_context orelse false;
     state.statusline_session = settings.statusline_session orelse false;
     state.statusline_workspace = settings.statusline_workspace orelse false;
-    state.session_title_generation = settings.session_titles orelse true;
     state.rex_session_rename = settings.rex_session_rename orelse true;
     state.message_background = settings.message_background orelse false;
     if (state.personal_shortcuts) |old| {

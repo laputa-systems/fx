@@ -5433,34 +5433,6 @@ function infoTitles(updates: any[]) {
   return updates.filter((u) => u.update?.sessionUpdate === "session_info_update").map((u) => u.update.title);
 }
 
-test("ACP keeps a generated title, and list and load show it after a restart", async () => {
-  const fixture = createFixture("fx-v2-acp-title-");
-  const gateway = startDynamicFakeGateway(() => fakeGatewayFinalText("ACP_TITLED_ANSWER"), {
-    titleResponses: [fakeGatewayFinalText("ACP Generated Title")],
-  });
-  let client: AcpRpc | undefined;
-  try {
-    client = await AcpRpc.start(fixture, gateway);
-    const id = (await client.ok("session/new", { cwd: fixture.workspace, mcpServers: [] })).sessionId;
-    await client.ok("session/prompt", { sessionId: id, ...acpPrompt("Name this conversation for me.") });
-    expect(infoTitles(client.updates)).toContain("ACP Generated Title");
-    expect(await client.close()).toBe(0);
-
-    client = await AcpRpc.start(fixture, gateway);
-    const listed = await client.ok("session/list", { cwd: fixture.workspace });
-    expect(listed.sessions.map((s: any) => [s.sessionId, s.title])).toEqual([[id, "ACP Generated Title"]]);
-    await client.ok("session/load", { sessionId: id, cwd: fixture.workspace, mcpServers: [] });
-    expect(infoTitles(client.updates)).toEqual(["ACP Generated Title"]);
-    expect(await client.close()).toBe(0);
-    client = undefined;
-    expectWholeLog(fixture, id);
-  } finally {
-    if (client) await client.kill();
-    gateway.stop();
-    rmSync(fixture.root, { recursive: true, force: true });
-  }
-}, TIMEOUT * 3);
-
 test("ACP lists by workspace: each cwd sees its own sessions, and no cwd sees all", async () => {
   const fixture = createFixture("fx-v2-acp-cwd-");
   const other = join(fixture.root, "other-workspace");

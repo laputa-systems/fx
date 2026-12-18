@@ -255,7 +255,6 @@ async function startRun(host: Host, kind: Kind, endTurn?: string): Promise<Run> 
       if (new URL(req.url).pathname === "/coding-agent/v1/models") {
         return Response.json({ data: [{ id: helpers.FAKE_GATEWAY_MODEL, type: "language", tags: ["tool-use"] }] });
       }
-      if (body.includes(helpers.TITLE_GENERATION_MARKER)) return helpers.fakeGatewayTitleDefault();
       if (req.method === "POST" && body.includes(run.prompt)) {
         if (!body.includes(CALL_ID)) return firstReply();
         if (endTurn !== undefined) return helpers.fakeGatewayFinalText(endTurn);

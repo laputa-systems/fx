@@ -16,7 +16,6 @@ const io_mod = @import("../shared/io.zig");
 const list_window = @import("../shared/list_window.zig");
 const session_catalog = @import("session_catalog.zig");
 const session_codec = @import("session_codec.zig");
-const session_title_generation = @import("session_title_generation.zig");
 const session_open_test_controls = @import("session_open_test_controls.zig");
 const test_providers = @import("../shared/test_providers.zig");
 const session_adapter = @import("session_adapter.zig");
@@ -1723,187 +1722,6 @@ test "the folder restart starts fx with the launch's flags and the mode the pers
     try std.testing.expectEqualStrings("--resume", bare_argv[1]);
 }
 
-pub const TitleGenerationLoad = struct {
-    task: ?*session_title_generation.Task = null,
-    /// The request a bare `/rename` started, which names the session again
-    /// from its newest messages. Kept apart from `task`, so neither request
-    /// drops the other.
-    rename_task: ?*session_title_generation.Task = null,
-    last: LastResult = .{},
-    /// The session whose title request started. The gate checks it, because
-    /// a first turn the next prompt interrupts reaches the history only after
-    /// that prompt starts (tests/tla/session_title/SessionTitle.tla
-    /// AtMostOneTitleRequest).
-    started_session_buf: [LastResult.max_session_bytes]u8 = undefined,
-    started_session_len: u8 = 0,
-
-    /// Final state of the most recent attempt, retained for diagnostics after
-    /// the task itself is destroyed. `detail` is a static string borrowed from
-    /// the task; the model and session id are copied into fixed buffers.
-    const LastResult = struct {
-        status: Status = .none,
-        reason: ?session_title_generation.FailureReason = null,
-        detail: []const u8 = "",
-        elapsed_ms: i64 = -1,
-        model_buf: [max_model_bytes]u8 = undefined,
-        model_len: u8 = 0,
-        session_buf: [max_session_bytes]u8 = undefined,
-        session_len: u8 = 0,
-
-        const max_model_bytes = 128;
-        const max_session_bytes = 64;
-
-        pub fn model(self: *const LastResult) []const u8 {
-            return self.model_buf[0..self.model_len];
-        }
-
-        pub fn sessionId(self: *const LastResult) []const u8 {
-            return self.session_buf[0..self.session_len];
-        }
-
-        fn copyIds(self: *LastResult, session_id: []const u8, title_model: []const u8) void {
-            const model_len: u8 = @intCast(@min(title_model.len, max_model_bytes));
-            @memcpy(self.model_buf[0..model_len], title_model[0..model_len]);
-            self.model_len = model_len;
-            const session_len: u8 = @intCast(@min(session_id.len, max_session_bytes));
-            @memcpy(self.session_buf[0..session_len], session_id[0..session_len]);
-            self.session_len = session_len;
-        }
-    };
-
-    pub const Status = enum { none, installed, dropped, failed };
-
-    pub fn deinit(self: *TitleGenerationLoad) void {
-        if (self.task) |task| {
-            debug_trace.logf("session", "event=title_generation_dropped reason=deinit", .{});
-            dropTask(task);
-        }
-        self.dropRename("deinit");
-        self.* = .{};
-    }
-
-    /// Frees a request whose answer no one takes: at once when it ended or
-    /// never started, and otherwise it is cancelled and goes to `handed_off`,
-    /// so the input loop never waits for its model call (R2.1).
-    fn dropTask(task: *session_title_generation.Task) void {
-        if (task.thread == null or task.isDone()) return task.destroy();
-        task.cancel();
-        handed_off.takeTask(&task.hand_off, null, &title_hand_off_ops);
-    }
-
-    const title_hand_off_ops: HandOff.Ops = .{ .ended = titleEnded, .free = titleFree };
-
-    fn titleEnded(link: *HandOff) bool {
-        const task: *session_title_generation.Task = @alignCast(@fieldParentPtr("hand_off", link));
-        return task.isDone();
-    }
-
-    fn titleFree(link: *HandOff) void {
-        const task: *session_title_generation.Task = @alignCast(@fieldParentPtr("hand_off", link));
-        task.destroy();
-    }
-
-    pub fn requestStop(self: *TitleGenerationLoad) void {
-        if (self.task) |task| task.cancel();
-        if (self.rename_task) |task| task.cancel();
-    }
-
-    /// Holds the task a bare `/rename` spawned; the caller checks first that
-    /// none runs (`rename_task == null`).
-    pub fn startRename(self: *TitleGenerationLoad, task: *session_title_generation.Task) void {
-        std.debug.assert(self.rename_task == null);
-        self.rename_task = task;
-    }
-
-    /// Cancels and frees a `/rename` request that has not been applied, such
-    /// as when the person types a title of their own first.
-    pub fn dropRename(self: *TitleGenerationLoad, reason: []const u8) void {
-        const task = self.rename_task orelse return;
-        debug_trace.logf("session", "event=title_rename_dropped reason={s} session={s}", .{ reason, task.session_id });
-        self.rename_task = null;
-        dropTask(task);
-    }
-
-    pub fn takeCompletedRename(self: *TitleGenerationLoad) ?*session_title_generation.Task {
-        const task = self.rename_task orelse return null;
-        if (!task.isDone()) return null;
-        self.rename_task = null;
-        return task;
-    }
-
-    pub fn start(self: *TitleGenerationLoad, task: *session_title_generation.Task) void {
-        if (self.task) |old| {
-            debug_trace.logf("session", "event=title_generation_dropped reason=superseded session={s}", .{old.session_id});
-            dropTask(old);
-        }
-        self.task = task;
-        self.recordStarted(task.session_id);
-    }
-
-    /// Whether `session_id` already started a title request.
-    pub fn startedFor(self: *const TitleGenerationLoad, session_id: []const u8) bool {
-        return self.started_session_len > 0 and
-            std.mem.eql(u8, self.started_session_buf[0..self.started_session_len], session_id);
-    }
-
-    fn recordStarted(self: *TitleGenerationLoad, session_id: []const u8) void {
-        if (session_id.len == 0 or session_id.len > self.started_session_buf.len) {
-            debug_trace.logf("session", "event=title_generation_start_unrecorded reason=session_id_len len={d}", .{session_id.len});
-            self.started_session_len = 0;
-            return;
-        }
-        @memcpy(self.started_session_buf[0..session_id.len], session_id);
-        self.started_session_len = @intCast(session_id.len);
-    }
-
-    pub fn recordSpawnFailure(self: *TitleGenerationLoad, session_id: []const u8, model: []const u8, err: anyerror) void {
-        self.recordStarted(session_id);
-        var last = LastResult{
-            .status = .failed,
-            .reason = .spawn_failed,
-            .detail = @errorName(err),
-            .elapsed_ms = 0,
-        };
-        last.copyIds(session_id, model);
-        self.last = last;
-    }
-
-    /// Snapshots a finished task's outcome before the caller destroys it.
-    pub fn recordFinished(self: *TitleGenerationLoad, task: *session_title_generation.Task) void {
-        var last = LastResult{
-            .status = switch (task.status) {
-                .generated => .installed,
-                .pending, .unavailable => .failed,
-            },
-            .elapsed_ms = if (task.started_at_ms > 0 and task.finished_at_ms >= task.started_at_ms)
-                task.finished_at_ms - task.started_at_ms
-            else
-                -1,
-        };
-        if (task.status == .unavailable) {
-            last.reason = task.failure_reason;
-            last.detail = task.failure_detail;
-        }
-        last.copyIds(task.session_id, task.model);
-        self.last = last;
-    }
-
-    /// Marks that a generated title was dropped while being applied.
-    pub fn recordDropped(self: *TitleGenerationLoad, reason: session_title_generation.FailureReason, detail: []const u8) void {
-        if (self.last.status != .installed) return;
-        self.last.status = .dropped;
-        self.last.reason = reason;
-        self.last.detail = detail;
-    }
-
-    pub fn takeCompleted(self: *TitleGenerationLoad) ?*session_title_generation.Task {
-        const task = self.task orelse return null;
-        if (!task.isDone()) return null;
-        self.task = null;
-        return task;
-    }
-};
-
 pub fn resumePageLimitForRows(rows: u16) usize {
     // Fill the resume screen: terminal rows minus the composer/divider/hint
     // chrome (4), the menu header (1), the top gap (1), and a trailing
@@ -2820,7 +2638,6 @@ pub const Persistence = struct {
     /// The last save-failure notice written to the transcript, so a switch
     /// can carry it when no frame painted it yet.
     written_save_failure: ?WrittenSaveFailure = null,
-    title_generation: TitleGenerationLoad = .{},
     degraded_warning_emitted: bool = false,
     pending_cancelled_command: ?PendingCancelledCommand = null,
     /// Where the older compaction cycles Ctrl+O read start in the session log
@@ -2865,7 +2682,7 @@ pub const Persistence = struct {
     /// in a static release-binary template.
     pub fn initInto(storage: *Persistence) void {
         comptime {
-            if (@typeInfo(Persistence).@"struct".field_names.len != 57) {
+            if (@typeInfo(Persistence).@"struct".field_names.len != 56) {
                 @compileError("update Persistence.initInto for the changed field set");
             }
         }
@@ -2907,7 +2724,6 @@ pub const Persistence = struct {
         storage.switch_dropped_unconfirmed_prompts = 0;
         storage.switch_deferred_save_failure = null;
         storage.written_save_failure = null;
-        storage.title_generation = .{};
         storage.degraded_warning_emitted = false;
         storage.pending_cancelled_command = null;
         storage.transcript_archive_boundaries = .{};
@@ -3042,7 +2858,6 @@ pub const Persistence = struct {
         self.session_picker_open.deinit();
         if (catalog == .free) self.session_picker_cache.deinit();
         self.fork_menu.close(alloc);
-        self.title_generation.deinit();
         // Before the store, which the readers read through: a read that
         // still runs takes the store with it (`handed_off`).
         self.transcript_archive_read.deinit();
@@ -3413,15 +3228,6 @@ const CloseTestHold = struct {
         defer letGo();
         const until = io_mod.awakeMilliTimestamp() + hold_ms;
         while (input_loop_guard.reportCountForTest() == seen and io_mod.awakeMilliTimestamp() < until) std.atomic.spinLoopHint();
-    }
-
-    const agent_stream_provider = @import("../agent/stream_provider.zig");
-
-    /// A title provider whose request holds while armed, then fails.
-    fn heldTitleStream(_: ?*anyopaque, _: Allocator, request: agent_stream_provider.ModelRequest) anyerror!agent_stream_provider.Result {
-        try request.admission.admit();
-        pause();
-        return error.Cancelled;
     }
 };
 
@@ -4781,128 +4587,4 @@ test "joining a picker listing on the input loop is reported while it runs, and 
     ended.deinit();
     input_loop_guard.leave();
     try std.testing.expectEqual(reports + 1, input_loop_guard.reportCountForTest());
-}
-
-fn startHeldTitleRequest() !*session_title_generation.Task {
-    const task = try session_title_generation.Task.create(.{
-        .session_id = "session-1",
-        .model = "test/title",
-        .prompt_excerpt = "fix the renderer",
-        .api_key = "key",
-        .stream_provider = .{ .stream_fn = CloseTestHold.heldTitleStream },
-    });
-    errdefer task.destroy();
-    try task.spawn();
-    return task;
-}
-
-/// A title load for a test whose title requests hold until it lets them go.
-/// A test defers `end` right after `begin`.
-const HeldTitles = struct {
-    load: TitleGenerationLoad = .{},
-
-    fn begin() HeldTitles {
-        CloseTestHold.arm();
-        return .{};
-    }
-
-    /// Lets the held requests go and ends the load, then awaits what it
-    /// handed off, so no request outlives its test on any path.
-    fn end(self: *HeldTitles) void {
-        CloseTestHold.letGo();
-        self.load.deinit();
-        awaitHandedOffTasks(null);
-    }
-};
-
-test "a title test that fails while its request holds still awaits the request it handed off" {
-    if (comptime builtin.single_threaded) return error.SkipZigTest;
-    const FailsWhileHeld = struct {
-        fn run() !void {
-            var held: HeldTitles = .begin();
-            defer held.end();
-            held.load.start(try startHeldTitleRequest());
-            CloseTestHold.waitInside();
-            return error.TestFailedWhileHeld;
-        }
-    };
-    // So a failure here leaves no task for the tests after this one.
-    defer awaitHandedOffTasks(null);
-    try std.testing.expectError(error.TestFailedWhileHeld, FailsWhileHeld.run());
-    try std.testing.expectEqual(@as(usize, 0), handedOffTasksForTest());
-}
-
-test "closing an agent while its title request runs returns at once, and the request goes once it ended" {
-    if (comptime builtin.single_threaded) return error.SkipZigTest;
-    var held: HeldTitles = .begin();
-    defer held.end();
-    const titles = &held.load;
-
-    titles.start(try startHeldTitleRequest());
-    CloseTestHold.waitInside();
-
-    const reports = input_loop_guard.reportCountForTest();
-    input_loop_guard.enter();
-    titles.deinit();
-    input_loop_guard.leave();
-    try std.testing.expectEqual(reports, input_loop_guard.reportCountForTest());
-    try std.testing.expect(titles.task == null);
-    try std.testing.expectEqual(@as(u32, 1), CloseTestHold.inside.load(.seq_cst));
-    try std.testing.expectEqual(@as(usize, 1), handedOffTasksForTest());
-
-    CloseTestHold.letGo();
-    awaitHandedOffTasks(null);
-    try std.testing.expectEqual(@as(usize, 0), handedOffTasksForTest());
-}
-
-test "the person's own title drops a running bare /rename at once, and the request goes once it ended" {
-    if (comptime builtin.single_threaded) return error.SkipZigTest;
-    var held: HeldTitles = .begin();
-    defer held.end();
-    const titles = &held.load;
-
-    titles.startRename(try startHeldTitleRequest());
-    CloseTestHold.waitInside();
-
-    const reports = input_loop_guard.reportCountForTest();
-    input_loop_guard.enter();
-    titles.dropRename("person_named");
-    input_loop_guard.leave();
-    try std.testing.expectEqual(reports, input_loop_guard.reportCountForTest());
-    try std.testing.expect(titles.rename_task == null);
-    try std.testing.expectEqual(@as(u32, 1), CloseTestHold.inside.load(.seq_cst));
-    try std.testing.expectEqual(@as(usize, 1), handedOffTasksForTest());
-
-    CloseTestHold.letGo();
-    awaitHandedOffTasks(null);
-    try std.testing.expectEqual(@as(usize, 0), handedOffTasksForTest());
-}
-
-test "a new title request drops the running one at once, and that request goes once it ended" {
-    if (comptime builtin.single_threaded) return error.SkipZigTest;
-    var held: HeldTitles = .begin();
-    defer held.end();
-    const titles = &held.load;
-
-    titles.start(try startHeldTitleRequest());
-    CloseTestHold.waitInside();
-    const unstarted = try session_title_generation.Task.create(.{
-        .session_id = "session-2",
-        .model = "test/title",
-        .prompt_excerpt = "fix the renderer",
-        .stream_provider = .{ .stream_fn = CloseTestHold.heldTitleStream },
-    });
-
-    const reports = input_loop_guard.reportCountForTest();
-    input_loop_guard.enter();
-    titles.start(unstarted);
-    input_loop_guard.leave();
-    try std.testing.expectEqual(reports, input_loop_guard.reportCountForTest());
-    try std.testing.expect(titles.task == unstarted);
-    try std.testing.expectEqual(@as(u32, 1), CloseTestHold.inside.load(.seq_cst));
-    try std.testing.expectEqual(@as(usize, 1), handedOffTasksForTest());
-
-    CloseTestHold.letGo();
-    awaitHandedOffTasks(null);
-    try std.testing.expectEqual(@as(usize, 0), handedOffTasksForTest());
 }

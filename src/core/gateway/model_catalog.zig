@@ -303,8 +303,7 @@ fn fetchWithPublicFallbackUntraced(
             var failure = first_failure;
             // A 401 can mean only that this token is stale: another fx process
             // may have refreshed the shared sign-in. Try the renewed token once
-            // before the public list (tests/tla/session_title/SessionTitle.tla
-            // CatalogFallsBackOnlyWhenUnrecoverable).
+            // before the public list.
             if (renewedAccess(attempt, failure)) |renewed| {
                 attempt.access = renewed;
                 const retried = provider.fetch(alloc, attempt) catch

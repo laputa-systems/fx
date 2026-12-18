@@ -59,7 +59,6 @@ const mcp_tool_words = @import("../mcp/tool_words.zig");
 const captured_command = @import("../tooling/captured_command.zig");
 const tool_result_errors = @import("../tooling/tool_result_errors.zig");
 const session_display_metadata = @import("../session/session_display_metadata.zig");
-const session_title_generation = @import("../session/session_title_generation.zig");
 const session_adapter = @import("../session/session_adapter.zig");
 const resume_folder = @import("../session/resume_folder.zig");
 const turn_capture = @import("../workspace/turn_capture.zig");
@@ -103,7 +102,6 @@ pub const ResumeHandoffIntent = session_persistence.ResumeHandoffIntent;
 pub const SessionPicker = session_persistence.SessionPicker;
 const SessionPickerCatalogCache = session_persistence.SessionPickerCatalogCache;
 const SessionPickerLoad = session_persistence.SessionPickerLoad;
-const TitleGenerationLoad = session_persistence.TitleGenerationLoad;
 const PendingCancelledCommand = session_persistence.PendingCancelledCommand;
 pub const Persistence = session_persistence.Persistence;
 pub const FolderRelaunch = session_persistence.FolderRelaunch;
@@ -5317,334 +5315,6 @@ pub fn Runtime(comptime App: type) type {
             try setCachedSessionTitle(app, agent, display.title);
         }
 
-        /// Starts background title generation for a fresh session on the first
-        /// user prompt submit. Fire-and-forget: every gate failure is a silent
-        /// no-op because the locally derived title remains in place. The
-        /// generated title is applied by `pollSessionTitleGeneration`.
-        pub fn maybeStartSessionTitleGeneration(app: *App, agent: *AppAgent, prompt: []const u8) void {
-            if (comptime !agents.hasAgentField(App, "session_persistence")) return;
-            if (comptime !@hasField(App, "session_title_generation")) return;
-            if (comptime !agents.hasAgentField(App, "session_title")) return;
-            if (comptime !agents.hasAgentField(App, "session")) return;
-            if (comptime !@hasField(App, "auth")) return;
-            if (comptime !@hasDecl(App, "agentStreamProvider")) return;
-            if (comptime !@hasDecl(App, "sessionTitleModel")) return;
-            if (comptime !provider_runtime.supported(App)) return;
-
-            const excerpt = session_title_generation.promptExcerpt(prompt) orelse return;
-            const title_model = titleModelFor(app, agent, app.sessionTitleModel(agent));
-            const session_id = activeSessionId(agent) orelse return;
-            const gate: session_title_generation.Gate = .{
-                .setting_enabled = app.session_title_generation,
-                .provider_supports_titles = title_model != null,
-                .session_untitled = agent.session_title.items.len == 0 and
-                    agent.session.agent.history.items.len == 0,
-                .recovery_replay = false,
-                .task_running = agent.session_persistence.title_generation.task != null,
-                .title_started = agent.session_persistence.title_generation.startedFor(session_id),
-            };
-            if (!session_title_generation.shouldGenerate(gate)) {
-                var without_record = gate;
-                without_record.title_started = false;
-                if (session_title_generation.shouldGenerate(without_record)) {
-                    debug_trace.logf("session", "event=title_generation_skipped reason=already_started session={s}", .{session_id});
-                }
-                return;
-            }
-
-            switch (spawnTitleTask(app, agent, session_id, title_model.?, excerpt, .first_prompt)) {
-                .spawned => |task| agent.session_persistence.title_generation.start(task),
-                .no_sign_in => return,
-                .failed => |err| agent.session_persistence.title_generation.recordSpawnFailure(session_id, title_model.?, err),
-            }
-        }
-
-        const TitleSpawn = union(enum) {
-            spawned: *session_title_generation.Task,
-            /// The app holds no sign-in, or one that `agent`'s provider does
-            /// not take.
-            no_sign_in,
-            failed: anyerror,
-        };
-
-        /// Starts one background title request for `agent`'s session. The app
-        /// holds one sign-in for all its instances, so the request goes out
-        /// only with a sign-in that `agent`'s provider takes (R4.8), and with
-        /// the session's AI Gateway routing.
-        fn spawnTitleTask(
-            app: *App,
-            agent: *AppAgent,
-            session_id: []const u8,
-            title_model: []const u8,
-            excerpt: []const u8,
-            source: session_title_generation.Source,
-        ) TitleSpawn {
-            const credential = app.auth.gatewayCredential() orelse return .no_sign_in;
-            const provider = provider_runtime.providerOf(app, agent);
-            if (!model_provider.authorizesCredential(provider, credential.source)) {
-                debug_trace.logf("session", "event=title_generation_skipped reason=sign_in_not_for_provider provider={t} source={t} session={s}", .{ provider, credential.source, session_id });
-                return .no_sign_in;
-            }
-
-            const routing: model_capabilities.GatewayRouting = if (comptime agents.hasAgentField(App, "worker")) routing: {
-                const settings = agent.worker.effectiveAgentTurnSettings();
-                break :routing .on(provider, settings.provider_order, settings.provider_strict);
-            } else .{};
-            const task = session_title_generation.Task.create(.{
-                .session_id = session_id,
-                .model = title_model,
-                .provider = provider,
-                .prompt_excerpt = excerpt,
-                .source = source,
-                .api_key = credential.api_key,
-                .gateway_team = credential.gateway_team,
-                .account_id = app.auth.accountId(),
-                .credential_source = credential.source,
-                .reads_shared_sign_in = true,
-                .stream_provider = app.agentStreamProvider(agent),
-                .gateway_routing = routing,
-                .trace_chat = traceChatOf(app, agent),
-            }) catch |err| return .{ .failed = err };
-            task.spawn() catch |err| {
-                debug_trace.logf("session", "event=title_generation result=unavailable reason=spawn err={s}", .{@errorName(err)});
-                task.destroy();
-                return .{ .failed = err };
-            };
-            return .{ .spawned = task };
-        }
-
-        /// What a bare `/rename` did.
-        pub const TitleRenameStart = union(enum) {
-            started,
-            already_running,
-            /// The chat holds no message with text yet.
-            nothing_to_name,
-            no_session,
-            /// Why fx cannot ask the title model, for a notice.
-            unavailable: []const u8,
-            /// The request could not start.
-            failed: anyerror,
-        };
-
-        /// Asks the title model, in the background, to name `agent`'s session
-        /// again from its newest messages. `pollSessionTitleGeneration`
-        /// applies the answer. The `session_titles` setting turns off only the
-        /// automatic first title: here the person asks for one.
-        pub fn startTitleRename(app: *App, agent: *AppAgent) !TitleRenameStart {
-            const unavailable_here: TitleRenameStart = .{ .unavailable = "fx can't ask a model for a title here" };
-            if (comptime !agents.hasAgentField(App, "session_persistence")) return unavailable_here;
-            if (comptime !agents.hasAgentField(App, "session")) return unavailable_here;
-            if (comptime !@hasField(App, "auth")) return unavailable_here;
-            if (comptime !@hasDecl(App, "agentStreamProvider")) return unavailable_here;
-            if (comptime !@hasDecl(App, "sessionTitleModel")) return unavailable_here;
-            if (comptime !provider_runtime.supported(App)) return unavailable_here;
-
-            if (agent.session_persistence.title_generation.rename_task != null) return .already_running;
-            const excerpt = try session_title_generation.recentMessagesExcerpt(app.alloc, agent.session.agent.history.items) orelse return .nothing_to_name;
-            defer app.alloc.free(excerpt);
-            const session_id = activeSessionId(agent) orelse return .no_session;
-            const title_model = titleModelFor(app, agent, app.sessionTitleModel(agent)) orelse
-                return .{ .unavailable = session_title_generation.no_title_model_text };
-            return switch (spawnTitleTask(app, agent, session_id, title_model, excerpt, .recent_messages)) {
-                .spawned => |task| started: {
-                    agent.session_persistence.title_generation.startRename(task);
-                    debug_trace.logf("session", "event=title_rename_started session={s}", .{session_id});
-                    break :started .started;
-                },
-                .no_sign_in => .{ .unavailable = session_title_generation.needs_sign_in_text },
-                .failed => |err| .{ .failed = err },
-            };
-        }
-
-        /// The provider's title model, or a Token Pass model when the team
-        /// has Token Pass and the agent's AI Gateway model is a Token Pass
-        /// model.
-        fn titleModelFor(app: *App, agent: *AppAgent, provider_title_model: ?[]const u8) ?[]const u8 {
-            const default_model = provider_title_model orelse return null;
-            if (comptime !provider_runtime.supported(App)) return default_model;
-            if (provider_runtime.providerOf(app, agent) != .gateway) return default_model;
-            return token_pass_team.modelForSideCall(.title, provider_runtime.modelOf(app, agent), default_model);
-        }
-
-        /// Applies `agent`'s finished title requests on the main loop: the one a
-        /// bare `/rename` asked for and the session's first. Returns true when
-        /// the session title changed.
-        pub fn pollSessionTitleGeneration(app: *App, agent: *AppAgent) !bool {
-            const renamed = try applyTitleRename(app, agent);
-            const generated = try applyGeneratedTitle(app, agent);
-            return renamed or generated;
-        }
-
-        fn recordTitleReply(agent: *AppAgent, task: *session_title_generation.Task) void {
-            const reply = task.takeReply() orelse return;
-            if (comptime !agents.hasAgentField(App, "session_persistence")) return;
-            const active_id = activeSessionId(agent) orelse {
-                debug_trace.logf("session", "event=title_usage_not_saved reason=no_active_session surface=app session={s}", .{task.session_id});
-                return;
-            };
-            if (!std.mem.eql(u8, active_id, task.session_id)) {
-                debug_trace.logf("session", "event=title_usage_not_saved reason=session_changed surface=app session={s}", .{task.session_id});
-                return;
-            }
-            agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
-            defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
-            session_sink.SessionSink.ofLog(agent.session_persistence.v2).replyUsage(reply) catch |err| {
-                debug_trace.logf("session", "event=title_usage_record_failed surface=app err={s}", .{@errorName(err)});
-            };
-        }
-
-        /// Saves the title a bare `/rename` asked for as the person's own, so a
-        /// generated first title never replaces it, or keeps the old title and
-        /// says why.
-        fn applyTitleRename(app: *App, agent: *AppAgent) !bool {
-            if (comptime !agents.hasAgentField(App, "session_persistence")) return false;
-            if (comptime !agents.hasAgentField(App, "session_title")) return false;
-            const task = agent.session_persistence.title_generation.takeCompletedRename() orelse return false;
-            defer task.destroy();
-            recordTitleReply(agent, task);
-            // An answer for another session, title or failure, says nothing
-            // about the one on screen now.
-            const active_id = activeSessionId(agent) orelse "";
-            if (!std.mem.eql(u8, active_id, task.session_id)) {
-                debug_trace.logf("session", "event=title_rename_apply result=dropped reason=session_changed session={s}", .{task.session_id});
-                return false;
-            }
-            const title = task.takeTitle() orelse {
-                debug_trace.logf("session", "event=title_rename_apply result=unavailable session={s}", .{task.session_id});
-                try writeTitleRenameKept(app, agent, task.failure_reason orelse .spawn_failed, task.failure_detail);
-                return false;
-            };
-            defer std.heap.c_allocator.free(title);
-            renameActiveSession(app, agent, title) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.EmptyTitle, error.TitleTooLong, error.InvalidTitle, error.MultilineTitle => {
-                    try writeTitleRenameKept(app, agent, .unsanitizable, "");
-                    return false;
-                },
-                error.NoActiveSession => {
-                    try writeTitleRenameKept(app, agent, .no_active_session, "");
-                    return false;
-                },
-                else => {
-                    // The title is set for this process; only the save failed.
-                    debug_trace.logf("session", "event=title_rename_apply result=unsaved session={s} err={s}", .{ task.session_id, @errorName(err) });
-                    const notice = try app.alloc.print("renamed for this process but not saved ({s})", .{@errorName(err)});
-                    defer app.alloc.free(notice);
-                    try writeTitleRenameNotice(app, agent, .warning, notice);
-                    return true;
-                },
-            };
-            debug_trace.logf("session", "event=title_rename_apply result=installed session={s}", .{task.session_id});
-            const notice = try app.alloc.print("renamed to \"{s}\"", .{cachedSessionTitle(agent) orelse title});
-            defer app.alloc.free(notice);
-            try writeTitleRenameNotice(app, agent, .neutral, notice);
-            return true;
-        }
-
-        /// `kept "<title>": <why> (<detail>)`, for a bare `/rename` that gave no
-        /// new title.
-        fn writeTitleRenameKept(app: *App, agent: *AppAgent, reason: session_title_generation.FailureReason, detail: []const u8) !void {
-            try writeTitleRenameKeptText(app, agent, session_title_generation.failureText(reason), detail);
-        }
-
-        fn writeTitleRenameKeptText(app: *App, agent: *AppAgent, why: []const u8, detail: []const u8) !void {
-            var notice: std.Io.Writer.Allocating = .init(app.alloc);
-            defer notice.deinit();
-            if (cachedSessionTitle(agent)) |current| {
-                try notice.writer.print("kept \"{s}\": {s}", .{ current, why });
-            } else {
-                try notice.writer.print("kept the current title: {s}", .{why});
-            }
-            if (detail.len > 0) try notice.writer.print(" ({s})", .{detail});
-            try writeTitleRenameNotice(app, agent, .warning, notice.written());
-        }
-
-        /// Says what a bare `/rename` did as it starts, so the person sees at
-        /// once that fx is working on it (R2.1).
-        pub fn announceTitleRenameStart(app: *App, agent: *AppAgent, start: TitleRenameStart) !void {
-            switch (start) {
-                .started => try writeTitleRenameNotice(app, agent, .neutral, "naming the session from its recent messages…"),
-                .already_running => try writeTitleRenameNotice(app, agent, .neutral, "already naming the session"),
-                .nothing_to_name => try writeTitleRenameNotice(app, agent, .neutral, session_title_generation.nothing_to_name_text),
-                .no_session => try writeTitleRenameNotice(app, agent, .@"error", "no active session to rename"),
-                .unavailable => |why| try writeTitleRenameKeptText(app, agent, why, ""),
-                .failed => |err| try writeTitleRenameKept(app, agent, .spawn_failed, @errorName(err)),
-            }
-        }
-
-        /// A `/rename` result shows on the screen of the agent it renamed; on
-        /// another screen it would read as that agent's.
-        fn writeTitleRenameNotice(app: *App, agent: *AppAgent, tone: types.NoticeTone, body: []const u8) !void {
-            if (comptime !@hasDecl(App, "writeDomainNotice")) return;
-            if (agents.screenAgentOf(app) != agent) {
-                debug_trace.logf("session", "event=title_rename_notice_skipped reason=agent_not_on_screen", .{});
-                return;
-            }
-            try app.writeDomainNotice(.{ .topic = "session", .tone = tone, .body = body }, true);
-            if (comptime @hasField(App, "shell")) app.shell.render_requests.request(.footer);
-        }
-
-        /// Applies a finished background first-title generation.
-        fn applyGeneratedTitle(app: *App, agent: *AppAgent) !bool {
-            if (comptime !agents.hasAgentField(App, "session_persistence")) return false;
-            if (comptime !agents.hasAgentField(App, "session_title")) return false;
-            if (comptime !agents.hasAgentField(App, "session")) return false;
-            const task = agent.session_persistence.title_generation.takeCompleted() orelse return false;
-            defer task.destroy();
-            agent.session_persistence.title_generation.recordFinished(task);
-            recordTitleReply(agent, task);
-            const title = task.takeTitle() orelse {
-                debug_trace.logf("session", "event=title_generation_apply result=unavailable session={s}", .{task.session_id});
-                return false;
-            };
-            defer std.heap.c_allocator.free(title);
-            const active_id = activeSessionId(agent) orelse {
-                debug_trace.logf("session", "event=title_generation_apply result=dropped reason=no_active_session", .{});
-                agent.session_persistence.title_generation.recordDropped(.no_active_session, "");
-                return false;
-            };
-            if (!std.mem.eql(u8, active_id, task.session_id)) {
-                debug_trace.logf(
-                    "session",
-                    "event=title_generation_apply result=dropped reason=session_changed session={s} active={s}",
-                    .{ task.session_id, active_id },
-                );
-                agent.session_persistence.title_generation.recordDropped(.session_changed, "");
-                return false;
-            }
-            var installed = false;
-            {
-                agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
-                defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
-                if (agent.session_persistence.v2) |v2| {
-                    installed = v2.installGeneratedTitle(agent.session.agent.history.items, title) catch |err| {
-                        debug_trace.logf(
-                            "session",
-                            "event=title_generation_apply result=failed session={s} err={s}",
-                            .{ task.session_id, @errorName(err) },
-                        );
-                        agent.session_persistence.title_generation.recordDropped(.install_failed, @errorName(err));
-                        return false;
-                    };
-                    if (!installed) {
-                        agent.session_persistence.title_generation.recordDropped(.user_title_present, "");
-                    }
-                } else {
-                    debug_trace.logf(
-                        "session",
-                        "event=title_generation_apply result=dropped reason=not_writable session={s}",
-                        .{task.session_id},
-                    );
-                    agent.session_persistence.title_generation.recordDropped(.not_writable, "");
-                }
-            }
-            if (!installed) return false;
-            try setCachedSessionTitle(app, agent, title);
-            invalidateSessionPickerCaches(agent);
-            debug_trace.logf("session", "event=title_generation_apply result=installed session={s}", .{task.session_id});
-            return true;
-        }
-
         pub const RenameError = session_display_metadata.TitleError || error{NoActiveSession};
 
         /// Renames the active session in memory and in session metadata.
@@ -5654,9 +5324,6 @@ pub fn Runtime(comptime App: type) type {
             const v2 = agent.session_persistence.v2 orelse return error.NoActiveSession;
 
             try setCachedSessionTitle(app, agent, title);
-            // The person's title wins over one a bare `/rename` still waits
-            // for, also when the save below fails.
-            agent.session_persistence.title_generation.dropRename("person_named");
 
             agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
             defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
@@ -5850,7 +5517,6 @@ pub fn Runtime(comptime App: type) type {
         pub fn requestPersistenceShutdown(agent: *AppAgent) void {
             agent.session_persistence.session_picker_load.requestStop();
             agent.session_persistence.session_picker_open.cancel("shutdown");
-            agent.session_persistence.title_generation.requestStop();
             if (comptime runtime_profile.allows(App, .durable_sessions)) {
                 agent.session_persistence.pending_input_restore.onSessionClosed();
             }
@@ -6812,9 +6478,7 @@ pub fn Runtime(comptime App: type) type {
             history: []const types.HistoryTurn,
             labels: *HistoricalSessionLabels,
         ) !session_adapter.Session.CycleVisit {
-            // Only a real title enters the cache: the fallback placeholder must
-            // not count as an existing title, or background title generation
-            // would consider the session already named and never run.
+            // Only a real title enters the cache: the fallback placeholder is not a title.
             if (display.present) try setCachedSessionTitle(app, agent, display.title);
             if (notice != .fork) try writeResumeNotice(app, sink, display, notice);
             const visit = try replayResumedHistoryToSink(app, agent, sink, history, labels);
@@ -8067,9 +7731,6 @@ pub fn Runtime(comptime App: type) type {
         }
 
         fn closeWritableSessionWithResumeHandoff(app: *App, agent: *AppAgent) ?ResumeHandoff {
-            // A bare `/rename` belongs to the session it names: it ends with
-            // it, so the next session can ask for its own.
-            agent.session_persistence.title_generation.dropRename("session_closed");
             // Clear worker hooks before taking write_mutex to keep lock order worker_mutex -> write_mutex.
             clearAcceptedInputHooks(agent);
             const handoff_intent = agent.session_persistence.resume_handoff_intent;
@@ -15905,141 +15566,6 @@ test "ensureCachedSessionTitle derives from the first prompt and then freezes" {
     // A fresh session clears it.
     Runtime(TestApp).clearCachedSessionTitle(&app, (&app).agent());
     try std.testing.expect(Runtime(TestApp).cachedSessionTitle((&app).agent()) == null);
-}
-
-const TitleGenerationFakeApp = struct {
-    alloc: Allocator,
-    workspace_root: []u8,
-    main_agent: struct {
-        session_title: std.ArrayList(u8) = .empty,
-        session: session_runtime.SessionRuntime = .{ .max_history_turns = 8 },
-        session_persistence: Persistence = .{},
-    } = .{},
-    session_title_generation: bool = true,
-    auth: TitleTestAuth = .{},
-    selected_model: std.ArrayList(u8) = .empty,
-    selected_provider: model_provider.ProviderId = .gateway,
-    stream_content: []const u8 = "Refactor the renderer loop",
-    stream_error: ?anyerror = null,
-
-    const TitleTestAuth = struct {
-        fn gatewayCredential(_: *const TitleTestAuth) ?@import("../auth/auth_runtime.zig").GatewayCredential {
-            return .{ .api_key = "test-key", .gateway_team = null, .source = .ai_gateway_api_key };
-        }
-
-        pub fn accountId(_: *const TitleTestAuth) ?[]const u8 {
-            return null;
-        }
-    };
-
-    fn init(alloc: Allocator, workspace_root: []const u8) !TitleGenerationFakeApp {
-        return .{
-            .alloc = alloc,
-            .workspace_root = try alloc.dupe(u8, workspace_root),
-        };
-    }
-
-    fn deinit(self: *TitleGenerationFakeApp) void {
-        self.agent().session_title.deinit(self.alloc);
-        self.selected_model.deinit(self.alloc);
-        self.agent().session.deinit(self.alloc);
-        self.agent().session_persistence.deinit(self.alloc);
-        // A title request still running went to the handed-off tasks, and its
-        // provider reads this app, so it ends first, as in `App.deinit`.
-        session_persistence.awaitHandedOffTasks(null);
-        self.alloc.free(self.workspace_root);
-    }
-
-    pub fn agentStreamProvider(self: *TitleGenerationFakeApp, _: anytype) @import("../agent/stream_provider.zig").Provider {
-        return .{ .context = self, .stream_fn = titleStream };
-    }
-
-    pub fn sessionTitleModel(_: *TitleGenerationFakeApp, _: anytype) ?[]const u8 {
-        return "test/title-model";
-    }
-
-    fn titleStream(raw: ?*anyopaque, _: Allocator, request: @import("../agent/stream_provider.zig").ModelRequest) anyerror!@import("../agent/stream_provider.zig").Result {
-        const self: *TitleGenerationFakeApp = @ptrCast(@alignCast(raw.?));
-        try std.testing.expectEqualStrings("test/title-model", request.model);
-        try std.testing.expectEqual(@as(usize, 1), request.messages.len);
-        if (self.stream_error) |err| return err;
-        try request.admission.admit();
-        return .{ .completed = .{ .completion = .{
-            .content = self.stream_content,
-            .finish_reason = .stop,
-        }, .ownership = .borrowed } };
-    }
-
-    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
-        return &self.main_agent;
-    }
-};
-
-/// Opens a new session for the title tests, as a first prompt finds it.
-fn initTitleTestSession(app: *TitleGenerationFakeApp, alloc: Allocator, root: []const u8) !void {
-    _ = try app.agent().session_persistence.adoptStore(alloc, try session_adapter.Store.openFromEnv(alloc));
-    var model = "test-model".*;
-    app.agent().session_persistence.v2 = try session_adapter.Session.create(alloc, app.agent().session_persistence.v2_store.?, root, .app, .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
-        .language = .literal("en"),
-        .permission_state = .{},
-    });
-}
-
-test "session title generation gates on setting, history, and prompt text" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try initTitleTestSession(&app, alloc, paths.workspace);
-
-    // No usable text: nothing starts.
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "   ");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task == null);
-
-    // Setting off: nothing starts.
-    app.session_title_generation = false;
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task == null);
-    app.session_title_generation = true;
-
-    // Existing history: nothing starts.
-    try app.agent().session.appendHistoryEntry(alloc, .{ .assistant = .{
-        .user = .{ .text = @constCast("earlier prompt") },
-        .assistant = @constCast("ok"),
-        .execution = .{},
-    } });
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task == null);
-}
-
-test "title generation load retains spawn failures and apply-time drops" {
-    var load: TitleGenerationLoad = .{};
-    defer load.deinit();
-
-    load.recordSpawnFailure("sess-123", "test/title-model", error.ThreadQuotaExceeded);
-    try std.testing.expectEqual(TitleGenerationLoad.Status.failed, load.last.status);
-    try std.testing.expectEqual(session_title_generation.FailureReason.spawn_failed, load.last.reason.?);
-    try std.testing.expectEqualStrings("ThreadQuotaExceeded", load.last.detail);
-    try std.testing.expectEqualStrings("test/title-model", load.last.model());
-    try std.testing.expectEqualStrings("sess-123", load.last.sessionId());
-
-    // Apply-time drops only rewrite a successful result.
-    load.recordDropped(.session_changed, "");
-    try std.testing.expectEqual(TitleGenerationLoad.Status.failed, load.last.status);
-
-    load.last.status = .installed;
-    load.recordDropped(.user_title_present, "");
-    try std.testing.expectEqual(TitleGenerationLoad.Status.dropped, load.last.status);
-    try std.testing.expectEqual(session_title_generation.FailureReason.user_title_present, load.last.reason.?);
 }
 
 test "terminal title shows the session title once cached and falls back to build and workspace" {

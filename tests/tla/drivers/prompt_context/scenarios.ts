@@ -24,7 +24,7 @@ export interface CapturedRequest {
   session: number;
   worktree: string;
   repo: string;
-  kind: "agent" | "title";
+  kind: "agent";
   /** When the driver wrote the record, after the session; arrival times are in activity.jsonl. */
   recordedAt: string;
   bodyFile: string;
@@ -43,7 +43,6 @@ export interface SessionRecord {
   stdoutFile: string;
   stderrFile: string;
   agentRequests: number;
-  titleRequests: number;
 }
 
 export interface Capture {
@@ -145,7 +144,7 @@ export async function collectObservations(ctx: RunContext): Promise<Capture> {
   const requests: CapturedRequest[] = [];
   const sessions: SessionRecord[] = [];
   let seq = 0;
-  const record = (session: number, worktree: string, kind: "agent" | "title", body: string, headers: Headers) => {
+  const record = (session: number, worktree: string, kind: "agent", body: string, headers: Headers) => {
     seq += 1;
     const bodyFile = join(artifacts, "requests", `${String(seq).padStart(3, "0")}-s${session}-${kind}.json`);
     writeFileSync(bodyFile, body, { mode: 0o600 });
@@ -207,11 +206,10 @@ export async function collectObservations(ctx: RunContext): Promise<Capture> {
     writeFileSync(stdoutFile, stdout, { mode: 0o600 });
     writeFileSync(stderrFile, stderr, { mode: 0o600 });
     for (const request of gateway.requests) record(plan.session, plan.worktree, "agent", request.body, request.headers);
-    for (const request of gateway.titleRequests) record(plan.session, plan.worktree, "title", request.body, request.headers);
     const session: SessionRecord = {
       session: plan.session, worktree: plan.worktree, repo: repoOf[plan.worktree]!, prompt: plan.prompt,
       exitCode, timedOut, stdoutFile, stderrFile,
-      agentRequests: gateway.requests.length, titleRequests: gateway.titleRequests.length,
+      agentRequests: gateway.requests.length,
     };
     sessions.push(session);
     log("fx_exit", { ...session });
@@ -383,7 +381,7 @@ export async function collectMidSession(ctx: RunContext, events?: readonly MidSe
       const stderrFile = join(artifacts, `${name}.stderr`);
       writeFileSync(stdoutFile, stdout, { mode: 0o600 });
       writeFileSync(stderrFile, stderr, { mode: 0o600 });
-      const kinds: ["agent" | "title", any[]][] = [["agent", gateway.requests], ["title", gateway.titleRequests]];
+      const kinds: ["agent", any[]][] = [["agent", gateway.requests]];
       for (const [kind, list] of kinds) {
         for (const request of list) {
           seq += 1;
@@ -406,7 +404,7 @@ export async function collectMidSession(ctx: RunContext, events?: readonly MidSe
       }
       const session: SessionRecord = {
         session: plan.session, worktree: "w1", repo: "r1", prompt: turn.prompt, exitCode, timedOut, stdoutFile, stderrFile,
-        agentRequests: gateway.requests.length, titleRequests: gateway.titleRequests.length,
+        agentRequests: gateway.requests.length,
       };
       sessions.push(session);
       log("fx_exit", { ...session, turn: index + 1, event: plan.event });

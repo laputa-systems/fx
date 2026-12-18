@@ -15,7 +15,7 @@ import { waitForCondition, waitForPath } from "./fixtures/shared-helpers";
 import { fxChildEnv, runFx } from "../evals/eval-helpers";
 import { LineQueue } from "./line-queue";
 import { savedText } from "./saved-sessions";
-import { fakeGatewayTitleDefault, TITLE_GENERATION_MARKER } from "./tmux-helpers";
+import { TITLE_GENERATION_MARKER } from "./tmux-helpers";
 import { bunSpawnFx, spawnFx } from "./fx-spawn";
 import { withoutCallDetails } from "./ask-tool-calls";
 
@@ -97,7 +97,6 @@ function startFakeGateway(
       }
       if (req.method !== "POST") return new Response("not found", { status: 404 });
       const body = await req.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
       requests.push({ body, headers: req.headers });
       return responses.shift() ?? new Response("unexpected request", { status: 500 });
     },

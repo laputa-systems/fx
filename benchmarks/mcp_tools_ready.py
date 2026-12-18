@@ -133,7 +133,7 @@ def run_one(binary, server_count, fixture_path, runtime_bin, keep_trace=False, t
         fx_home.mkdir(mode=0o700, parents=True)
         workspace.mkdir()
         (fx_home / "settings.json").write_text(
-            json.dumps({"provider": "gateway", "model": "openai/gpt-5", "max_agent_steps": 0, "session_titles": False})
+            json.dumps({"provider": "gateway", "model": "openai/gpt-5", "max_agent_steps": 0})
         )
 
         mcp_servers = {}

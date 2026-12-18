@@ -1157,7 +1157,6 @@ function startMonthlyAllowanceGemini(retryAfterSeconds: string) {
       if (request.method === "POST") {
         const body = await request.json();
         const instruction = typeof body.system_instruction === "string" ? body.system_instruction : "";
-        if (instruction.includes("Generate a short title")) return textReply(body.model, "int_monthly_title", "Monthly");
         modelRequests += 1;
       }
       return Response.json(monthlyAllowanceBody, { status: 429, headers: { "retry-after": retryAfterSeconds } });
@@ -1414,9 +1413,6 @@ test("auto-mode safety review on the Google plan route asks gemini-4-hydrogen wi
           args: { decision: "clear", rationale: "The user asked for this file." },
         });
       }
-      if (typeof body.system_instruction === "string" && body.system_instruction.includes("Generate a short title")) {
-        return textReply(body.model, "int_plan_title", "Plan review");
-      }
       turn += 1;
       if (turn === 1) {
         return functionCallReply({
@@ -1487,9 +1483,6 @@ test("after the safety review hits the plan's monthly allowance, fx sends Google
         reviews += 1;
         return Response.json(monthlyAllowanceBody, { status: 429, headers: { "retry-after": "86400" } });
       }
-      if (typeof body.system_instruction === "string" && body.system_instruction.includes("Generate a short title")) {
-        return textReply(body.model, "int_pause_title", "Pause");
-      }
       turnRequests += 1;
       if (turnRequests === 1) {
         return functionCallReply({
@@ -1549,9 +1542,6 @@ test("fx ask on the Google plan resends a 503 or 504 twice, 2 s and then 4 s lat
     async fetch(request) {
       if (request.method === "GET") return Response.json({ models: [] });
       const body = await request.json();
-      if (typeof body.system_instruction === "string" && body.system_instruction.includes("Generate a short title")) {
-        return textReply(body.model, "int_unavailable_title", "Unavailable");
-      }
       const status = statuses[Math.min(sentAtMs.length, statuses.length - 1)]!;
       sentAtMs.push(performance.now());
       const error =
@@ -1981,7 +1971,6 @@ for (const { close, draft, image: withImage } of [
           if (request.method !== "POST") return Response.json({ models: [] });
           const body = await request.json();
           const instruction = typeof body.system_instruction === "string" ? body.system_instruction : "";
-          if (instruction.includes("Generate a short title")) return textReply(body.model, "int_key_title", "Key");
           const sent = JSON.stringify(body);
           if (sent.includes("KEY_PROMPT_TASK")) {
             if (sent.includes("call_key_prompt")) return textReply(body.model, "int_key_main_done", "KEY_PROMPT_MAIN_DONE");
@@ -2150,7 +2139,6 @@ for (const choice of ["Open reviewer's screen", "Change model"] as const) {
           if (request.method !== "POST") return Response.json({ models: [] });
           const body = await request.json();
           const instruction = typeof body.system_instruction === "string" ? body.system_instruction : "";
-          if (instruction.includes("Generate a short title")) return textReply(body.model, "int_card_title", "Key");
           const sent = JSON.stringify(body);
           if (sent.includes("KEY_CARD_TASK")) {
             if (sent.includes("call_card_reviewer")) return textReply(body.model, "int_card_done", "KEY_CARD_MAIN_DONE");
@@ -2299,7 +2287,6 @@ tmuxTest(
         if (request.method !== "POST") return Response.json({ models: [] });
         const body = await request.json();
         const instruction = typeof body.system_instruction === "string" ? body.system_instruction : "";
-        if (instruction.includes("Generate a short title")) return textReply(body.model, "int_held_title", "Held");
         const sent = JSON.stringify(body);
         if (sent.includes("HELD_TURN_TASK")) {
           if (sent.includes("call_held_turn")) {
@@ -2435,7 +2422,6 @@ tmuxTest(
         if (request.method !== "POST") return Response.json({ models: [] });
         const body = await request.json();
         const instruction = typeof body.system_instruction === "string" ? body.system_instruction : "";
-        if (instruction.includes("Generate a short title")) return textReply(body.model, "int_tk_title", "Key");
         const sent = JSON.stringify(body);
         if (sent.includes("TRANSCRIPT_KEY_TASK")) {
           if (sent.includes("call_transcript_key")) {
@@ -3119,9 +3105,7 @@ for (const scenario of accountErrorCases) {
       expect(scrollback).toContain(failedPrompt);
       expect(scrollback).not.toContain("Resuming the interrupted request");
       expect(scrollback).not.toContain("Interrupted turn");
-      const sentSinceContinue = gemini.bodies
-        .slice(sentBeforeContinue)
-        .filter((body) => !body.includes("Generate a short title"));
+      const sentSinceContinue = gemini.bodies.slice(sentBeforeContinue);
       expect(sentSinceContinue.length).toBeGreaterThan(0);
       expect(sentSinceContinue.filter((body) => !body.includes("Say hello again"))).toEqual([]);
       expect(readFileSync(continued.stderrPath, "utf8")).toBe("");

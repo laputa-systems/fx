@@ -4255,7 +4255,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       beforeRead(first, opening, "index.txt"),
       beforeRead(second, update, "archive.txt"),
       fakeGatewayFinalText("The release shipped on Monday."),
-    ], { settings: { session_titles: false }, width: 100 });
+    ], { settings: {}, width: 100 });
     writeFileSync(join(root!, "workspace", "index.txt"), "See archive.txt");
     writeFileSync(join(root!, "workspace", "archive.txt"), "Shipped on Monday");
     try {
@@ -12672,7 +12672,6 @@ test.skipIf(!tmuxAvailable())("long command rows show their steps while running 
   const longCommand = `printf '${"x".repeat(60)}' && sleep 4 && printf '${tail}'`;
 
   const host = startDynamicFakeGateway((raw) => {
-    if (raw.includes("Generate a short title")) return fakeGatewayFinalText("reclip");
     if (hasToolResult(raw)) return fakeGatewayFinalText("RECLIP_LIVE_DONE");
     return fakeShellRun("reclip-live", longCommand);
   }, { classifierDecision: "clear" });
@@ -12806,7 +12805,6 @@ test.skipIf(!tmuxAvailable())("queued steering keeps every row above the thinkin
     let thinkingBeforeGate = false;
     let requests = 0;
     const host = startDynamicFakeGateway(async (raw) => {
-      if (raw.includes("Generate a short title")) return fakeGatewayFinalText("title");
       requests += 1;
       if (requests === 1) {
         const command = `touch ${started}; i=0; while [ ! -f ${gate} ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; echo SHELL_DONE`;
@@ -12960,7 +12958,6 @@ test.skipIf(!tmuxAvailable())("a message submitted while a turn runs stays visib
   };
   let reqCount = 0;
   const host = startDynamicFakeGateway(async (raw) => {
-    if (raw.includes("Generate a short title")) return fakeGatewayFinalText("title");
     reqCount += 1;
     if (reqCount === 2 && !existsSync(gate1)) yieldedEarly ??= "shell_1";
     if (reqCount === 3 && !existsSync(gate2)) yieldedEarly ??= "shell_2";
@@ -13145,7 +13142,6 @@ test.skipIf(!tmuxAvailable())("an answer streamed after provider-run searches re
   const encoder = new TextEncoder();
   const frame = (event: object) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
   const host = startDynamicFakeGateway((raw) => {
-    if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Provider search title");
     return new Response(new ReadableStream({
       async start(controller) {
         controller.enqueue(frame({ type: "text-delta", id: "intro", delta: "SEARCH_INTRO I will search recent benchmarks.\n" }));
@@ -13209,7 +13205,6 @@ test.skipIf(!tmuxAvailable())("a steer typed while a reply streams after a provi
   const frame = (event: object) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
   const turnBodies: string[] = [];
   const host = startDynamicFakeGateway((raw) => {
-    if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Provider search steer title");
     turnBodies.push(raw);
     if (turnBodies.length > 1) return fakeGatewayFinalText("STEERED_AFTER_SEARCH_DONE");
     return new Response(new ReadableStream({
@@ -13279,7 +13274,6 @@ test.skipIf(!tmuxAvailable())("a provider-run search after a refused call of the
   const encoder = new TextEncoder();
   const frame = (event: object) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
   const host = startDynamicFakeGateway((raw) => {
-    if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Refused search title");
     return new Response(new ReadableStream({
       async start(controller) {
         controller.enqueue(frame({ type: "tool-call", toolCallId: 123, toolName: "exa_search", input: { query: "REFUSED_FIRST" }, providerExecuted: true }));
@@ -13340,7 +13334,6 @@ test.skipIf(!tmuxAvailable())("a provider-run search after a call sent again und
   const frame = (event: object) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
   let replies = 0;
   const host = startDynamicFakeGateway((raw) => {
-    if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Sent again title");
     replies += 1;
     if (replies === 1) return fakeGatewayToolCall("dup_call", "read_file", { path: "a.txt" });
     if (replies === 2) return fakeGatewayFinalText("TURN_ONE_DONE");
@@ -13648,7 +13641,6 @@ test.skipIf(!tmuxAvailable())(
     });
     let calls = 0;
     const host = startDynamicFakeGateway((raw) => {
-      if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Next-frame reply");
       calls += 1;
       if (calls === 1) {
         return new Response(
@@ -13779,7 +13771,6 @@ test.skipIf(!tmuxAvailable())(
     const burstRows = Array.from({ length: 45 }, (_, i) => `BURST_ROW_${String(i + 1).padStart(2, "0")}`);
     let calls = 0;
     const host = startDynamicFakeGateway((raw) => {
-      if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Scrollback burst");
       calls += 1;
       if (calls === 1) return fakeGatewayFinalText(`${leadRows.join("\n")}\n\n`);
       return fakeGatewayFinalText(`${burstRows.join("\n")}\n\n`);
@@ -13915,7 +13906,6 @@ test.skipIf(!tmuxAvailable())("oversized paused code block shows received rows o
 
   let failAttempts = 0;
   const host = startDynamicFakeGateway((raw) => {
-    if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Stream end title");
     if (raw.includes("TURN3_CLEAN_PROMPT")) return fakeGatewayFinalText("NEXT_TURN_OK");
     if (raw.includes("TURN2_FAIL_PROMPT")) {
       failAttempts += 1;

@@ -7081,7 +7081,6 @@ describe.skipIf(SKIP)("oversized table and code block preview freeze", () => {
             const gates = [overflowGate, moreOverflowGate, closeGate];
 
             const gateway = startDynamicFakeGateway((raw) => {
-              if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Tall block title");
               if (raw.includes("SINGLE_DELIVERY_BASELINE")) {
                 return fakeGatewayFinalText(`${opener}${allRows}${closer}`);
               }
@@ -7247,7 +7246,6 @@ describe.skipIf(SKIP)("oversized table and code block preview freeze", () => {
 
       let turn = 0;
       const gateway = startDynamicFakeGateway((raw) => {
-        if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Edge cases title");
         turn += 1;
         if (turn === 1) {
           return createHeldSseResponse([firstTooTallCloseGate], async (send, finish, isClosed) => {
@@ -7441,7 +7439,6 @@ describe.skipIf(SKIP)("oversized table and code block preview freeze", () => {
         const rowGates = Array.from({ length: 97 }, () => createGate());
         let reqCount = 0;
         const gateway = startDynamicFakeGateway((raw) => {
-          if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Shrink title");
           reqCount += 1;
           if (reqCount === 2) return fakeGatewayFinalText(fullBlock);
           return createHeldSseResponse(rowGates, async (send, finish, isClosed) => {
@@ -7617,7 +7614,6 @@ describe.skipIf(SKIP)("oversized table and code block preview freeze", () => {
           const rowGates = Array.from({ length: cfg.rows + 1 }, () => createGate());
 
           const gateway = startDynamicFakeGateway((raw) => {
-            if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Cancel title");
             return createHeldSseResponse(rowGates, async (send, _finish, isClosed) => {
               send({ type: "text-delta", id: "esc_1", delta: opener });
               await rowGates[0]!.wait();

@@ -94,7 +94,7 @@ function solCatalogModel() {
 function writeProfileSettings(root: IsolatedRoot, settings: Record<string, unknown>) {
   writeFileSync(
     join(root.home, ".fx", "settings.json"),
-    `${JSON.stringify({ session_titles: false, ...settings })}\n`,
+    `${JSON.stringify({ ...settings })}\n`,
     { mode: 0o600 },
   );
 }

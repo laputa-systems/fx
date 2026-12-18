@@ -19,7 +19,6 @@ const TIMEOUT = 30_000;
 const MODEL = "gemini-4-hydrogen";
 /** The model fx picks on the Google route when none is saved or named. */
 const DEFAULT_MODEL = "gemini-4-hydrogen";
-const TITLE_MODEL = "gemini-3.5-flash-lite";
 const TEST_API_KEY = "AIza-fake-gemini-key-for-e2e-tests";
 
 type SseEvent = readonly [name: string, data: string | Record<string, unknown>];
@@ -145,14 +144,6 @@ function pieceOfKey(text: string, key: string): string | null {
   return null;
 }
 
-function isTitleGenerationRequest(body: any): boolean {
-  return (
-    body?.model === TITLE_MODEL &&
-    typeof body?.system_instruction === "string" &&
-    body.system_instruction.includes("Generate a short title")
-  );
-}
-
 const roots: string[] = [];
 const servers: Array<{ stop(closeActiveConnections?: boolean): void }> = [];
 
@@ -173,7 +164,6 @@ function createGeminiFixture(handler: FakeGeminiHandler, options: { modelList?: 
   writeFileSync(join(fxHome, "settings.json"), "{}\n");
 
   const requests: RecordedRequest[] = [];
-  const titleRequests: RecordedRequest[] = [];
   const allRequests: RecordedRequest[] = [];
   const modelListRequests: RecordedRequest[] = [];
 
@@ -206,10 +196,6 @@ function createGeminiFixture(handler: FakeGeminiHandler, options: { modelList?: 
         if (options.modelListStatus) return Response.json({ error: { code: options.modelListStatus, message: "list down" } }, { status: options.modelListStatus });
         return Response.json(options.modelList ?? FAKE_MODEL_LIST);
       }
-      if (isTitleGenerationRequest(body)) {
-        titleRequests.push(recorded);
-        return textTurnResponse("Saved Gemini Session", { interactionId: `int_title_${titleRequests.length}` });
-      }
       const index = requests.length;
       requests.push(recorded);
       return handler(recorded, index);
@@ -236,7 +222,7 @@ function createGeminiFixture(handler: FakeGeminiHandler, options: { modelList?: 
     FX_GATEWAY_CHAT_URL: undefined,
   };
 
-  return { root, home, fxHome, workspace, baseUrl, env, requests, titleRequests, allRequests, modelListRequests };
+  return { root, home, fxHome, workspace, baseUrl, env, requests, allRequests, modelListRequests };
 }
 
 /** The live model list fx reads before it chats; kept out of `requests`. */
@@ -1361,7 +1347,7 @@ describe("Google provider (Gemini API key)", () => {
       await session.sendText("/model carbon");
       await session.waitForText("Loading the model list to find carbon.", 5_000);
       await session.sendText("/resume");
-      await session.waitForPane((pane) => pane.includes("Saved Gemini Session") || pane.includes("save chat"), 10_000);
+      await session.waitForPane((pane) => pane.includes("save chat"), 10_000);
       await session.sendKeys("Enter");
       await session.waitForText("SAVED_OK", 10_000);
       await session.waitForPane((pane) => pane.replace(/\s+/g, " ").includes("Model not changed: the chat, provider, or sign-in changed before the model list loaded. Run /model carbon again."), 5_000);

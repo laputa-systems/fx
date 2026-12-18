@@ -3528,19 +3528,6 @@ pub fn Runtime(comptime App: type) type {
             return model_capabilities.effectiveEffortLabel(capabilities, &agent.effort);
         }
 
-        /// Applies every agent's finished title generation, shown or not, so
-        /// the agent list names a hidden agent by its title as soon as it
-        /// has one. Returns whether a title changed.
-        pub fn pollSessionTitles(app: *App) !bool {
-            const SessionRuntime = app_session_runtime.Runtime(App);
-            var changed = false;
-            if (firstOpen(app)) changed = try SessionRuntime.pollSessionTitleGeneration(app, &app.main_agent);
-            for (app.child_agents.items) |child| {
-                if (try SessionRuntime.pollSessionTitleGeneration(app, &child.agent)) changed = true;
-            }
-            return changed;
-        }
-
         /// Whether the first instance, kept in `main_agent`, still runs.
         pub fn firstOpen(app: anytype) bool {
             if (comptime !@hasField(App, "instances")) return true;

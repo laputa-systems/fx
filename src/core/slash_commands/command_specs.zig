@@ -886,7 +886,7 @@ pub const SlashPresentationCategory = enum {
 /// clients and `fx status --json` show them with a capital letter
 /// (`output_contracts.StatusSnapshot.native_acp_commands`).
 pub const compact_description = "summarize context into a fresh window";
-pub const rename_description = "rename the session, or name it again from recent messages";
+pub const rename_description = "rename the session";
 
 pub const SlashSpec = struct {
     kind: SlashKind,
@@ -2830,7 +2830,7 @@ test "slash completion ranks exact prefix and substring command matches" {
 
 test "Enter keeps the words typed after a command a completion would drop" {
     const specs = [_]SlashSpec{
-        .{ .kind = .rename_session, .command = "/rename", .help_entry = "/rename [title]", .completion_description = "rename session", .presentation_category = .session, .has_args = true, .accepts_payload = true },
+        .{ .kind = .rename_session, .command = "/rename", .help_entry = "/rename <title>", .completion_description = "rename session", .presentation_category = .session, .has_args = true, .accepts_payload = true },
         .{ .kind = .model, .command = "/model", .help_entry = "/model <id>", .completion_description = "choose model", .presentation_category = .model },
     };
     const registry = SlashRegistry.fromSpecs(&specs);

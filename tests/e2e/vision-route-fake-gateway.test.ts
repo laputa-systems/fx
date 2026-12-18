@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FX_BIN, REPO_ROOT, runFx } from "../evals/eval-helpers";
 import { jpegHeader, jpegPixelSize, paddedPng, solidPng, storedScreenshotPng } from "./fixtures/image-encoding";
-import { fakeGatewaySse, fakeGatewayTitleDefault, hasEmptyComposer, startDynamicFakeGateway, TITLE_GENERATION_MARKER, TmuxSession, tmuxAvailable, shellQuote, droppedPath } from "./tmux-helpers";
+import { fakeGatewaySse, hasEmptyComposer, startDynamicFakeGateway, TmuxSession, tmuxAvailable, shellQuote, droppedPath } from "./tmux-helpers";
 import { copyV1Fixture, rootSessionIds, savedText, sessionDir } from "./saved-sessions";
 import { withoutCallDetails } from "./ask-tool-calls";
 
@@ -253,7 +253,6 @@ function startImageGateway(
       }
       if (req.method !== "POST") return new Response("not found", { status: 404 });
       const body = await req.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
       chatRequests.push({ body, headers: req.headers });
       onChatRequest?.(chatRequests.length - 1, body);
       return responses.shift() ?? new Response("unexpected request", { status: 500 });
@@ -4138,7 +4137,6 @@ describe("request size budget", () => {
         }
         if (req.method !== "POST") return new Response("not found", { status: 404 });
         const body = await req.text();
-        if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
         const parsed = JSON.parse(body) as { tools?: unknown[] };
         const tools = Array.isArray(parsed.tools) && parsed.tools.length > 0;
         const carried = nativeFileParts(body).map((part) => byData.get(part.data.data) ?? "unknown");

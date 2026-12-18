@@ -110,7 +110,6 @@ class FakeGateway {
     if (new URL(req.url).pathname.endsWith("/v1/models")) return this.catalog();
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.text();
-    if (body.includes("Generate a short title")) return sseText("Image route session");
     if (body.includes("fx_vision_evidence")) {
       const images = this.visionIds.map((image_id) => ({ image_id, status: "ok", summary: `image ${image_id}`, visible_text: [], details: [] }));
       return sseText(JSON.stringify({ images }));

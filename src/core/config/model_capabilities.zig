@@ -63,7 +63,7 @@ pub const GatewayRouting = struct {
         /// a subagent's turns.
         agent,
         /// Every other AI Gateway request that carries the session's data,
-        /// such as a session title, a safety review, or an image's
+        /// such as a safety review, or an image's
         /// description.
         side,
     };

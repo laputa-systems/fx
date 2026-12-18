@@ -310,7 +310,6 @@ async function runBinary(dir: string): Promise<Observation[] | null> {
       }
       if (req.method !== "POST") return new Response("not found", { status: 404 });
       const body = await req.text();
-      if (body.includes("Generate a short title")) return sse([{ type: "finish", finishReason: { unified: "stop", raw: "stop" } }]);
       chatRequests += 1;
       if (chatRequests === 1) {
         return sse([

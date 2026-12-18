@@ -269,7 +269,7 @@ export async function runPlan(plan: Plan, client: Client, binary: string, dir: s
   mkdirSync(join(fxHome, "skills"), { recursive: true, mode: 0o700 });
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
   writeFileSync(join(workspace, "notes.txt"), "fixture\n");
-  writeFileSync(join(fxHome, "settings.json"), `${JSON.stringify({ session_titles: false, models: { gateway: MODEL } })}\n`, { mode: 0o600 });
+  writeFileSync(join(fxHome, "settings.json"), `${JSON.stringify({ models: { gateway: MODEL } })}\n`, { mode: 0o600 });
 
   let served = 0;
   const gateway = startDynamicFakeGateway(() => {

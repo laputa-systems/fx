@@ -2240,11 +2240,6 @@ fn handleRenameCommand(app: anytype, rest: []const u8) !void {
     const App = @TypeOf(app.*);
     const SessionRuntime = app_session_runtime.Runtime(App);
     const agent = agents.screenAgentOf(app);
-    if (std.mem.trim(u8, rest, " \t\r\n").len == 0) {
-        const start = try SessionRuntime.startTitleRename(app, agent);
-        try SessionRuntime.announceTitleRenameStart(app, agent, start);
-        return;
-    }
     // A rename to the current title is still saved, so it pins the title;
     // only the notice changes.
     const previous_title: ?[]u8 = if (SessionRuntime.cachedSessionTitle(agent)) |title|
@@ -2256,7 +2251,7 @@ fn handleRenameCommand(app: anytype, rest: []const u8) !void {
         if (err == error.EmptyTitle) {
             // Usage lines name the command; a topic tag would repeat it.
             try app.writeDomainNotice(
-                .{ .topic = "", .tone = .@"error", .body = "usage: /rename [title]" },
+                .{ .topic = "", .tone = .@"error", .body = "usage: /rename <title>" },
                 true,
             );
             return;
@@ -2707,7 +2702,6 @@ pub fn settingsCatalogSnapshotFrom(app: anytype, screen_capabilities: ?model_cap
     snapshot.message_background = ui_render.messageBackgroundEnabled();
     if (comptime @hasField(App, "statusline_context")) snapshot.statusline_context = app.statusline_context;
     if (comptime @hasField(App, "statusline_session")) snapshot.statusline_session = app.statusline_session;
-    if (comptime @hasField(App, "session_title_generation")) snapshot.session_titles = app.session_title_generation;
     if (comptime @hasField(App, "rex_session_rename_enabled")) snapshot.rex_session_rename = app.rex_session_rename_enabled;
     if (comptime @hasField(App, "workspace_identity")) snapshot.statusline_workspace = app.workspace_identity.enabled;
     if (comptime @hasField(App, "prompt_history")) snapshot.prompt_history = app.prompt_history.enabled;
@@ -2795,11 +2789,6 @@ pub fn applySettingsCatalogChange(app: anytype, change: settings_catalog.Change)
             if (enabled != app.input_runtime.slash_menu_categories and try holdOnOffSetting(app, change.setting, enabled)) return;
             try applySlashMenuCategoriesNow(app, enabled);
         },
-        .session_titles => {
-            const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
-            if (enabled != sessionTitlesEnabled(app) and try holdOnOffSetting(app, change.setting, enabled)) return;
-            try applySessionTitlesNow(app, enabled);
-        },
         .effort => {
             const effort = types.ReasoningEffort.parseDisplayLabel(change.value) orelse
                 return error.InvalidSettingsCatalogValue;
@@ -2878,20 +2867,6 @@ fn applySlashMenuCategoriesNow(app: anytype, enabled: bool) !void {
     try persistUserPreferences(app, "slash menu categories", .{ .slash_menu_categories = enabled }, runtime_changed);
 }
 
-/// Whether session titles are on. An App without that setting always titles its sessions.
-fn sessionTitlesEnabled(app: anytype) bool {
-    if (comptime @hasField(@TypeOf(app.*), "session_title_generation")) return app.session_title_generation;
-    return true;
-}
-
-fn applySessionTitlesNow(app: anytype, enabled: bool) !void {
-    const runtime_changed = enabled != sessionTitlesEnabled(app);
-    if (comptime @hasField(@TypeOf(app.*), "session_title_generation")) {
-        if (runtime_changed) app.session_title_generation = enabled;
-    }
-    try persistUserPreferences(app, "session titles", .{ .session_titles = enabled }, runtime_changed);
-}
-
 fn applyFastSettingNow(app: anytype, enabled: bool) !void {
     if (enabled != session_commands.Commands(@TypeOf(app.*)).fastModeOf(app, agents.screenAgentOf(app))) try session_commands.Commands(@TypeOf(app.*)).applyFastChange(app, agents.screenAgentOf(app), enabled);
 }
@@ -2949,7 +2924,6 @@ fn applySettingFromGate(app: anytype, change: setting_change.SettingChange) !voi
         .collapse_tool_calls => try applyCollapseToolCallsNow(app, try onOffValue(change.value)),
         .message_background => try applyMessageBackgroundNow(app, try onOffValue(change.value)),
         .slash_menu_categories => try applySlashMenuCategoriesNow(app, try onOffValue(change.value)),
-        .session_titles => try applySessionTitlesNow(app, try onOffValue(change.value)),
         .rex_session_rename => try applyRexSessionRenameNow(app, try onOffValue(change.value)),
         .fast_mode => try applyFastSettingNow(app, try onOffValue(change.value)),
         .ultrafast_mode => try applyUltrafastSettingNow(app, try onOffValue(change.value)),

@@ -116,7 +116,6 @@ pub const UserSettingsPatch = struct {
     collapse_tool_calls: ?bool = null,
     prompt_history_enabled: ?bool = null,
     statusline_item: ?StatuslineItemPatch = null,
-    session_titles: ?bool = null,
     notification_turn_end: ?bool = null,
     notification_attention_required: ?bool = null,
     notification_max: ?bool = null,
@@ -180,7 +179,6 @@ pub const UserSettingsPatch = struct {
             self.collapse_tool_calls == null and
             self.prompt_history_enabled == null and
             self.statusline_item == null and
-            self.session_titles == null and
             self.notification_turn_end == null and
             self.notification_attention_required == null and
             self.notification_max == null and
@@ -324,7 +322,6 @@ const UserPreferenceField = enum(u4) {
     prompt_history_enabled,
     statusline_context,
     statusline_session,
-    session_titles,
 
     fn mask(self: UserPreferenceField) u16 {
         return @as(u16, 1) << @backingInt(self);
@@ -341,7 +338,6 @@ const UserPreferenceField = enum(u4) {
             .prompt_history_enabled => "settings.json.preference-migration.prompt_history_enabled.json",
             .statusline_context => "settings.json.preference-migration.statusline_context.json",
             .statusline_session => "settings.json.preference-migration.statusline_session.json",
-            .session_titles => "settings.json.preference-migration.session_titles.json",
         };
     }
 };
@@ -356,7 +352,6 @@ const user_preference_fields = [_]UserPreferenceField{
     .prompt_history_enabled,
     .statusline_context,
     .statusline_session,
-    .session_titles,
 };
 
 const SettingsMutation = union(enum) {
@@ -1476,7 +1471,6 @@ fn applyUserPatchToRoot(
     }
     if (patch.slash_menu_categories) |value| application.changed = try putBool(arena, &root.object, "slash_menu_categories", value) or application.changed;
     if (patch.collapse_tool_calls) |value| application.changed = try putBool(arena, &root.object, "collapse_tool_calls", value) or application.changed;
-    if (patch.session_titles) |value| application.changed = try putBool(arena, &root.object, "session_titles", value) or application.changed;
 
     if (patch.prompt_history_enabled) |enabled| {
         var prompt_history = if (root.object.getPtr("prompt_history")) |value| blk: {
@@ -1734,13 +1728,6 @@ fn cleanupLegacyWorkspacePreferences(
             "collapse_tool_calls",
             .collapse_tool_calls,
             patch.collapse_tool_calls != null,
-            application,
-        );
-        removeLegacyLeaf(
-            &entry.value_ptr.object,
-            "session_titles",
-            .session_titles,
-            patch.session_titles != null,
             application,
         );
         removeLegacyNestedLeaf(

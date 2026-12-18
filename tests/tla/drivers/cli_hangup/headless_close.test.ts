@@ -310,15 +310,12 @@ for (const hooked of [false, true]) {
         const body = req.method === "POST" ? await req.text() : "";
         const kind = body.includes("\"permission_decision\"")
           ? "review"
-          : body.includes(helpers.TITLE_GENERATION_MARKER)
-            ? "title"
-            : `${req.method} ${new URL(req.url).pathname}`;
+          : `${req.method} ${new URL(req.url).pathname}`;
         if (closed) afterClose.push(kind);
         if (new URL(req.url).pathname === "/coding-agent/v1/models") {
           return Response.json({ data: [{ id: helpers.FAKE_GATEWAY_MODEL, type: "language", tags: ["tool-use"] }] });
         }
         if (kind === "review") return helpers.fakeGatewayPermissionDecision("clear");
-        if (kind === "title") return helpers.fakeGatewayTitleDefault();
         if (req.method === "POST" && body.includes(prompt)) {
           turnRequests += 1;
           if (turnRequests === 1) {
@@ -414,7 +411,6 @@ test("fx ask sends no web_fetch lookup or connect once its close saved", async (
       if (new URL(req.url).pathname === "/coding-agent/v1/models") {
         return Response.json({ data: [{ id: helpers.FAKE_GATEWAY_MODEL, type: "language", tags: ["tool-use"] }] });
       }
-      if (body.includes(helpers.TITLE_GENERATION_MARKER)) return helpers.fakeGatewayTitleDefault();
       if (req.method === "POST" && body.includes(prompt) && !body.includes("call_fetch_after_close")) {
         return helpers.fakeGatewayToolCall("call_fetch_after_close", "web_fetch", { url: "https://example.com/" });
       }

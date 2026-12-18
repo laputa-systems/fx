@@ -976,22 +976,19 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       await s.sendKeys("Escape");
       await s.waitForPane((current) => hasEmptyComposer(current) && !current.includes("Configured rules"), 5_000);
 
-      // /rename's title is optional: picked from the menu, typed in full, or
-      // sent with a space after it, it runs at once and asks the title model
-      // to name the chat, which has nothing to name yet.
+      // /rename needs a title: picked from the menu, typed in full, or sent
+      // with a space after it, it runs at once and says so.
       for (const [typed, notices] of [["/ren", 1], ["/rename", 2], ["/rename ", 3]] as const) {
         await s.sendLiteralText(typed);
-        await s.waitForText("name it again from recent messages", 5_000);
+        await s.waitForText("rename the session", 5_000);
         await s.sendKeys("Enter");
         pane = await s.waitForPane(
-          (current) => current.split("nothing to name yet: send a message first").length - 1 === notices && hasEmptyComposer(current),
+          (current) => current.split("usage: /rename <title>").length - 1 === notices && hasEmptyComposer(current),
           5_000,
         );
-        expect(pane).not.toContain("usage: /rename");
       }
 
       expect(gateway!.requests).toHaveLength(0);
-      expect(gateway!.titleRequests).toHaveLength(0);
       expect(readFileSync(stderrPath, "utf8")).toBe("");
     },
     TEST_TIMEOUT,
@@ -2165,7 +2162,7 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
 
       // Quotes with nothing inside are an empty title, not text to replace.
       await s.sendText('/rename ""');
-      await s.waitForText("usage: /rename [title]", 5_000);
+      await s.waitForText("usage: /rename <title>", 5_000);
       expect(await s.paneTitle()).toBe("quoted title");
 
       // Every word of this title matches /rename in the open menu; Enter
@@ -5369,7 +5366,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       gateway = startFakeGateway([fakeGatewayFinalText("PLAIN_REPLY")], {
         models: tokenPassPickerModels,
         usage: tokenPassCredits(() => false),
-        titleResponses: [fakeGatewayFinalText("Plain title")],
       });
       session = await TmuxSession.create({
         cwd: fixture.workspace,
@@ -5416,7 +5412,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
 
       const scrollback = await session.captureFullScrollback();
       expect(scrollback).not.toContain("Token Pass");
-      expect(gateway.titleRequests.map(chatModelOf)).toEqual(["openai/gpt-5.6-luna"]);
       expect(readFileSync(fixture.stderrPath, "utf8")).toBe("");
       await session.sendText("/quit");
       expect(await session.waitForSessionEnd(TIMEOUT)).toBe(true);
@@ -5447,7 +5442,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       ], {
         models: markedPickerModels(() => !denied),
         usage: tokenPassCredits(() => true),
-        titleResponses: [fakeGatewayFinalText("Token Pass title")],
       });
       session = await TmuxSession.create({
         cwd: fixture.workspace,
@@ -5459,15 +5453,10 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       });
       await session.waitForComposer(10_000);
 
-      // The first prompt goes out on the Token Pass default. The catalog does
-      // not mark GLM 5.3 Flash, fx's Token Pass title model, so the title
-      // keeps fx's usual model.
+      // The first prompt goes out on the Token Pass default.
       await session.sendText("Use Token Pass.");
       await session.waitForReplyAndTurnEnd("TOKEN_PASS_REPLY", 10_000);
       expect(gateway.requests.map(chatModelOf)).toEqual(["deepseek/deepseek-v4.1-flash"]);
-      const titleDeadline = Date.now() + 5_000;
-      while (gateway.titleRequests.length === 0 && Date.now() < titleDeadline) await Bun.sleep(50);
-      expect(gateway.titleRequests.map(chatModelOf)).toEqual(["openai/gpt-5.6-luna"]);
       expect(savedTokenPassAnswer(fixture.home, apiKey)).toBe("has_pass");
       // fx starts the model for this run only: nothing in settings chose it.
       expect(JSON.parse(readFileSync(fixture.settingsPath, "utf8")).models).toBeUndefined();
@@ -5812,7 +5801,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
         gateway = startFakeGateway([fakeGatewayFinalText("START_SPEED_REPLY")], {
           models,
           usage: tokenPassCredits(() => testCase.hasPass),
-          titleResponses: [fakeGatewayFinalText("Start speed title")],
         });
         session = await TmuxSession.create({
           cmd: `${shellQuote(FX_BIN)}${testCase.args ? ` ${testCase.args}` : ""}`,
@@ -5881,7 +5869,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
         gateway = startFakeGateway([fakeGatewayFinalText("EXCLUSIVE_SPEED_REPLY")], {
           models,
           usage: tokenPassCredits(() => false),
-          titleResponses: [fakeGatewayFinalText("Exclusive speed title")],
         });
         session = await TmuxSession.create({
           cwd: fixture.workspace,
@@ -7544,7 +7531,7 @@ describe.skipIf(SKIP)("tui: custom shortcuts", () => {
   // Seeds the fixture profile before fx starts. The setter tests save shortcuts
   // through `fx config set` instead, so they never call this for a shortcut.
   function writeProfile(settingsPath: string, extra: Record<string, unknown> = {}) {
-    writeFileSync(settingsPath, `${JSON.stringify({ session_titles: false, ...extra })}\n`);
+    writeFileSync(settingsPath, `${JSON.stringify({ ...extra })}\n`);
   }
 
   // The gateway is stopped, the session killed, and the fixture removed by the

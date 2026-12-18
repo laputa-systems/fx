@@ -365,7 +365,6 @@ function startIssuer(c: Case, helpers: any) {
         return Response.json({ models: [{ id: MODEL, input_modalities: ["text"], output_modalities: ["text"] }] });
       }
       if (url.pathname === "/v1/responses") {
-        if (body.includes(helpers.TITLE_GENERATION_MARKER)) return helpers.fakeResponsesTitleDefault();
         const principal = bearer(request);
         responses.push({ authorization: principal ? principal.type : null, userId: request.headers.get("x-grok-user-id") });
         if (!principal) unexpected.push("a model request with a token the issuer never minted");

@@ -76,8 +76,7 @@
 //! - `problems`: `count`, then that many `problem` records, each with a `kind`:
 //!   `active_turn` {`processing`, `stream_active`, `queued`}: the trace was
 //!   taken during a turn, so it may be partial; `interrupted_turn`
-//!   {`in_flight_tool`, `completed_tools`, a count}; `session_title`
-//!   {`status`, `reason`, `detail`}; `network_call`, for the newest 3 failed
+//!   {`in_flight_tool`, `completed_tools`, a count}; `network_call`, for the newest 3 failed
 //!   calls, with `call` holding the `network_call` fields; `os_error`, for
 //!   the newest 3, with the `os_error` fields; `tool_call`, for
 //!   the newest 5 calls that did not succeed, with `call` {`at`, `name`,
@@ -136,9 +135,6 @@
 //!   `in_flight_args_bytes`, and `completed_tools`, a list of names. A
 //!   `web_fetch` call, and a toolbox run that may hold its URL, has no
 //!   `in_flight_args` or `in_flight_args_bytes`.
-//! - `session_title`: `setting`, `title` (masked; left out when there is
-//!   none), and `generation` {`status`, `session`, `model`, `reason`,
-//!   `detail`, `elapsed_ms`}.
 //! - `subagents`: `open`, the open subagents; `turns_retained` and
 //!   `turns_total`, the subagent turns the bounded ring holds and the ones
 //!   started this session; `registry_error`, when a host's registry could
@@ -1116,7 +1112,6 @@ fn takeSnapshot(alloc: std.mem.Allocator, app: anytype, fatal: ?anyerror) !Snaps
     try writeCoverage(r, scope.restored);
     try writeCompaction(r, chat);
     try writeInterruptedTurn(r, history);
-    try writeSessionTitle(r, app);
     try writeSubagents(r, app, if (fatal == null) .read_when_free else .skip, chat);
     try writeNetwork(r, chat, scope.restored != null);
     try writeModelCatalog(r, app);
@@ -1583,7 +1578,6 @@ noinline fn writeProblems(r: *Records, app: anytype, mcp: anytype, chat: u64) !v
     const p = &later.records;
     try writeActiveTurnProblem(p, app);
     try writeInterruptedTurnProblem(p, agents.screenAgentOf(app).session.agent.history.items);
-    try writeSessionTitleProblem(p, app);
     try writeNetworkProblems(p, chat);
     try writeOsErrorProblems(p);
     try writeToolProblems(p, chat);
@@ -1626,22 +1620,6 @@ fn writeInterruptedTurnProblem(p: *Records, history: []const types.HistoryTurn) 
     try p.writeProblem("interrupted_turn", .{
         .in_flight_tool = maybeText(if (entry.tool_call) |call| traceToolDisplayName(call.name) else null),
         .completed_tools = entry.completed_tool_names.len,
-    });
-}
-
-fn writeSessionTitleProblem(p: *Records, app: anytype) !void {
-    const App = @TypeOf(app.*);
-    if (comptime !agents.hasAgentField(App, "session_persistence")) return;
-    const Persistence = @TypeOf(agents.screenAgentOf(app).session_persistence);
-    if (comptime !@hasField(Persistence, "title_generation")) return;
-    const TitleGeneration = @TypeOf(agents.screenAgentOf(app).session_persistence.title_generation);
-    if (comptime !@hasField(TitleGeneration, "last")) return;
-    const last = &agents.screenAgentOf(app).session_persistence.title_generation.last;
-    if (last.status != .failed and last.status != .dropped) return;
-    try p.writeProblem("session_title", .{
-        .status = fleet_profile.tagName(last.status),
-        .reason = maybeText(if (last.reason) |reason| fleet_profile.tagName(reason) else null),
-        .detail = optText(last.detail),
     });
 }
 
@@ -2135,48 +2113,6 @@ fn writeInterruptedTurn(r: *Records, history: []const types.HistoryTurn) !void {
     try r.beginArray("completed_tools");
     for (entry.completed_tool_names) |name| try r.itemText(traceToolDisplayName(name));
     try r.endArray();
-    try r.end();
-}
-
-/// The retained session title outcome, so a shared trace can explain why a
-/// session has no generated title even when FX_TRACE was off.
-fn writeSessionTitle(r: *Records, app: anytype) !void {
-    const App = @TypeOf(app.*);
-    if (comptime !agents.hasAgentField(App, "session_persistence")) return;
-    const agent = agents.screenAgentOf(app);
-    const Persistence = @TypeOf(agent.session_persistence);
-    if (comptime !@hasField(Persistence, "title_generation")) return;
-    const TitleGeneration = @TypeOf(agent.session_persistence.title_generation);
-    if (comptime !@hasField(TitleGeneration, "last")) return;
-
-    try r.begin("session_title");
-    if (comptime @hasField(App, "session_title_generation")) try r.boolean("setting", app.session_title_generation);
-    if (comptime agents.hasAgentField(App, "session_title")) {
-        if (agent.session_title.items.len > 0) try r.masked("title", agent.session_title.items);
-    }
-    const generation = &agent.session_persistence.title_generation;
-    if (generation.task) |task| {
-        const elapsed: ?i64 = if (task.started_at_ms > 0) blk: {
-            const d = io_mod.milliTimestamp() - task.started_at_ms;
-            break :blk if (d >= 0) d else null;
-        } else null;
-        try r.writeObject("generation", .{
-            .status = textVal("running"),
-            .session = task.session_id,
-            .model = task.model,
-            .elapsed_ms = optI64(elapsed),
-        });
-    } else {
-        const last = &generation.last;
-        try r.writeObject("generation", .{
-            .status = fleet_profile.tagName(last.status),
-            .session = optText(last.sessionId()),
-            .model = optText(last.model()),
-            .reason = maybeText(if (last.reason) |reason| fleet_profile.tagName(reason) else null),
-            .detail = optText(last.detail),
-            .elapsed_ms = optI64(if (last.elapsed_ms >= 0) @as(i64, last.elapsed_ms) else null),
-        });
-    }
     try r.end();
 }
 
@@ -6713,78 +6649,6 @@ test "trace auth state keeps missing and loaded status text" {
         "{\"type\":\"current_state\",\"auth\":{\"source\":\"configured provider\"}}\n",
         loaded.out.written(),
     );
-}
-
-test "trace session title reports the retained generation outcome" {
-    const alloc = std.testing.allocator;
-    var app = struct {
-        main_agent: struct {
-            session_persistence: app_session_runtime.Persistence = .{},
-            session_title: std.ArrayList(u8) = .empty,
-        } = .{},
-        session_title_generation: bool = true,
-
-        pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
-            return &self.main_agent;
-        }
-    }{};
-    defer app.agent().session_persistence.deinit(alloc);
-    defer app.agent().session_title.deinit(alloc);
-
-    const idle = try TestWriter.create();
-    defer idle.destroy();
-    try writeSessionTitle(&idle.records, &app);
-    var idle_trace = try idle.trace();
-    defer idle_trace.deinit();
-    const idle_record = try idle_trace.one("session_title");
-    try std.testing.expect(try testBool(idle_record, "setting"));
-    try expectAbsent(idle_record, "title");
-    try std.testing.expectEqualStrings("none", try testString(try testObject(idle_record, "generation"), "status"));
-
-    const generation = &app.agent().session_persistence.title_generation;
-    generation.last.status = .failed;
-    generation.last.reason = .transport_error;
-    generation.last.detail = "ConnectionRefused";
-    generation.last.elapsed_ms = 15001;
-    const model = "openai/gpt-5.6-luna";
-    @memcpy(generation.last.model_buf[0..model.len], model);
-    generation.last.model_len = model.len;
-    const session_id = "abc123sess";
-    @memcpy(generation.last.session_buf[0..session_id.len], session_id);
-    generation.last.session_len = session_id.len;
-
-    const failed = try TestWriter.create();
-    defer failed.destroy();
-    try writeSessionTitle(&failed.records, &app);
-    try writeSessionTitleProblem(&failed.records, &app);
-    var failed_trace = try failed.trace();
-    defer failed_trace.deinit();
-    const failed_generation = try testObject(try failed_trace.one("session_title"), "generation");
-    try std.testing.expectEqualStrings("failed", try testString(failed_generation, "status"));
-    try std.testing.expectEqualStrings("abc123sess", try testString(failed_generation, "session"));
-    try std.testing.expectEqualStrings("openai/gpt-5.6-luna", try testString(failed_generation, "model"));
-    try std.testing.expectEqualStrings("transport_error", try testString(failed_generation, "reason"));
-    try std.testing.expectEqualStrings("ConnectionRefused", try testString(failed_generation, "detail"));
-    try std.testing.expectEqual(@as(i64, 15001), try testInt(failed_generation, "elapsed_ms"));
-    const problem = try failed_trace.one("problem");
-    try std.testing.expectEqualStrings("session_title", try testString(problem, "kind"));
-    try std.testing.expectEqualStrings("failed", try testString(problem, "status"));
-    try std.testing.expectEqualStrings("transport_error", try testString(problem, "reason"));
-
-    generation.last.status = .installed;
-    generation.last.reason = null;
-    generation.last.detail = "";
-    try app.agent().session_title.appendSlice(alloc, "Fix renderer lag PASSWORD=abcdefghijklmnop");
-    const installed = try TestWriter.create();
-    defer installed.destroy();
-    try writeSessionTitle(&installed.records, &app);
-    try writeSessionTitleProblem(&installed.records, &app);
-    var installed_trace = try installed.trace();
-    defer installed_trace.deinit();
-    const installed_record = try installed_trace.one("session_title");
-    try std.testing.expectEqualStrings("Fix renderer lag PASSWORD=[redacted]", try testString(installed_record, "title"));
-    try std.testing.expectEqualStrings("installed", try testString(try testObject(installed_record, "generation"), "status"));
-    try std.testing.expectEqual(@as(usize, 0), installed_trace.count("problem"));
 }
 
 fn testSubagentTurn(subagent_id: u64, session_id: []const u8, outcome: []const u8, prompt: []const u8) diagnostics.SubagentTurn {

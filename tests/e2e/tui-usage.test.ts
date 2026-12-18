@@ -589,7 +589,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/usage" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/usage" } }),
       );
       session = await TmuxSession.create({
         env: { ...env, AI_GATEWAY_API_KEY: "e2e-usage-key" },
@@ -631,7 +631,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/usage" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/usage" } }),
       );
       session = await TmuxSession.create({
         env: { ...env, AI_GATEWAY_API_KEY: "e2e-usage-key" },
@@ -681,7 +681,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/usage" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/usage" } }),
       );
       session = await TmuxSession.create({
         env: { ...env, AI_GATEWAY_API_KEY: "e2e-usage-key" },
@@ -710,7 +710,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/usage" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/usage" } }),
       );
       session = await TmuxSession.create({
         env: { ...env, AI_GATEWAY_API_KEY: "e2e-usage-key" },
@@ -848,7 +848,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/usage" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/usage" } }),
       );
       const pngPath = join(home, "tiny.png");
       writeFileSync(
@@ -901,7 +901,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/usage" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/usage" } }),
       );
       const tracePath = join(home, "trace.log");
       session = await TmuxSession.create({
@@ -947,7 +947,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/usage" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/usage" } }),
       );
       const tracePath = join(home, "trace.log");
       session = await TmuxSession.create({
@@ -987,7 +987,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/help" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/help" } }),
       );
       const tracePath = join(home, "trace.log");
       session = await TmuxSession.create({
@@ -1084,7 +1084,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       const root = mkdtempSync(join(tmpdir(), "fx-tui-usage-restore-"));
       const home = join(root, "home");
       mkdirSync(join(home, ".fx"), { recursive: true });
-      writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ session_titles: false }));
+      writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({}));
       const clock = join(root, "clock");
       writeUsageClock(clock, USAGE_NOW_MS);
       const fake = usageFake({ report: (from) => rows(from) });
@@ -1485,7 +1485,7 @@ describe.skipIf(!tmuxAvailable())("tui: /usage", () => {
       mkdirSync(fxDir, { recursive: true });
       writeFileSync(
         join(fxDir, "settings.json"),
-        JSON.stringify({ session_titles: false, shortcuts: { "ctrl+f": "/usage" } }),
+        JSON.stringify({ shortcuts: { "ctrl+f": "/usage" } }),
       );
       const tracePath = join(home, "trace.log");
       session = await TmuxSession.create({

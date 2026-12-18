@@ -15,9 +15,7 @@ import { join } from "node:path";
 import { fxChildEnv, runFx } from "../evals/eval-helpers";
 import {
   FAKE_GATEWAY_MODEL,
-  TITLE_GENERATION_MARKER,
   fakeGatewayFinalText,
-  fakeResponsesTitleDefault,
   startDynamicFakeGateway as startSharedDynamicFakeGateway,
   startFakeGateway as startSharedFakeGateway,
 } from "./tmux-helpers";
@@ -379,7 +377,6 @@ function startFakeSubscription(
         return Response.json({ sub: SUBSCRIPTION_ACCOUNT });
       }
       const body = await request.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       modelRequests.push(JSON.stringify([...request.headers.entries()]));
       if (respond) return respond(request);
       return new Response(
@@ -481,110 +478,6 @@ for (const provider of ["codex", "grok"] as const) {
   );
 }
 
-// A Codex or Grok subscription's title request rejected with 401 is sent once
-// more with the login another fx process stored, as an fx login's is, and
-// never refreshes the subscription itself
-// (tests/tla/session_title/SessionTitle.tla TitleGivesUpOnlyWhenUnrecoverable).
-for (const provider of ["codex", "grok"] as const) {
-  test(
-    `a ${provider} title the subscription rejects is sent once more with the login another fx stored`,
-    async () => {
-      const home = tempHome(`fx-auth-refresh-title-${provider}-e2e-`);
-      const stale = subscriptionAccessToken(provider, "stale");
-      const fresh = subscriptionAccessToken(provider, "fresh");
-      const titleAuthorizations: string[] = [];
-      let tokenRequests = 0;
-      const server = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        async fetch(request) {
-          const path = new URL(request.url).pathname;
-          if (path === "/models") {
-            return Response.json(provider === "codex"
-              ? { models: [{ slug: "gpt-5.4-mini", visibility: "list", supported_in_api: true, supported_reasoning_levels: [{ effort: "low" }], additional_speed_tiers: [], input_modalities: ["text"], context_window: 128000 }] }
-              : { data: [{ id: "grok-4.20", model: "grok-4.20", api_backend: "responses", context_window: 1_000_000, supports_reasoning_effort: false, reasoning_efforts: [] }] });
-          }
-          if (path === "/modalities") {
-            return Response.json({ models: [{ id: "grok-4.20", input_modalities: ["text"], output_modalities: ["text"] }] });
-          }
-          if (path === "/token") {
-            tokenRequests += 1;
-            return Response.json({ access_token: fresh, refresh_token: `${provider}-refresh-next`, expires_in: 3600 });
-          }
-          if (path === "/userinfo") return Response.json({ sub: SUBSCRIPTION_ACCOUNT });
-          const body = await request.text();
-          const authorization = request.headers.get("authorization") ?? "";
-          const text = (delta: string) => new Response(
-            `data: ${JSON.stringify({ type: "response.output_text.delta", delta })}\n\n` +
-              'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}\n\n',
-            { headers: { "content-type": "text/event-stream" } },
-          );
-          if (body.includes(TITLE_GENERATION_MARKER)) {
-            titleAuthorizations.push(authorization);
-            if (authorization.includes(stale)) {
-              // Another fx refreshed the subscription after this one read it.
-              writeExpiredSubscriptionLogin(home, provider, fresh, Date.now() + 60 * 60 * 1000);
-              return Response.json({ error: { message: "token expired" } }, { status: 401 });
-            }
-            return text("Renderer Loop Refactor");
-          }
-          return text("SUBSCRIPTION_ASK_DONE");
-        },
-      });
-      afterTest.push(() => server.stop(true));
-      const base = `http://127.0.0.1:${server.port}`;
-      writeExpiredSubscriptionLogin(home, provider, stale, Date.now() + 60 * 60 * 1000);
-      // Unused: keeps fx away from the real gateway.
-      const gateway = startFakeGateway([]);
-      const env = {
-        HOME: home,
-        AI_GATEWAY_API_KEY: undefined,
-        VERCEL_OIDC_TOKEN: undefined,
-        FX_DISABLE_KEYCHAIN: "1",
-        FX_TEST_SKIP_ONBOARDING: "1",
-        FX_AUTO_UPGRADE: "0",
-        FX_SOUND: "0",
-        FX_GATEWAY_BASE_URL: gateway.baseUrl,
-        FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-        ...(provider === "codex"
-          ? {
-            FX_PROVIDER: "codex",
-            FX_MODEL: "gpt-5.4-mini",
-            FX_TEST_OPENAI_CODEX_RESPONSES_URL: `${base}/responses`,
-            FX_TEST_OPENAI_CODEX_MODELS_URL: `${base}/models`,
-            FX_TEST_CHATGPT_TOKEN_URL: `${base}/token`,
-          }
-          : {
-            FX_PROVIDER: "grok",
-            FX_MODEL: "grok-4.20",
-            FX_TEST_XAI_GROK_RESPONSES_URL: `${base}/responses`,
-            FX_TEST_XAI_GROK_MODELS_URL: `${base}/models`,
-            FX_TEST_XAI_GROK_MODALITIES_URL: `${base}/modalities`,
-            FX_TEST_GROK_TOKEN_URL: `${base}/token`,
-            FX_TEST_GROK_USERINFO_URL: `${base}/userinfo`,
-          }),
-      };
-      try {
-        const result = await runFx(["ask", "refactor the renderer loop to fix the crash"], { env, timeoutMs: TIMEOUT });
-        expect(result.code, `stdout: ${result.stdout}\nstderr: ${result.stderr}`).toBe(0);
-        expect(result.stdout).toContain("SUBSCRIPTION_ASK_DONE");
-        expect(titleAuthorizations).toHaveLength(2);
-        expect(titleAuthorizations[0]).toContain(stale);
-        expect(titleAuthorizations[1]).toContain(fresh);
-        expect(tokenRequests).toBe(0);
-        const titles = savedSessionIds(home).flatMap((id) =>
-          (endedLogLines(home, id) as any[]).filter((line) => line.kind === "set" && line.key === "title").map((line) => line.value)
-        );
-        expect(titles.at(-1)).toBe("Renderer Loop Refactor");
-      } finally {
-        gateway.stop();
-        server.stop(true);
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-}
 
 // A provider's error can quote the token it refused, and fx shows the error,
 // so the token must not come with it.

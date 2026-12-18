@@ -375,16 +375,7 @@ pub const SessionSink = union(enum) {
         }
     }
 
-    /// The title fx generated for the session, for `history`. Whether the
-    /// store took it, which it does only while no title is set.
-    pub fn generatedTitle(self: SessionSink, history: []const types.HistoryTurn, title: []const u8) !bool {
-        return switch (self) {
-            .none => false,
-            .v2 => |log| try log.installGeneratedTitle(history, title),
-        };
-    }
-
-    /// A title the person chose. A generated title never replaces it.
+    /// A title the person chose.
     pub fn rename(self: SessionSink, title: []const u8) !void {
         switch (self) {
             .none => return error.SessionPersistenceUnavailable,

@@ -19592,7 +19592,7 @@ for (const scenario of endedTurnCases) {
         const scrollback = await continued.session.captureFullScrollback();
         expect(scrollback).toContain(prompt);
         expect(scrollback).not.toContain("Resuming the interrupted request");
-        const sent = gateway.requests.slice(before).map((request) => request.body).filter((body) => !body.includes("Generate a short title"));
+        const sent = gateway.requests.slice(before).map((request) => request.body);
         expect(sent.length).toBeGreaterThan(0);
         expect(sent.filter((body) => !body.includes("Say hello again"))).toEqual([]);
         expect(readFileSync(continued.stderrPath, "utf8")).toBe("");
@@ -19829,7 +19829,7 @@ test.skipIf(!tmuxAvailable())(
       sessions.push(continued.session);
       await continued.session.sendText("Say hello again");
       await continued.session.waitForText("FRESH_ANSWER", TIMEOUT);
-      const sent = gemini.bodies.slice(before).filter((body) => !body.includes("Generate a short title"));
+      const sent = gemini.bodies.slice(before);
       expect(sent.length).toBeGreaterThan(0);
       expect(sent.filter((body) => !body.includes("Say hello again"))).toEqual([]);
       expect(readFileSync(continued.stderrPath, "utf8")).toBe("");

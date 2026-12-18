@@ -25,10 +25,8 @@ import {
   fakeGatewayHeldDecision,
   fakeGatewayPermissionDecision,
   fakeGatewaySerializedToolCall,
-  fakeGatewayTitleDefault,
   fakeGatewayToolCall,
   startDynamicFakeGateway,
-  TITLE_GENERATION_MARKER,
   TmuxSession,
   tmuxAvailable,
   turnSettled,
@@ -633,7 +631,6 @@ function startFakeGateway(
           ? fakeGatewayHeldDecision()(body)
           : fakeGatewayPermissionDecision("clear");
       }
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
       requests.push({ body, headers: req.headers });
       const next = responses.shift();
       if (!next) return new Response("unexpected request", { status: 500 });

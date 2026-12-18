@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { EVAL_MODEL, HAS_API_KEY, runFx } from "../evals/eval-helpers";
 import { gifFrameCount, pngPixelSize, solidGif, solidPng } from "./fixtures/image-encoding";
 import { sessionDir } from "./saved-sessions";
-import { confirmationReplay, fakeGatewayHeldDecision, fakeGatewayTitleDefault, TITLE_GENERATION_MARKER } from "./tmux-helpers";
+import { confirmationReplay, fakeGatewayHeldDecision } from "./tmux-helpers";
 import { withoutCallDetails } from "./ask-tool-calls";
 
 const TIMEOUT = 20_000;
@@ -226,7 +226,6 @@ function startFakeGateway(
           ? fakeGatewayHeldDecision()(body)
           : permissionDecision(options.classifierDecision));
       }
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
       requests.push({ body });
       const response = responses.shift();
       if (!response) {

@@ -260,7 +260,7 @@ describe("host-managed authentication", () => {
   test("an empty reply cut short gets a note with fx's limit through Grok and at low effort through Codex", async () => {
     const childEnv = env();
     const turnBodies = (path: string) => responseBodies
-      .filter((entry) => entry.path === path && !entry.body.includes("Generate a short title"))
+      .filter((entry) => entry.path === path)
       .map((entry) => JSON.parse(entry.body) as { max_output_tokens?: number; reasoning?: { effort?: string } });
     for (const provider of ["codex", "grok"] as const) {
       const selected = await runFx(["provider", provider], {

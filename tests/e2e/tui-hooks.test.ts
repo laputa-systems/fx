@@ -3046,7 +3046,6 @@ test.skipIf(!tmuxAvailable())(
     await trust(fixture, "stop-steer");
     const turnBodies: string[] = [];
     const gateway = startDynamicFakeGateway((raw) => {
-      if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Stop steer title");
       turnBodies.push(raw);
       if (turnBodies.length > 1) return fakeGatewayFinalText("STEERED_AFTER_STOP_DONE");
       return fakeGatewaySse([
@@ -3578,7 +3577,6 @@ test.skipIf(!tmuxAvailable())(
     const frame = (event: object) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
     const turnBodies: string[] = [];
     const gateway = startDynamicFakeGateway((raw) => {
-      if (raw.includes("Generate a short title")) return fakeGatewayFinalText("Skill after search title");
       turnBodies.push(raw);
       if (turnBodies.length > 1) return fakeGatewayFinalText("SKILL_AFTER_SEARCH_DONE");
       return new Response(new ReadableStream({

@@ -44,7 +44,6 @@ import {
   startDynamicFakeGateway,
   shellQuote,
   startFakeGateway,
-  TITLE_GENERATION_MARKER,
   TmuxSession,
   tmuxAvailable,
   tokenPassCatalog,
@@ -1497,7 +1496,6 @@ describe("cli: closed terminal", () => {
       const closed = settleable();
       const refused = settleable();
       const gateway = startDynamicFakeGateway(async (body: string) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayFinalText("Refused tree");
         if (body.includes("You are the subagent")) {
           requests.push(`child#${requests.filter((name) => name.startsWith("child#")).length + 1}`);
           writerWaits.settle();
@@ -7168,12 +7166,12 @@ describe("cli: resumed token calibration", () => {
       };
       try {
         mkdirSync(join(home, ".fx"), { recursive: true });
-        writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ models: { gateway: FAKE_GATEWAY_MODEL }, session_titles: false }));
+        writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ models: { gateway: FAKE_GATEWAY_MODEL } }));
         const first = await ask([], "Seed the gateway session.");
         const seeded = gateway.completionConnectionCount();
         // The profile now starts on another provider; the resumed session
         // stays on AI Gateway.
-        writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ provider: "codex", models: { codex: "gpt-5.4" }, session_titles: false }));
+        writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ provider: "codex", models: { codex: "gpt-5.4" } }));
         const resumed = await ask(["--resume", first.session_id], "Continue on the gateway.");
         expect(JSON.stringify(resumed)).toContain("POOL_RESUME_DONE");
         expect(gateway.requests).toHaveLength(3);
@@ -11347,27 +11345,8 @@ describe("cli: credits", () => {
       const home = createIsolatedTestHome();
       const workspace = join(home, "workspace");
       mkdirSync(workspace);
-      const tracePath = join(home, "title-trace.log");
-      let titleSent = false;
-      // The test's end stops the title wait, so it does not poll a removed folder.
-      const stopTitleWait = new AbortController();
-      const gateway = startFakeGateway([
-        async () => {
-          // Reply once the title is done, or after 10 s, as before.
-          await waitForCondition(
-            () => titleSent && existsSync(tracePath) && readFileSync(tracePath, "utf8").includes("event=title_generation_done"),
-            10_000,
-            10,
-            stopTitleWait.signal,
-          ).catch(() => false);
-          return fakeGatewayFinalText("CATALOG_PASS_ASK");
-        },
-      ], {
+      const gateway = startFakeGateway([fakeGatewayFinalText("CATALOG_PASS_ASK")], {
         models: tokenPassCatalog(true),
-        titleResponses: [() => {
-          titleSent = true;
-          return fakeGatewayFinalText("Catalog Pass Title");
-        }],
         usage: (url) => url.pathname === "/coding-agent/v1/credits" ? new Response("unavailable", { status: 503 }) : null,
       });
       try {
@@ -11383,24 +11362,16 @@ describe("cli: credits", () => {
             FX_GATEWAY_CHAT_URL: gateway.chatUrl,
             FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
             FX_TEST_GATEWAY_CREDITS_URL: `${gateway.baseUrl}/coding-agent/v1/credits`,
-            FX_TRACE_LOG: tracePath,
-            FX_TRACE_SCOPES: "session",
           },
           timeoutMs: TIMEOUT,
         });
         expect(result.code, result.stderr).toBe(0);
         expect(result.stdout).toContain("CATALOG_PASS_ASK");
         // The marks answer for the team: the run starts on the Token Pass
-        // default, titles itself with a Token Pass model, and saves the answer.
+        // default, and saves the answer.
         expect(gateway.requests.map((request) => request.headers.get("ai-language-model-id"))).toEqual(["deepseek/deepseek-v4.1-flash"]);
-        expect(gateway.titleRequests.map((request) => request.headers.get("ai-language-model-id"))).toEqual(["zai/glm-5.3-flash"]);
-        expect(existsSync(tracePath)).toBe(true);
-        const trace = readFileSync(tracePath, "utf8");
-        expect(trace).toContain("event=title_generation_done status=generated");
-        expect(trace).not.toContain("reason=exit_no_wait");
         expect(Object.values(JSON.parse(readFileSync(join(home, ".fx", "token-pass.json"), "utf8")).teams)).toEqual(["has_pass"]);
       } finally {
-        stopTitleWait.abort();
         gateway.stop();
         cleanupIsolatedTestHome(home);
       }
@@ -11835,7 +11806,6 @@ describe("cli: ask input validation", () => {
     const home = realpathSync(createIsolatedTestHome());
     const target = join(home, "never-written.txt");
     const gateway = startDynamicFakeGateway((body: string) => {
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayFinalText("Refused write");
       if (body.includes("refused_write_1")) return fakeGatewayFinalText("AFTER_TOOLS\n");
       return fakeGatewayToolCall("refused_write_1", "write_file", { path: target, content: "written\n" });
     });
@@ -17325,7 +17295,7 @@ describe("cli: ask stream events", () => {
         }
         expect(events.map((event) => event.type)).toEqual(["turn_start", "tool_start", "tool_end", "tool_start", "tool_end", "tool_start", "tool_end", "result"]);
         for (const value of opaqueValues) expect(streamRun.stdout).not.toContain(value);
-        const [, shellStart, shellEnd, writeStart, writeEnd, , , result] = events;
+        const [, shellStart, shellEnd, writeStart, writeEnd, , result] = events;
         expectShownFreeText(shellStart.arguments.command, "API_KEY=[redacted] printf done");
         expect(writeStart.arguments.content).toBe(`${"x".repeat(4096)}…[904 more bytes]`);
         const streamCalls = result.tool_calls;

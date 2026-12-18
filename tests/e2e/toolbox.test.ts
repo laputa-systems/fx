@@ -144,7 +144,7 @@ function systemTexts(request: Body): string[] {
   return request.prompt.filter((message) => message.role === "system").map((message) => contentText(message.content));
 }
 
-// Model requests carry tools; fx's side requests, such as the session title,
+// Model requests carry tools; fx's side requests, such as a safety review,
 // carry none.
 function modelRequests(active: ReturnType<typeof startFakeGateway>): string[] {
   return active.requests.map((request) => request.body).filter((raw) => (body(raw).tools ?? []).length > 0);

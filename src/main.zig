@@ -495,14 +495,6 @@ const App = struct {
             .agent_stream_or_unavailable();
     }
 
-    /// Fixed low-cost model `agent`'s provider uses for session title
-    /// generation; null when the provider does not support generated titles.
-    pub fn sessionTitleModel(self: *const Self, agent: *const agents.Agent) ?[]const u8 {
-        return self.providerSet()
-            .select(provider_runtime.providerOf(self, agent))
-            .title_model;
-    }
-
     pub fn providerCatalog(self: *Self, provider: model_provider.ProviderId) ?model_catalog.Provider {
         return self.providerSet().select(provider).model_catalog;
     }
@@ -812,9 +804,6 @@ const App = struct {
 
     statusline_context: bool = false,
     statusline_session: bool = false,
-    /// Resolved `session_titles` preference: generate a model-written session
-    /// title from the first prompt of a fresh session.
-    session_title_generation: bool = true,
     /// Resolved `rex_session_rename` preference: name the Rex session after
     /// the main chat's title when Rex lets agents rename sessions.
     rex_session_rename_enabled: bool = true,
@@ -2471,17 +2460,8 @@ const App = struct {
         user_prompt_already_presented: bool,
     ) !worker_runtime.QueuedPrompt {
         // A subagent's turn runs under its run's admission: its model,
-        // provider, permissions, and credential, never main's. One that runs
-        // on main's credential has its first task titled as main's first
-        // prompt is; one with a credential of its own keeps the title its
-        // task gives it. An instance's turn uses its own model and provider:
-        // the app's selection for the first, a launched one's own session
-        // choice.
+        // provider, permissions, and credential, never main's.
         const child_run = agent.child_run;
-        const titled_like_main = if (child_run) |current| current.credential == null else true;
-        if (recovery_checkpoint == null and titled_like_main) {
-            SessionAppRuntime.maybeStartSessionTitleGeneration(self, agent, prompt);
-        }
         const source_images = if (recovery_checkpoint) |checkpoint|
             checkpoint.user.images
         else if (prompt_images) |images|
@@ -4373,9 +4353,6 @@ const App = struct {
         }
 
         try SessionAppRuntime.pollSessionPicker(self, self.screenAgent());
-        if (try AgentsAppRuntime.pollSessionTitles(self)) {
-            RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
-        }
         // A parent's `close` leaves its subagent's agent for the loop to drop.
         const dropped = AgentsAppRuntime.dropClosedSubagents(self) catch |err| blk: {
             debug_trace.logf("host", "closed subagents not dropped err={s}", .{@errorName(err)});
@@ -8398,7 +8375,6 @@ test {
     _ = @import("core/config/settings_store.zig");
     _ = @import("core/config/settings_schema.zig");
     _ = @import("core/cli/cli_config.zig");
-    _ = @import("core/session/session_title_generation.zig");
     _ = @import("ui/footer/agents_menu_presentation.zig");
     _ = @import("ui/footer/compact_command_menu_presentation.zig");
     _ = @import("ui/footer/settings_menu_presentation.zig");
@@ -19534,8 +19510,7 @@ fn withLaunchedTestChat(check: *const fn (*App, *app_agents_runtime.ChildAgent) 
 
     var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
     defer sink.close(io_mod.getIo());
-    // No session title: its model request would outlive the test.
-    var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink }, .session_title_generation = false };
+    var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.deinit();
     app.workspace_root = try alloc.dupe(u8, home);
     app.instances.seed.captured = true;

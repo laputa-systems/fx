@@ -142,7 +142,7 @@ export class Fixture {
     this.traceLog = join(this.root, "fx-trace.log");
     mkdirSync(join(this.home, ".fx"), { recursive: true, mode: 0o700 });
     mkdirSync(this.workspace, { recursive: true, mode: 0o700 });
-    writeFileSync(join(this.home, ".fx", "settings.json"), `${JSON.stringify({ session_titles: false, permission_mode: "full-access" })}\n`, { mode: 0o600 });
+    writeFileSync(join(this.home, ".fx", "settings.json"), `${JSON.stringify({ permission_mode: "full-access" })}\n`, { mode: 0o600 });
   }
 
   async init() {

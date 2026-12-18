@@ -614,13 +614,6 @@ async function reportBehindAnsweredPrompt(prompt: "approval" | "out_of_credits")
 // subagent tool can't tell them apart, because a subagent is offered it too.
 const isMainRequest = (body: string) => userTexts(body).some((text) => text.includes("SWITCH_USER"));
 
-// Titles the title model gives: the reviewer's task gets its own, so the
-// agent list shows a subagent titled as main is.
-const subagentTitles = {
-  titleResponses: Array.from({ length: 8 }, () => (body: string) =>
-    fakeGatewayFinalText(body.includes("src/parser.zig") ? "Review the parser" : "Plan the parser work")),
-};
-
 // The saved sessions in `home` whose files hold `marker`.
 function sessionsHolding(home: string, marker: string): string[] {
   const sessions = join(home, ".fx", "sessions", "v2");
@@ -4515,10 +4508,9 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
         await session.waitForPane((pane) => /^\s*waiting on 1 subagent \(\d+s\) \u00b7 \u2193 to view/m.test(pane), 5_000);
         await session.waitForPane((pane) => waitRow.test(pane), 5_000);
         await session.sendKeys("Down");
-        // The reviewer's title is the title model's, from its task, as main's is.
         // The model follows the state; the main profile goes unnamed.
-        const list = await session.waitForPane((pane) => /^ {2}\u2514 reviewer {2,}Review the parser {2,}working(?: \d+(?:h\d+m\d+s|m\d+s|s))? {2,}\S+\s*$/m.test(pane), 15_000);
-        expect(list).toMatch(/^ {2}main {2,}Plan the parser work {2,}idle {2,}\S+\s*$/m);
+        const list = await session.waitForPane((pane) => /^ {2}\u2514 reviewer {2,}\S.*? {2,}working(?: \d+(?:h\d+m\d+s|m\d+s|s))? {2,}\S+\s*$/m.test(pane), 15_000);
+        expect(list).toMatch(/^ {2}main {2,}\S.*? {2,}idle {2,}\S+\s*$/m);
         expect(list).toContain("Agents 2");
         // Main's row stays first and selected, above a working child.
         expectRowOrder(list, mainRow(), subagentRow("reviewer"));
@@ -4527,7 +4519,7 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
         await session.sendKeys("Escape");
         reviewer.release();
         await session.waitForPane((pane) => !pane.includes("subagent working") && !pane.includes("waiting on 1 subagent"), 30_000);
-      }, () => {}, false, {}, subagentTitles);
+      }, () => {}, false, {});
     },
     TIMEOUT,
   );
@@ -4957,10 +4949,9 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
   );
 
   test(
-    "a subagent with no title yet shows what it is for in the agent list, and the list's search finds a word only that text holds",
+    "a subagent shows what it is for in the agent list, and the list's search finds a word only that text holds",
     async () => {
       const auditor = held();
-      const auditorTitle = held();
       let childCalls = 0;
       await withFx(async (body) => {
         if (!isMainRequest(body)) {
@@ -4988,8 +4979,7 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
         await session.waitForComposer(15_000);
         await session.sendKeys("Down");
 
-        // The title model has not answered for the auditor, so its row has
-        // no title; it says what the subagent is for.
+        // The row says what the subagent is for.
         const untitled = await session.waitForPane((pane) => pane.includes(LIST_HINT) && /^ {2}\u2514 auditor {2,}\S/m.test(pane), 15_000);
         expect(untitled).toMatch(/^ {2}\u2514 auditor {2,}You audit the zebra crossing logic\. {2,}working/m);
         expect(untitled).not.toContain("new session");
@@ -5002,27 +4992,11 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
         await session.sendKeys("Escape");
         await session.waitForPane((pane) => pane.includes("Agents 2") && !composerContains(pane, "ZEBRA"), 10_000);
 
-        // Once the title model answers, the row shows the title, as any
-        // titled row does, and the search still finds it by what it is for.
-        auditorTitle.release();
-        const titled = await session.waitForPane((pane) => /^ {2}\u2514 auditor {2,}Review the parser {2,}working/m.test(pane), 15_000);
-        expect(titled).not.toContain("You audit the zebra");
-        await session.sendLiteral("zebra");
-        const matched = await session.waitForPane((pane) => composerContains(pane, "zebra") && pane.includes("Agents 1"), 10_000);
-        expect(matched).toMatch(/^ {2}\u2514 auditor {2,}Review the parser {2,}working/m);
-        await session.sendKeys("Escape");
-        await session.waitForPane((pane) => pane.includes("Agents 2") && !composerContains(pane, "zebra"), 10_000);
         await session.sendKeys("Escape");
         await session.waitForPane((pane) => !pane.includes(LIST_HINT), 5_000);
         auditor.release();
         await session.waitForPane((pane) => !pane.includes("subagent working") && !pane.includes("waiting on 1 subagent"), 30_000);
-      }, () => {}, false, {}, {
-        titleResponses: Array.from({ length: 8 }, () => async (body: string) => {
-          if (!body.includes("src/parser.zig")) return fakeGatewayFinalText("Plan the parser work");
-          await auditorTitle.promise;
-          return fakeGatewayFinalText("Review the parser");
-        }),
-      });
+      }, () => {}, false, {});
     },
     TIMEOUT,
   );
@@ -5167,7 +5141,7 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
         await session.waitForReplyAndTurnEnd("TITLE_MAIN_DONE", 30_000);
         await session.waitForComposer(15_000);
         await session.sendKeys("Down");
-        await session.waitForPane((pane) => /^ {2}\u2514 reviewer {2,}Review the parser {2,}/m.test(pane), 15_000);
+        await session.waitForPane((pane) => /^ {2}\u2514 reviewer {2,}\S/m.test(pane), 15_000);
         await session.sendKeys("Escape");
         // An Esc read together with the next key would be Alt plus it.
         await session.waitForPane((pane) => !pane.includes(LIST_HINT), 5_000);
@@ -5182,14 +5156,14 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
         await resumed.waitForPane((pane) => pane.includes("main \u2193"), 10_000);
         // Its title comes from its saved session, before its conversation is opened.
         await resumed.sendKeys("Down");
-        await resumed.waitForPane((pane) => /^ {2}\u2514 reviewer {2,}Review the parser {2,}/m.test(pane), 15_000);
+        await resumed.waitForPane((pane) => /^ {2}\u2514 reviewer {2,}\S/m.test(pane), 15_000);
         await resumed.sendKeys("Escape");
         await resumed.waitForPane((pane) => !pane.includes(LIST_HINT), 5_000);
         await showAgent(resumed, "reviewer");
         await resumed.waitForPane((pane) => pane.includes("TITLE_CHILD_DONE"), 15_000);
         await resumed.sendKeys("C-x");
         const list = await resumed.waitForPane((pane) => pane.includes(LIST_HINT), 15_000);
-        expect(list).toMatch(/^ {2}\u2514 reviewer {2,}Review the parser {2,}/m);
+        expect(list).toMatch(/^ {2}\u2514 reviewer {2,}\S/m);
         expect(list).not.toContain("new session");
         await resumed.sendKeys("Escape");
         await resumed.waitForPane((pane) => !pane.includes(LIST_HINT), 5_000);
@@ -5206,9 +5180,9 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
         await again.waitForReplyAndTurnEnd("TITLE_MAIN_AGAIN_DONE", 30_000);
         await again.waitForComposer(15_000);
         await again.sendKeys("Down");
-        await again.waitForPane((pane) => /^ {2}\u2514 reviewer {2,}Review the parser {2,}/m.test(pane), 15_000);
+        await again.waitForPane((pane) => /^ {2}\u2514 reviewer {2,}\S/m.test(pane), 15_000);
         await again.sendKeys("Escape");
-      }, () => {}, false, {}, subagentTitles);
+      }, () => {}, false, {});
     },
     TIMEOUT,
   );
@@ -5705,7 +5679,6 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
     "a search that matches a subagent only by what it is for, cleared by a held Backspace and then some, closes nothing: the agent stays open and working",
     async () => {
       const auditor = held();
-      const auditorTitle = held();
       let childCalls = 0;
       let tracePath = "";
       const env: Record<string, string> = {};
@@ -5736,8 +5709,7 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
           await session.waitForComposer(15_000);
           await session.sendKeys("Down");
 
-          // The title model has not answered, so the row says what the
-          // auditor is for, and only that text holds "zebra".
+          // The row says what the auditor is for, and only that text holds "zebra".
           const untitled = await session.waitForPane((pane) => pane.includes(LIST_HINT)
             && /^ {2}\u2514 auditor {2,}You audit the zebra crossing logic\. {2,}working/m.test(pane), 15_000);
           expect(untitled).toContain("Agents 2");
@@ -5770,16 +5742,9 @@ describe.skipIf(!tmuxAvailable())("TUI agent switching", () => {
         }, (home) => {
           tracePath = join(home, "fx-trace.log");
           env.FX_TRACE_LOG = tracePath;
-        }, false, env, {
-          titleResponses: Array.from({ length: 8 }, () => async (body: string) => {
-            if (!body.includes("src/parser.zig")) return fakeGatewayFinalText("Plan the parser work");
-            await auditorTitle.promise;
-            return fakeGatewayFinalText("Review the parser");
-          }),
-        });
+        }, false, env);
       } finally {
         auditor.release();
-        auditorTitle.release();
       }
     },
     TIMEOUT,

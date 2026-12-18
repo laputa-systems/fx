@@ -191,8 +191,7 @@ export function fixture(label: string, at?: string, models?: object[]) {
       const bodies = (list: any[] = []) => list.map(r => r.body);
       writeFileSync(join(root, "gateway-requests.json"), JSON.stringify({
         completions: bodies(gateway.requests), classifier: bodies(gateway.classifierRequests),
-        evaluation: bodies(gateway.evaluationRequests), title: bodies(gateway.titleRequests),
-      }, null, 2));
+        evaluation: bodies(gateway.evaluationRequests),      }, null, 2));
       gateway.stop();
     } };
 }
@@ -617,8 +616,8 @@ export async function compareContinuations(f: Fixture, snapshot: string, rootId:
     if (v1Private && !v2) makePrivate(home);
     oracleReplies(f, family, agent);
     // The fake gateway files a request by what its body holds, so a session
-    // that quotes its title or review instruction lands in those lists.
-    const lists = [f.gateway.requests, f.gateway.classifierRequests, f.gateway.titleRequests];
+    // that quotes its review instruction lands in those lists.
+    const lists = [f.gateway.requests, f.gateway.classifierRequests];
     const marks = lists.map(list => list.length);
     const run = await f.fx(v2, ["ask", "--json", "--auto", v2 ? "--resume" : "--resume-id", rootId, "CONV_ORACLE"], home);
     const bodies: string[] = lists.flatMap((list, i) => list.slice(marks[i])).map((r: any) => r.body);

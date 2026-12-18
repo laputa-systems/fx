@@ -143,7 +143,7 @@ function gatewayEnv(
 test("short response style keeps earlier prompts stable without changing saved text", async () => {
   const { home, workspace } = createRoot();
   mkdirSync(join(home, ".fx"));
-  writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ session_titles: false }));
+  writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({}));
   writeFileSync(join(workspace, "note.txt"), "note");
   const gateway = startFakeGateway([
     fakeGatewayToolCall("read-note", "read_file", { path: "note.txt" }),

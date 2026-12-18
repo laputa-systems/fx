@@ -205,7 +205,6 @@ const outside_turn_settings = [_]OutsideSetting{
     .{ .field = "statusline_context", .reason = "a terminal preference" },
     .{ .field = "statusline_session", .reason = "a terminal preference" },
     .{ .field = "statusline_workspace", .reason = "a terminal preference" },
-    .{ .field = "session_title_generation", .reason = "a host service that titles a session" },
     .{ .field = "rex_session_rename", .reason = "a terminal preference" },
     .{ .field = "message_background", .reason = "a terminal preference" },
     .{ .field = "notification_turn_end", .reason = "a terminal preference" },

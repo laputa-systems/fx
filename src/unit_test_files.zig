@@ -521,7 +521,6 @@ test {
     _ = @import("core/session/session_sink.zig");
     _ = @import("core/session/session_store.zig");
     _ = @import("core/session/session_summary_codec.zig");
-    _ = @import("core/session/session_title_generation.zig");
     _ = @import("core/session/submission_state.zig");
     _ = @import("core/session/turn_marks.zig");
     _ = @import("core/session/usage_menu.zig");

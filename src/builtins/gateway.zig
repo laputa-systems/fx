@@ -49,7 +49,6 @@ const Response = web_search_contract.ProviderResponse;
 const ProgressFn = web_search_contract.ProgressFn;
 
 pub const default_model = "google/gemini-4-neon";
-pub const title_model = "openai/gpt-5.6-luna";
 pub const default_chat_url = "";
 pub const models_path = "/coding-agent/v1/models";
 const credits_path = "/coding-agent/v1/credits";
@@ -168,7 +167,6 @@ pub const provider_bundle = provider_set.Bundle{
     .capabilities = .{ .gateway_prompt_caching = true, .fx_search = true, .vision_fallback = true, .authoritative_model_catalog = true },
     .presentation = provider_catalog.find(.gateway),
     .auth_strategy = .vercel,
-    .title_model = title_model,
     .fallback_model_capabilities_fn = vercel_model_policy.capabilitiesForModel,
     .agent_stream = agent_stream_provider,
     .cli_model_catalog = cli_model_catalog_provider,

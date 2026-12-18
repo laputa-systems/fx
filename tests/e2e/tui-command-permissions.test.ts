@@ -35,12 +35,10 @@ import {
   fakeGatewayHeldDecision,
   fakeGatewayPermissionDecision,
   fakeGatewaySerializedToolCall,
-  fakeGatewayTitleDefault,
   heldFakeGatewayFinalText,
   isVolatileTokenStatusRow,
   shellQuote,
   startDynamicFakeGateway,
-  TITLE_GENERATION_MARKER,
   TmuxSession,
   tmuxAvailable,
   rethrowUnlessNothingFound,
@@ -403,7 +401,6 @@ function startFakeGateway(
             : permissionDecision("clear");
         return confirmations.record(body, response);
       }
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
       requests.push({ body, headers: req.headers });
       const response = responses.shift();
       if (!response) return new Response("unexpected request", { status: 500 });
@@ -2779,7 +2776,7 @@ describe("effect-aware command permissions", () => {
       const rootPrompt = "Run the secret run fixture.";
       const gateway = startDynamicFakeGateway(async (body) => {
         if (!body.includes(rootPrompt)) return finalText("unexpected request");
-        for (const [id, command, , options] of commands) {
+        for (const [id, command, options] of commands) {
           if (!body.includes(`"toolCallId":"${id}"`)) return toolCall(command, options ?? {}, id);
         }
         if (!body.includes(`"toolCallId":"${editId}"`)) {
@@ -2823,7 +2820,7 @@ describe("effect-aware command permissions", () => {
       const calls = records.filter((record) => record.type === "tool_call" || record.type === "failed_tool_call");
       // The arguments only: a shell that runs a fake token as a command name
       // prints it in its error, where it has no secret's shape.
-      for (const [id, , leak] of commands) {
+      for (const [id, leak] of commands) {
         const call = calls.find((record) => record.call_id === id);
         expect(call).toBeDefined();
         expect(String(call!.args)).toContain("echo ok");
@@ -5028,28 +5025,20 @@ describe("effect-aware command permissions", () => {
   );
 
   // provider_strict keeps every AI Gateway request with the listed
-  // providers, the session title and the safety review too.
+  // providers, the safety review too.
   test.skipIf(!tmuxAvailable())(
-    "TUI provider_strict sends its provider list on the session title and the safety review",
+    "TUI provider_strict sends its provider list on the safety review",
     async () => {
       const root = createIsolatedRoot();
       const order = ["azure", "anthropic"];
       const marker = join(root.workspace, "strict-reviewed.txt");
-      let titleSent!: () => void;
-      const titled = new Promise<void>((resolve) => (titleSent = resolve));
       let calls = 0;
       const gateway = startDynamicFakeGateway(async () => {
         calls += 1;
         if (calls > 1) return finalText("TUI strict routing reviewed.");
-        // The title goes out before the first reply.
-        await titled;
         return toolCall(`printf strict > ${JSON.stringify(marker)}`, {}, "strict_review_1");
       }, {
         models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-        titleResponses: [() => {
-          titleSent();
-          return fakeGatewayTitleDefault();
-        }],
       });
       try {
         activeSession = await TmuxSession.create({
@@ -5082,7 +5071,6 @@ describe("effect-aware command permissions", () => {
         };
         const strict = { order: undefined, only: order };
         expect(gateway.requests.map((request) => only(request.body))).toEqual([strict, strict]);
-        expect(gateway.titleRequests.map((request) => only(request.body))).toEqual([strict]);
         expect(gateway.classifierRequests.map((request) => only(request.body))).toEqual([strict]);
 
         await activeSession.sendText("/quit");

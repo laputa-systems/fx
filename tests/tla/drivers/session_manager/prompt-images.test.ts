@@ -16,7 +16,6 @@ import { artifacts, binary, targetModule, testEnvironment, worktree } from "../l
 import { runTlc, sha256File, TLA_ROOT } from "../lib/tlc";
 import { ignoresFileModes } from "../../../e2e/file-modes";
 
-const { fakeGatewayTitleDefault, TITLE_GENERATION_MARKER } = await import(join(worktree, "tests", "e2e", "tmux-helpers.ts"));
 const { solidPng } = await import(join(worktree, "tests", "e2e", "fixtures", "image-encoding.ts"));
 const { copyV1Fixture, parseEndedJsonlLines } = await targetModule("saved-sessions.ts");
 
@@ -54,7 +53,6 @@ function fixture(name: string) {
       }
       if (req.method !== "POST") return new Response("not found", { status: 404 });
       const body = await req.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeGatewayTitleDefault();
       requests.push(body);
       return sseText("seen");
     },

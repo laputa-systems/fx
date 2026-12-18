@@ -16,9 +16,7 @@ import { spawnFx } from "./fx-spawn";
 import { anyFxLoginStored, renewKeyedFxLogin, signOutKeyedFxLogin, storedKeyedFxLogin } from "./fx-login-store";
 import {
   FAKE_GATEWAY_MODEL,
-  TITLE_GENERATION_MARKER,
   fakeGatewayFinalText,
-  fakeResponsesTitleDefault,
   startDynamicFakeGateway,
 } from "./tmux-helpers";
 
@@ -309,7 +307,6 @@ export function startSharedLoginWorld(opts: {
       }
       if (url.pathname === "/responses") {
         const body = await request.text();
-        if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
         return model(body, request.headers.get("authorization") ?? "");
       }
       return new Response("not found", { status: 404 });

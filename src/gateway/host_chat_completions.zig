@@ -53,7 +53,6 @@ pub fn bundle(raw: ?*anyopaque, definition: *const definitions.Definition) provi
     if (!std.mem.eql(u8, &own.binding_identity(), &definition.binding_identity())) return .{};
     return .{
         .capabilities = .{ .vision_fallback = own.vision_model != null, .vision_model = own.vision_model },
-        .title_model = own.title_model,
         .agent_stream = .{
             .context = context,
             .stream_fn = stream,

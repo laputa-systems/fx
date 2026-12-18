@@ -1522,23 +1522,6 @@ describe("custom connection options", () => {
     } finally { f.close(); }
   }, 25000);
 
-  test("title: a connection's title model names a saved session, with no key", async () => {
-    const f = fixture(body => body.model === "title-model" ? completion(body.model, "Renderer Loop Refactor") : completion(body.model));
-    try {
-      connection(f).title_model = "title-model";
-      f.save();
-      const result = await runFx(["ask", "refactor the renderer loop to fix the crash"], { cwd: f.workspace, env: f.env, timeoutMs: 30000 });
-      if (result.code !== 0) throw new Error(result.stdout + result.stderr);
-      const titleCalls = f.requests.filter(request => request.body.model === "title-model");
-      expect(titleCalls).toHaveLength(1);
-      expect(titleCalls[0].path).toBe("/v1/chat/completions");
-      expect(titleCalls[0].authorization).toBeNull();
-      expect(JSON.stringify(titleCalls[0].body.messages)).toContain("refactor the renderer loop");
-      const titles = rootSessionIds(f.home).map(id => (endedLogLines(f.home, id) as any[]).filter(line => line.kind === "set" && line.key === "title").at(-1)?.value);
-      expect(titles).toEqual(["Renderer Loop Refactor"]);
-    } finally { f.close(); }
-  }, 40000);
-
   test("vision: the connection's vision model reads an image for a model that cannot, and without one fx offers no fallback", async () => {
     const visionResult = JSON.stringify({ images: [{ image_id: 1, status: "ok", summary: "a square logo", visible_text: ["FX LOGO"], details: ["square layout"] }] });
     let turns = 0;
@@ -1713,23 +1696,17 @@ describe.each(OTHER_PROTOCOLS)("custom connection on $protocol", ({ protocol, fa
     } finally { f.close(); }
   }, 25000);
 
-  test("title and models: the title model names a saved session, and the server's model list joins the declared models", async () => {
+  test("models: the server's model list joins the declared models", async () => {
     const f = protocolFixture(
-      body => body.model === "title-model" ? fake.completion(body.model, "Renderer Loop Refactor") : fake.completion(body.model),
+      body => fake.completion(body.model),
       { "/v1/models": () => Response.json({ object: "list", data: [{ id: "served-a" }, { id: "local-model" }] }) },
     );
     try {
-      Object.assign(connection(f), { title_model: "title-model", fetch_models: true, model_defaults: { max_output_tokens: 777 } });
+      connection(f).fetch_models = true;
       f.save();
       const listed = await runFx(["models", "--json"], { cwd: f.workspace, env: f.env, timeoutMs: 15000 });
       if (listed.code !== 0) throw new Error(listed.stdout + listed.stderr);
       expect([...JSON.parse(listed.stdout).ids].sort()).toEqual(["local-model", "served-a"]);
-
-      const result = await runFx(["ask", "refactor the renderer loop to fix the crash"], { cwd: f.workspace, env: f.env, timeoutMs: 30000 });
-      if (result.code !== 0) throw new Error(result.stdout + result.stderr);
-      expect(sent(f).filter(request => request.body.model === "title-model")).toHaveLength(1);
-      const titles = rootSessionIds(f.home).map(id => (endedLogLines(f.home, id) as any[]).filter(line => line.kind === "set" && line.key === "title").at(-1)?.value);
-      expect(titles).toEqual(["Renderer Loop Refactor"]);
     } finally { f.close(); }
   }, 45000);
 });

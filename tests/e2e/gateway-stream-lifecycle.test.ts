@@ -72,7 +72,6 @@ import {
   heldFakeGatewayFinalText,
   paneExitMatches,
   startDynamicFakeGateway,
-  TITLE_GENERATION_MARKER,
   TmuxSession,
   tmuxAvailable,
   turnSettled,
@@ -20592,9 +20591,6 @@ test.skipIf(!tmuxAvailable())(
             }
             if (request.method === "POST" && url.pathname === "/v1beta/interactions") {
               const raw = await request.text();
-              if (raw.includes(TITLE_GENERATION_MARKER)) {
-                return geminiFinalText(geminiModel, "Gemini S3 Title");
-              }
               gStep += 1;
               if (gStep === 1) {
                 gHeld = createHeldSseStream();

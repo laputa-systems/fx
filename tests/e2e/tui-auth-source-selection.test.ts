@@ -20,7 +20,7 @@ import { traceReportNames, waitForNewTraceReport } from "./trace-report";
 import { FX_BIN, fxChildEnv, REPO_ROOT, runFx, pinnedClientVersions } from "../evals/eval-helpers";
 import { endPending, untilStopped } from "./fixtures/held-replies";
 import { closeStatusPanel, panelAuth, panelSession, readStatusPanel, showsStatusPanel, waitForStatusPanel } from "./info-panel";
-import { fakeResponsesTitleDefault, TITLE_GENERATION_MARKER, shellQuote } from "./tmux-helpers";
+import { shellQuote } from "./tmux-helpers";
 import { firstPaintAfter } from "./render-lab/joined-stdout";
 import { readWholeTape } from "./render-lab/tape";
 import { tapeHoldsText } from "./tape-writes";
@@ -120,7 +120,6 @@ function startFakeDirectUsageProvider(
       }
       if (request.method === "POST") {
         const body = await request.text();
-        if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       }
       responses += 1;
       return new Response(
@@ -172,7 +171,6 @@ function startFakeProviderCompaction(provider: "codex" | "grok") {
         ] });
       }
       const body = await request.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       bodies.push(body);
       authorizations.push(request.headers.get("authorization"));
       modelOverrides.push(request.headers.get("x-grok-model-override"));
@@ -797,9 +795,6 @@ function startFakeChatGptOAuth(
           url.pathname === "/oauth/revoke"
         ? await request.text()
         : null;
-      if (url.pathname === "/chatgpt/responses" && body?.includes(TITLE_GENERATION_MARKER)) {
-        return fakeResponsesTitleDefault();
-      }
       requests.push({
         method: request.method,
         path: url.pathname,
@@ -958,9 +953,6 @@ function startFakeGrokOAuth(options: {
     async fetch(request) {
       const url = new URL(request.url);
       const body = request.method === "POST" ? await request.text() : null;
-      if (url.pathname === "/v1/responses" && body?.includes(TITLE_GENERATION_MARKER)) {
-        return fakeResponsesTitleDefault();
-      }
       requests.push({
         method: request.method,
         path: url.pathname,
@@ -1274,7 +1266,6 @@ function startFakeCodexToolLoop(options: {
         ].map((model, index) => index === 0 && options.model ? { ...model, slug: options.model } : model) });
       }
       const titleBody = await request.text();
-      if (titleBody.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       bodies.push(titleBody);
       if (options.responses) return options.responses.shift() ?? new Response("unexpected request", { status: 400 });
       if (bodies.length === 1) {
@@ -1317,7 +1308,6 @@ function startFakeCodexCapacityLoop() {
         ] });
       }
       const titleBody = await request.text();
-      if (titleBody.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       bodies.push(titleBody);
       const call = bodies.length;
       if (call <= 64) {
@@ -1370,7 +1360,6 @@ function startFakeGrokToolLoop(options: {
         return Response.json({ models: [grokModalityModel(options.model ?? "grok-4.20", true)] });
       }
       const titleBody = await request.text();
-      if (titleBody.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       bodies.push(titleBody);
       if (options.responses) return options.responses.shift() ?? new Response("unexpected request", { status: 400 });
       if (bodies.length === 1) {
@@ -1416,7 +1405,6 @@ function startFakeCodexAutoReview() {
         ] });
       }
       const body = await request.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       bodies.push(body);
       const model = (JSON.parse(body) as { model?: string }).model;
       if (model === "gpt-5.6-luna") {
@@ -1476,7 +1464,6 @@ function startFakeGrokAutoReview() {
         return Response.json({ models: [grokModalityModel("grok-4.20", false)] });
       }
       const body = await request.text();
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       headers.push({
         tokenAuth: request.headers.get("x-xai-token-auth"),
         authenticateResponse: request.headers.get("x-authenticateresponse"),
@@ -1537,7 +1524,6 @@ function startFakeGrokResourceRecovery() {
         return Response.json({ models: [grokModalityModel("grok-4.20", false)] });
       }
       const titleBody = await request.text();
-      if (titleBody.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       bodies.push(titleBody);
       responseCalls += 1;
       if (responseCalls === 1) {
@@ -5906,7 +5892,6 @@ async function openSignInOverAgentList(tmpPrefix: string, traceScopes: string): 
   // Main hands a task to a subagent, so the agent list has a second row.
   // The next prompt's request is refused for its token.
   gateway = startDynamicFakeGateway(async (body) => {
-    if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
     if (body.includes("AGENTS_SIGN_IN_TRIGGER")) {
       return Response.json({ error: { message: "token expired" } }, { status: 401 });
     }
@@ -6009,7 +5994,6 @@ tmuxTest(
     // the subagent's report opens a turn of main's that is refused for its
     // token.
     gateway = startDynamicFakeGateway(async (body) => {
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       if (body.includes("FORK_SIGN_IN_CHILD_DONE")) {
         return Response.json({ error: { message: "token expired" } }, { status: 401 });
       }
@@ -6109,9 +6093,9 @@ async function waitUntil(holds: () => boolean, what: string): Promise<void> {
   }
 }
 
-/** The gateway's completion requests that carry `marker`, not a title's. */
+/** The gateway's completion requests that carry `marker`. */
 function completionRequestsWith(marker: string) {
-  return gateway!.requests.filter((request) => request.body.includes(marker) && !request.body.includes(TITLE_GENERATION_MARKER));
+  return gateway!.requests.filter((request) => request.body.includes(marker));
 }
 
 /** The original session's id, from the fork's notice. */
@@ -6157,7 +6141,6 @@ async function openForkQuestionOverSignInWait(
   });
   let reportRequests = 0;
   gateway = startDynamicFakeGateway(async (body) => {
-    if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
     if (body.includes("FORK_TOOL_PROMPT")) {
       if (body.includes('"fork_tool_1"')) {
         return fakeGatewaySse([
@@ -6363,7 +6346,6 @@ tmuxTest(
       releaseBoth = resolve;
     });
     gateway = startDynamicFakeGateway(async (body) => {
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       for (const marker of ["TWO_WAIT_FIRST", "TWO_WAIT_SECOND"]) {
         if (!body.includes(marker)) continue;
         const count = (seen.get(marker) ?? 0) + 1;
@@ -6604,7 +6586,6 @@ tmuxTest(
     const childReleased = new Promise<void>((resolve) => (releaseChild = resolve));
     let reportRequests = 0;
     gateway = startDynamicFakeGateway(async (body) => {
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       if (body.includes("CROSS_CHILD_DONE")) {
         reportRequests += 1;
         if (reportRequests === 1) return Response.json({ error: { message: "token expired" } }, { status: 401 });
@@ -6834,7 +6815,6 @@ tmuxTest(
     let catalogDown = false;
     const reportBodies: string[] = [];
     gateway = startDynamicFakeGateway(async (body) => {
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       if (!body.includes("SWITCH_FAILS_MAIN_TASK")) {
         await childReleased;
         return fakeGatewaySse([
@@ -6973,7 +6953,6 @@ for (const fork of ["gateway-key", "fx-login-signed-out"] as const) for (const m
       let hiddenRetried!: () => void;
       const retried = new Promise<void>((resolve) => (hiddenRetried = resolve));
       gateway = startDynamicFakeGateway(async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
         if (body.includes("ROTATED_FORK_TURN")) {
           return fakeGatewaySse([
             { type: "text-delta", id: "fork_turn", delta: "ROTATED_FORK_TURN_DONE" },
@@ -7329,7 +7308,6 @@ tmuxTest(
     // Main hands a task to a subagent, whose request is refused once the
     // test lets it. Main's next prompt is refused for its token.
     gateway = startDynamicFakeGateway(async (body) => {
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       if (body.includes("CARD_HINT_SIGN_IN_TRIGGER")) {
         return Response.json({ error: { message: "token expired" } }, { status: 401 });
       }
@@ -7420,7 +7398,6 @@ tmuxTest(
     // test lets it, so its card offers "Change model".
     gateway = startDynamicFakeGateway(
       async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
         if (!body.includes("CARD_MODEL_MAIN_TASK")) {
           await refusalHeld;
           return Response.json({ error: { message: "bad request from test", type: "invalid_request_error" } }, { status: 400 });
@@ -7561,7 +7538,6 @@ tmuxTest(
 
     gateway = startDynamicFakeGateway(
       async (body) => {
-        if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
         if (!body.includes("CARD_MODEL_MAIN_TASK")) {
           await refusalHeld;
           return Response.json({ error: { message: "bad request from test", type: "invalid_request_error" } }, { status: 400 });
@@ -7687,7 +7663,6 @@ async function startRefusedCards(
   const refusals = children.map(() => new Promise<void>((resolve) => releases.push(resolve)));
   gateway = startDynamicFakeGateway(
     async (body) => {
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       if (!body.includes("HELD_CARD_MAIN_TASK")) {
         const index = children.findIndex((name) => body.includes(`HELD_CARD_TASK_FOR_${name}`));
         await refusals[Math.max(index, 0)];
@@ -8867,7 +8842,6 @@ async function startStaleKeySave(testHome: string, provider: "gateway" | "local"
     });
     mkdirSync(join(testHome, ".fx"), { recursive: true, mode: 0o700 });
     writeFileSync(join(testHome, ".fx", "settings.json"), JSON.stringify({
-      session_titles: false,
       provider,
       providers: {
         local: {
@@ -15872,8 +15846,7 @@ tmuxTest("a switch to AI Gateway with an API key that the model list refuses nam
 // Another fx process refreshed the shared login after this one loaded the
 // model list, and the gateway stopped accepting the old token. The model list
 // reads the stored login before it fetches instead of falling back to the
-// public list (tests/tla/session_title/SessionTitle.tla
-// CatalogFirstSendUsesStore).
+// public list.
 tmuxTest(
   "model list uses the login another fx refreshed after launch",
   async () => {
@@ -17566,7 +17539,6 @@ function startFakeCodexInstance(replies: Array<string | { shell: string }>) {
           { slug: "gpt-5.6-luna", visibility: "list", supported_in_api: true, supported_reasoning_levels: [{ effort: "medium" }], additional_speed_tiers: [], input_modalities: ["text"], context_window: 272000 },
         ] });
       }
-      if (body.includes(TITLE_GENERATION_MARKER)) return fakeResponsesTitleDefault();
       if (body.includes('"name":"permission_decision"')) {
         return new Response(
           'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_permission","name":"permission_decision"}}\n\n' +
@@ -17610,7 +17582,6 @@ function gatewaySawSecret(fake: ReturnType<typeof startFakeGateway>, gets: Array
   const seen: string[] = [];
   const lists = {
     turn: fake.requests,
-    title: fake.titleRequests,
     review: fake.classifierRequests,
     confirmation: fake.confirmationRequests,
     evaluation: fake.evaluationRequests,
@@ -17680,7 +17651,6 @@ async function showInstanceBesideFirst(
   // Only what the TUI sends counts.
   const seen = {
     gatewayTurns: gateway.requests.length,
-    gatewayTitles: gateway.titleRequests.length,
     codexRequests: codex.requests.length,
   };
 
@@ -17710,7 +17680,6 @@ async function showInstanceBesideFirst(
     tracePath,
     workspace,
     gatewayTurns: () => gateway!.requests.slice(seen.gatewayTurns),
-    gatewayTitles: () => gateway!.titleRequests.slice(seen.gatewayTitles),
     codexRequests: () => codex.requests.slice(seen.codexRequests),
     gatewaySaw: (secret: string) => gatewaySawSecret(gateway!, gets, secret),
   };
@@ -17719,51 +17688,6 @@ async function showInstanceBesideFirst(
 function codexSawSecret(requests: Array<{ authorization: string | null; body: string }>, secret: string): number {
   return requests.filter((request) => request.authorization?.includes(secret) || request.body.includes(secret)).length;
 }
-
-// FXC-3009: the title of an instance's first prompt used the first instance's
-// provider: Codex refused the AI Gateway key, so no title request left fx.
-tmuxTest(
-  "an AI Gateway instance beside a Codex first instance titles its session on AI Gateway",
-  async () => {
-    const shown = await showInstanceBesideFirst("codex", { gateway: [fakeGatewayFinalText("GATEWAY_INSTANCE_REPLY")], codex: [] });
-
-    await shown.fx.sendText("Name this chat on AI Gateway.");
-    await shown.fx.waitForReplyAndTurnEnd("GATEWAY_INSTANCE_REPLY", TIMEOUT);
-    await waitForTrace(shown.tracePath, "event=title_generation_done");
-
-    expect(shown.gatewayTurns()).toHaveLength(1);
-    expect(shown.gatewayTitles().map((request) => request.headers.get("ai-language-model-id"))).toEqual(["openai/gpt-5.6-luna"]);
-    expect(shown.gatewayTitles().map((request) => request.headers.get("authorization"))).toEqual([`Bearer ${ENV_TOKEN}`]);
-    expect(shown.codexRequests().filter((request) => request.path === "/responses")).toHaveLength(0);
-    expect(codexSawSecret(shown.codexRequests(), ENV_TOKEN)).toBe(0);
-    expect(readFileSync(shown.tracePath, "utf8")).not.toContain("CodexSubscriptionCredentialRequired");
-    expect(readFileSync(stderrPath!, "utf8")).toBe("");
-  },
-  90_000,
-);
-
-// FXC-3009: the reverse; AI Gateway refused the ChatGPT token, so no title
-// request left fx.
-tmuxTest(
-  "a Codex instance beside an AI Gateway first instance titles its session on Codex",
-  async () => {
-    const shown = await showInstanceBesideFirst("gateway", { gateway: [], codex: ["CODEX_INSTANCE_REPLY"] });
-
-    await shown.fx.sendText("Name this chat on Codex.");
-    await shown.fx.waitForReplyAndTurnEnd("CODEX_INSTANCE_REPLY", TIMEOUT);
-    await waitForTrace(shown.tracePath, "event=title_generation_done");
-
-    const titles = shown.codexRequests().filter((request) => request.body.includes(TITLE_GENERATION_MARKER));
-    expect(titles.map((request) => (JSON.parse(request.body) as { model: string }).model)).toEqual(["gpt-5.6-luna"]);
-    expect(titles.map((request) => request.authorization)).toEqual([`Bearer ${shown.codex.accessToken}`]);
-    expect(shown.gatewayTurns()).toHaveLength(0);
-    expect(shown.gatewayTitles()).toHaveLength(0);
-    expect(shown.gatewaySaw(shown.codex.accessToken)).toEqual([]);
-    expect(readFileSync(shown.tracePath, "utf8")).not.toContain("SubscriptionCredentialCannotAuthorizeGateway");
-    expect(readFileSync(stderrPath!, "utf8")).toBe("");
-  },
-  90_000,
-);
 
 // FXC-3009: in auto mode the instance's safety review used the first
 // instance's reviewer, AI Gateway's, and sent it the ChatGPT token (R4.8).

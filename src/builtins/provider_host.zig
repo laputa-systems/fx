@@ -9,7 +9,6 @@ fn unavailableChatUrl(_: ?*anyopaque, _: []const u8) []const u8 {
 }
 
 pub const default_model: []const u8 = "";
-pub const title_model: []const u8 = "";
 pub const default_chat_url: []const u8 = "";
 pub const models_path: []const u8 = "/models";
 pub const retry_count: usize = 1;

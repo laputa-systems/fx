@@ -165,9 +165,6 @@ pub const Definition = struct {
     auth: Auth,
     tool_choice_mode: ToolChoiceMode = .omit,
     reviewer_model: ?[]const u8 = null,
-    /// The model that names a session from its first prompt. Null: sessions
-    /// on this connection keep the title derived from the prompt.
-    title_model: ?[]const u8 = null,
     /// The model that reads images for a selected model that cannot. Null:
     /// the connection has no image fallback.
     vision_model: ?[]const u8 = null,
@@ -502,7 +499,7 @@ pub const Registry = struct {
 /// `owned` is the registry's arena: a failure frees nothing here.
 fn parse_definition(owned: Allocator, id: []const u8, value: std.json.Value, at: ?*FailurePath, mod_source: ?ModSource) ParseError!Definition {
     try validate_id(id);
-    try check_fields(value, &.{ "protocol", "base_url", "auth", "tool_choice_mode", "reviewer_model", "title_model", "vision_model", "headers", "timeouts", "fetch_models", "model_defaults", "model_metadata" }, at);
+    try check_fields(value, &.{ "protocol", "base_url", "auth", "tool_choice_mode", "reviewer_model", "vision_model", "headers", "timeouts", "fetch_models", "model_defaults", "model_metadata" }, at);
     enter(at, "protocol");
     const protocol_name = try required(value, "protocol");
     if (protocol_name != .string) return error.InvalidProtocol;
@@ -533,7 +530,6 @@ fn parse_definition(owned: Allocator, id: []const u8, value: std.json.Value, at:
         leave(at);
     }
     const reviewer_model = try optional_model(owned, value, "reviewer_model", at);
-    const title_model = try optional_model(owned, value, "title_model", at);
     const vision_model = try optional_model(owned, value, "vision_model", at);
     const headers = if (value.object.get("headers")) |headers| try parse_headers(owned, headers, at) else &.{};
     const timeouts = if (value.object.get("timeouts")) |timeouts| try parse_timeouts(timeouts, at) else Timeouts{};
@@ -552,7 +548,6 @@ fn parse_definition(owned: Allocator, id: []const u8, value: std.json.Value, at:
         .auth = auth,
         .tool_choice_mode = mode,
         .reviewer_model = reviewer_model,
-        .title_model = title_model,
         .vision_model = vision_model,
         .headers = headers,
         .timeouts = timeouts,
@@ -1360,7 +1355,7 @@ test "configured provider validation failures release earlier definitions and mo
 
 const test_options_json =
     \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"bearer","env":"ROUTER_KEY"},
-    \\"title_model":"small/title","vision_model":"small/vision","fetch_models":true,
+    \\"vision_model":"small/vision","fetch_models":true,
     \\"headers":{"X-Org":{"env":"ROUTER_ORG"},"x-trace":{"env":"_TRACE"}},
     \\"timeouts":{"connect_ms":1,"first_response_ms":600000,"stall_ms":86400000},
     \\"model_defaults":{"context_window":65536,"supports_tool_use":true,"request":{"top_p":0.9},"reasoning_efforts":{"low":{"reasoning_effort":"low"}}},
@@ -1374,7 +1369,6 @@ test "configured provider reads connection options, request fields, and effort l
     var registry = try Registry.parse_json(std.testing.allocator, test_options_json);
     defer registry.deinit(std.testing.allocator);
     const router = registry.get("opencode-go").?;
-    try std.testing.expectEqualStrings("small/title", router.title_model.?);
     try std.testing.expectEqualStrings("small/vision", router.vision_model.?);
     try std.testing.expect(router.fetch_models);
     try std.testing.expectEqual(@as(usize, 2), router.headers.len);
@@ -1425,7 +1419,7 @@ test "configured provider reads connection options, request fields, and effort l
     try std.testing.expectEqualStrings("http://127.0.0.1:8000/v1/models", models);
     try std.testing.expect(!definition.fetch_models);
     try std.testing.expect(definition.metadata_for("anything") == null);
-    try std.testing.expect(definition.title_model == null and definition.vision_model == null);
+    try std.testing.expect(definition.vision_model == null);
     try std.testing.expectEqual(Timeouts{}, definition.timeouts);
 
     for ([_][]const u8{ "openai-responses", "anthropic-messages" }) |protocol| {
@@ -1494,7 +1488,6 @@ test "configured provider refuses fx's own fields and headers, and malformed opt
         .{ .json = "\"timeouts\":{\"total_ms\":1}", .err = error.UnknownField, .path = "omlx.timeouts.total_ms" },
         .{ .json = "\"fetch_models\":\"yes\"", .err = error.InvalidConnectionOption, .path = "omlx.fetch_models" },
         .{ .json = "\"fetch_models\":null", .err = error.InvalidConnectionOption, .path = "omlx.fetch_models" },
-        .{ .json = "\"title_model\":\"\"", .err = error.InvalidModelId, .path = "omlx.title_model" },
         .{ .json = "\"vision_model\":7", .err = error.InvalidModelId, .path = "omlx.vision_model" },
         .{ .json = "\"tool_choice_mode\":\"always\"", .err = error.InvalidToolChoiceMode, .path = "omlx.tool_choice_mode" },
         .{ .json = "\"bogus\":1", .err = error.UnknownField, .path = "omlx.bogus" },

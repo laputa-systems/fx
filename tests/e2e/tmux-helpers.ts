@@ -720,12 +720,6 @@ export type FakeGatewayResponse =
   | Response
   | ((body: string) => Response | Promise<Response>);
 
-// A title response can also read the request's headers, such as the bearer
-// token fx sent, to answer like a gateway that rejects a stale one.
-export type FakeGatewayTitleResponse =
-  | Response
-  | ((body: string, headers: Headers) => Response | Promise<Response>);
-
 export type FakeGatewayModel = {
   id: string;
   type?: string;
@@ -764,7 +758,6 @@ export type FakeGatewayOptions = {
       | Promise<FakeGatewayModel[] | Response>);
   classifierDecision?: "clear" | "caution";
   classifierResponses?: FakeGatewayResponse[];
-  titleResponses?: FakeGatewayTitleResponse[];
   // Answers usage GETs (`/v1/report`, `/ai-gateway/usage-report`, ChatGPT's
   // `/backend-api/wham/...`, Grok's `/billing` and `/settings`); see
   // usage-fakes.ts. Null falls through to the routes below.
@@ -773,32 +766,6 @@ export type FakeGatewayOptions = {
   // the gateway). Defaults to a clear Jev decision.
   evaluationResponse?: FakeGatewayResponse;
 };
-
-// Session title generation calls carry this instruction regardless of the
-// provider protocol. Fake servers route them to their own channel so they
-// never consume queued completion responses; the default is a finish-only
-// stream so the call completes without text deltas (which would pollute
-// SSE trace assertions) and without a usable title, leaving the locally
-// derived title in place for tests that do not opt in.
-export const TITLE_GENERATION_MARKER = "Generate a short title";
-
-export function fakeGatewayTitleDefault() {
-  return fakeGatewaySse([{
-    type: "finish",
-    finishReason: { unified: "stop", raw: "stop" },
-    usage: { inputTokens: { total: 2 }, outputTokens: { total: 0 } },
-  }]);
-}
-
-// Finish-only Responses-protocol stream for title generation side calls at
-// Codex/Grok fake servers: completes without text deltas and without usable
-// title content, leaving the locally derived session title in place.
-export function fakeResponsesTitleDefault() {
-  return new Response(
-    'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":2,"output_tokens":0}}}\n\n',
-    { headers: { "content-type": "text/event-stream" } },
-  );
-}
 
 function serveFakeGateway(
   nextCompletion: (body: string) => Response | Promise<Response>,
@@ -812,8 +779,6 @@ function serveFakeGateway(
   const evaluationRequests: Array<{ body: string; headers: Headers }> = [];
   const classifierResponses = [...(options.classifierResponses ?? [])];
   const confirmations = confirmationReplay();
-  const titleRequests: Array<{ body: string; headers: Headers }> = [];
-  const titleResponses = [...(options.titleResponses ?? [])];
   const modelRequests: FakeGatewayModelRequest[] = [];
   // The client port of each completion request. Requests on one TCP
   // connection share its port, so the distinct ports count the connections
@@ -890,12 +855,6 @@ function serveFakeGateway(
           : fakeGatewayPermissionDecision("clear");
       return confirmations.record(body, response);
     }
-    if (body.includes(TITLE_GENERATION_MARKER)) {
-      titleRequests.push({ body, headers });
-      const next = titleResponses.shift();
-      if (next) return typeof next === "function" ? await next(body, headers) : next;
-      return fakeGatewayTitleDefault();
-    }
     requests.push({ body, headers });
     const port = server.requestIP(req)?.port;
     if (port !== undefined) completionPorts.add(port);
@@ -913,7 +872,6 @@ function serveFakeGateway(
     classifierRequests,
     confirmationRequests,
     evaluationRequests,
-    titleRequests,
     modelRequests,
     requestCount() {
       return requests.length;

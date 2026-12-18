@@ -228,7 +228,7 @@ async function runTurn(scenario: Scenario, bin: string, traced: boolean): Promis
   mkdirSync(join(home, ".fx"), { recursive: true });
   mkdirSync(workspace);
   // Titles off: a title request would take a fixture answer.
-  writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ provider: "gateway", model: MODEL, max_agent_steps: 0, session_titles: false }));
+  writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({ provider: "gateway", model: MODEL, max_agent_steps: 0 }));
   scenario.prepare(workspace);
 
   const issued: Run["issued"] = [];

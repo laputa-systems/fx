@@ -2112,11 +2112,11 @@ fn handleRename(
 
     const command_text = std.mem.trim(u8, prompt_text, " \t\r\n");
     if (!std.mem.startsWith(u8, command_text, rename_command)) {
-        return .{ .rpc_error = .{ .code = ErrorCode.invalid_params, .message = "usage: /rename [title]" } };
+        return .{ .rpc_error = .{ .code = ErrorCode.invalid_params, .message = "usage: /rename <title>" } };
     }
     const title = session_display_metadata.validateTitle(command_text[rename_command.len..]) catch |err| {
         return .{ .rpc_error = .{ .code = ErrorCode.invalid_params, .message = switch (err) {
-            error.EmptyTitle => "usage: /rename [title]",
+            error.EmptyTitle => "usage: /rename <title>",
             error.TitleTooLong => std.fmt.comptimePrint("Title is too long (at most {d} bytes)", .{session_display_metadata.max_title_bytes}),
             error.MultilineTitle => "Title must be one line",
             error.InvalidTitle => "Title must be printable text",

@@ -58,9 +58,7 @@ def startup_file(kind, marker, delay):
 
 def write_home(home, marker, delay, with_mcp=False):
     (home / ".fx").mkdir(parents=True, mode=0o700)
-    # Background title generation would consume one fixture response and shift
-    # the call accounting, so the fixture profile keeps titles off.
-    (home / ".fx/settings.json").write_text(json.dumps({"provider": "gateway", "model": "openai/gpt-5.5", "max_agent_steps": 0, "session_titles": False}))
+    (home / ".fx/settings.json").write_text(json.dumps({"provider": "gateway", "model": "openai/gpt-5.5", "max_agent_steps": 0}))
     if with_mcp:
         (home / ".fx/mcp.json").write_text(json.dumps({"mcpServers": {"bench": {"command": "/bin/true"}}}))
     for index in range(PATH_EDITS):
