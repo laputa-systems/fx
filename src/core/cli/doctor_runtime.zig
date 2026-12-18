@@ -1,7 +1,6 @@
 const std = @import("std");
 const fleet_profile = @import("../config/fleet_profile.zig");
 const experiments = @import("../config/experiments.zig");
-const build_options = @import("build_options");
 const profile_paths = @import("../shared/profile_paths.zig");
 const profiles = @import("../profiles/profiles.zig");
 const themes = @import("../themes/themes.zig");
@@ -24,7 +23,7 @@ const mcp_contract = @import("../mcp/mcp_contract.zig");
 const mcp_health = @import("../mcp/health.zig");
 const config_file = @import("../mcp_host/config_file.zig");
 const project_config = @import("../mcp/project_config.zig");
-const mods_mod = if (build_options.libfx) struct {} else @import("../mods/mods.zig");
+const mods_mod = @import("../mods/mods.zig");
 const session_adapter = @import("../session/session_adapter.zig");
 const types = @import("../shared/types.zig");
 const control_names = @import("../tooling/control_names.zig");
@@ -976,7 +975,6 @@ fn skillDiagnosticPlace(alloc: Allocator, diagnostic: skill_runtime.SkillDiagnos
 /// Broken theme files, and profile, theme, and MCP server names that two or
 /// more enabled mods define, for the areas in `areas`.
 fn appendModAssetChecks(checks: *std.ArrayList(Check), alloc: Allocator, home_fx_dir: ?[]const u8, areas: Selection) !void {
-    if (comptime build_options.libfx) return;
     // While mods are off, only the user's own theme files are checked.
     const mods_on = experiments.on(.mods);
     const fx_dir = home_fx_dir orelse {
@@ -2239,7 +2237,6 @@ test "a mod skill diagnostic names its mod in doctor" {
 }
 
 test "appendModAssetChecks warns on mod MCP clashes and skips profile-shadowed names" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     const io = io_mod.getIo();
     var tmp = std.testing.tmpDir(.{});

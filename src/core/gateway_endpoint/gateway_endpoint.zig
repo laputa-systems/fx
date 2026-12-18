@@ -15,7 +15,6 @@
 const std = @import("std");
 const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const gateway_base_url = @import("../shared/gateway_base_url.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -260,7 +259,6 @@ pub var test_setting: Setting = .off;
 /// The process's setting, read from the profile on first use and kept.
 pub fn current() *const Setting {
     if (comptime fleet_profile.enabled) return &.off;
-    if (comptime build_options.libfx) return &.off;
     if (builtin.is_test) return &test_setting;
     while (true) switch (cache_state.load(.acquire)) {
         cache_ready => return &cached,
@@ -360,7 +358,6 @@ pub fn loadKeyFile(alloc: Allocator, name: []const u8) (Allocator.Error || LoadE
 }
 
 fn readKeyFile(alloc: Allocator, name: []const u8) (Allocator.Error || LoadError)![]u8 {
-    if (comptime build_options.libfx) return error.EndpointUnsupported;
     if (io_mod.getenv("FX_AUTH_MODE")) |mode| if (std.mem.eql(u8, mode, "host-managed")) return error.EndpointUnsupported;
     if (!isKeyFileName(name)) return error.EndpointKeyFileNameInvalid;
     if (comptime !key_file_store.supported) return error.EndpointUnsupported;
@@ -372,7 +369,6 @@ fn readKeyFile(alloc: Allocator, name: []const u8) (Allocator.Error || LoadError
 /// `err` as one of this module's load errors, or null.
 pub fn asLoadError(err: anyerror) ?LoadError {
     // libfx leaves the setting out, so none of its errors happen there.
-    if (comptime build_options.libfx) return null;
     inline for (comptime @typeInfo(LoadError).error_set.error_names.?) |name| {
         if (err == @field(anyerror, name)) return @field(LoadError, name);
     }
@@ -395,7 +391,6 @@ pub noinline fn failureText(err: anyerror) ?[]const u8 {
             else => null,
         };
     }
-    if (comptime build_options.libfx) return null;
     return switch (err) {
         error.EndpointInvalid => profile_paths.displayText(text_invalid),
         error.BearerFileMissing => "The bearer token file is missing. Check auth.file in your profile.",

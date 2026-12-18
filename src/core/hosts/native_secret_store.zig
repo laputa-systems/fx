@@ -257,7 +257,7 @@ test "stored key backend selection picks profile file when FX_DISABLE_KEYCHAIN i
 }
 
 test "profile file backend keeps its 8 KiB limit beyond the Keychain prompt limit" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -293,7 +293,7 @@ test "stored key backend label names the platform store" {
 extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
 
 test "stored key file refuses a fifo at once instead of blocking on it" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

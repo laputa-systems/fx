@@ -9,7 +9,6 @@ const profile_paths = @import("../shared/profile_paths.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const host = @import("../hosts/host.zig");
 const runtime_profile = @import("../hosts/runtime_profile.zig");
-const host_target = @import("../hosts/target.zig");
 const io_mod = @import("../shared/io.zig");
 const credentials = @import("../auth/credentials.zig");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
@@ -42,8 +41,7 @@ const wait = @import("../wait/wait.zig");
 const status_note = @import("../output/status_note.zig");
 
 fn oauthAuthEnabled(comptime App: type) bool {
-    return runtime_profile.allows(App, .native_auth) or
-        runtime_profile.allows(App, .js_host_auth);
+    return runtime_profile.allows(App, .native_auth);
 }
 
 const ProviderSwitchDecision = auth_transition.ProviderSwitchDecision;
@@ -526,7 +524,7 @@ pub fn Runtime(comptime App: type) type {
         fn selectProviderCredential(app: *App, provider: model_provider.ProviderId) !auth_runtime.ProviderCredentialSelection {
             if (hostManagesAuth(app) or (provider != .configured and model_provider.authorizesCredential(provider, app.auth.credentialSource()))) return .unchanged;
             var preferred: ?credentials.Source = null;
-            if ((provider == .gateway or provider == .google) and !host_target.is_wasm) {
+            if (provider == .gateway or provider == .google) {
                 var settings = try config_runtime.loadMergedSettings(app.alloc, app.workspace_root);
                 defer settings.deinit(app.alloc);
                 preferred = if (model_provider.authorizesCredential(provider, settings.credential_source))
@@ -545,7 +543,6 @@ pub fn Runtime(comptime App: type) type {
                 app.auth.cancelPromptCredentialRefresh();
                 app.model_cache.resetForProviderChange();
             }
-            if (comptime host_target.is_wasm) return;
             if (hostManagesAuth(app)) return;
             const selection = selectProviderCredential(app, provider) catch |err| {
                 if (err == error.OutOfMemory) return err;
@@ -660,10 +657,6 @@ pub fn Runtime(comptime App: type) type {
                     .tone = .warning,
                     .body = "Set FX_API_KEY through createFxTerminal() to authenticate this WASM session.",
                 }, true);
-                return;
-            }
-            if (comptime host_target.is_wasm) {
-                _ = try beginSignIn(app, agent, false);
                 return;
             }
             try writeGatewayEndpointNote(app, gateway_endpoint.inUseNote());
@@ -2159,7 +2152,7 @@ pub fn Runtime(comptime App: type) type {
             noteProviderChoice(app);
             if (comptime !provider_runtime.supported(App) or
                 !@hasDecl(App, "providerCatalog") or
-                !@hasDecl(@TypeOf(app.auth), "beginProviderPreparation") or host_target.is_wasm)
+                !@hasDecl(@TypeOf(app.auth), "beginProviderPreparation"))
             {
                 try app.writeDomainNotice(.{
                     .topic = "provider",
@@ -2658,7 +2651,7 @@ pub fn Runtime(comptime App: type) type {
 
         pub fn collectProviderPreparationFacts(app: *App, agent: *AppAgent) !void {
             if (comptime fleet_profile.enabled) { return; }
-            if (comptime !@hasDecl(@TypeOf(app.auth), "takeProviderPreparation") or host_target.is_wasm) return;
+            if (comptime !@hasDecl(@TypeOf(app.auth), "takeProviderPreparation")) return;
             if (pendingPromptNeedsAdoption(app, agent)) return;
             // A cancelled preparation ends at once, even one in the middle of
             // a sign-in refresh, which keeps running until it saves the login.
@@ -2699,7 +2692,7 @@ pub fn Runtime(comptime App: type) type {
         /// shown, and a wait for the person's answer stays open for another
         /// try. Runs before the screen changes. Never fails.
         pub fn dropPreparationForScreenChange(app: *App, agent: *AppAgent) void {
-            if (comptime !@hasDecl(@TypeOf(app.auth), "providerPreparationSwitchesProvider") or host_target.is_wasm) return;
+            if (comptime !@hasDecl(@TypeOf(app.auth), "providerPreparationSwitchesProvider")) return;
             const switches_provider = app.auth.providerPreparationSwitchesProvider();
             if (switches_provider) _ = app.auth.cancelProviderPreparation();
             if (!app.auth.takeCancelledProviderPreparation()) return;
@@ -3157,7 +3150,7 @@ pub fn Runtime(comptime App: type) type {
                 return false;
             };
             defer candidate.deinit(app.alloc);
-            if (comptime @hasDecl(@TypeOf(app.auth), "beginProviderPreparation") and @hasDecl(App, "providerCatalog") and !host_target.is_wasm) {
+            if (comptime @hasDecl(@TypeOf(app.auth), "beginProviderPreparation") and @hasDecl(App, "providerCatalog")) {
                 const catalog_provider = app.providerCatalog(.gateway) orelse return false;
                 var settings = config_runtime.loadMergedSettings(app.alloc, app.workspace_root) catch |err| {
                     debug_trace.logf("auth", "team preparation settings failed err={s}", .{@errorName(err)});
@@ -3579,7 +3572,7 @@ pub fn Runtime(comptime App: type) type {
         /// because the worker refreshes it before the turn's first request.
         /// Only a failure that needs a new sign-in stops the prompt here.
         pub fn admitQueuedPromptCredential(app: *App, agent: *AppAgent) !bool {
-            if (comptime host_target.is_wasm or !oauthAuthEnabled(App)) return admitPromptCredential(app, agent);
+            if (comptime !oauthAuthEnabled(App)) return admitPromptCredential(app, agent);
             if (!try ensurePromptCredential(app, agent)) return false;
             if (comptime @hasDecl(@TypeOf(app.auth), "credentialFailure")) {
                 if (app.auth.credentialFailure()) |failure| {
@@ -3626,9 +3619,6 @@ pub fn Runtime(comptime App: type) type {
         ) !PendingPromptCredentialReadiness {
             if (startupCredentialPending(app)) return .{ .pending = .reading_keychain };
             if (preparationWait(app)) |name| return .{ .pending = name };
-            if (comptime host_target.is_wasm) {
-                return if (try admitPromptCredential(app, agent)) .current else .rejected;
-            }
             if (!try ensurePromptCredential(app, agent)) return .rejected;
             const source = app.auth.credentialSource() orelse return .rejected;
             if (!credentials.sourceRefreshable(source)) {
@@ -3666,9 +3656,6 @@ pub fn Runtime(comptime App: type) type {
         ) !PendingPromptCredentialReadiness {
             if (startupCredentialPending(app)) return .{ .pending = .reading_keychain };
             if (preparationWait(app)) |name| return .{ .pending = name };
-            if (comptime host_target.is_wasm) {
-                return if (try admitPromptCredential(app, agent)) .current else .rejected;
-            }
             if (!try ensurePromptCredential(app, agent)) return .rejected;
             if (comptime @hasDecl(@TypeOf(app.auth), "credentialFailure")) {
                 if (app.auth.credentialFailure()) |failure| {
@@ -6415,26 +6402,6 @@ test "login inventory failure leaves the picker closed and reports one error" {
         app.transcript.items,
         "picker was not opened with stale data",
     ) != null);
-}
-
-test "OAuth app gating accepts native auth or JS-host auth and rejects neither" {
-    const NativeApp = struct {
-        pub const host_profile = runtime_profile.native;
-    };
-    const JsHostApp = struct {
-        pub const host_profile = runtime_profile.wasm;
-    };
-    const NeitherApp = struct {
-        pub const host_profile = blk: {
-            var profile = runtime_profile.wasm;
-            profile.js_host_auth = false;
-            break :blk profile;
-        };
-    };
-
-    try std.testing.expect(oauthAuthEnabled(NativeApp));
-    try std.testing.expect(oauthAuthEnabled(JsHostApp));
-    try std.testing.expect(!oauthAuthEnabled(NeitherApp));
 }
 
 test "interactive sign-in opens the owned browser URL through the host" {

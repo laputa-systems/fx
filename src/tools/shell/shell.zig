@@ -1,7 +1,6 @@
 const std = @import("std");
 const testing_allocator = @import("../../core/shared/testing_allocator.zig");
 const builtin = @import("builtin");
-const host_target = @import("../../core/hosts/target.zig");
 const fx_version = @import("../../version.zig").version;
 const command_admission = @import("../../core/permissions/command_admission.zig");
 const command_contract = @import("../../core/execution/command_contract.zig");
@@ -320,10 +319,8 @@ const runner_key = "runner";
 
 const runner_value_message = "runner must be \"local\" or \"remote\"";
 
-/// Whether the runner field is on for this surface. WASM never loads a sandbox policy (A4), so the field
-/// is never offered there.
+/// Whether the runner field is on: it is offered only where a sandbox policy is loaded.
 fn runnerFieldOn(ctx: tool_dispatch.DispatchContext) bool {
-    if (comptime host_target.is_wasm) return false;
     return ctx.sandbox_policy != null;
 }
 
@@ -335,7 +332,6 @@ fn isRunnerWord(value: std.json.Value) bool {
 /// `remote` is refused before anything else is read. Other actions are left to
 /// the field check, which refuses `runner` on them.
 fn runnerValueProblem(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_dispatch.DispatchError!?[]u8 {
-    if (comptime host_target.is_wasm) return null;
     if (ctx.sandbox_policy == null) return null;
     var arena_state = std.heap.ArenaAllocator.init(ctx.scratch_allocator);
     defer mem_utils.deinit_arena(arena_state);
@@ -495,7 +491,6 @@ fn decodeInputFor(
 /// returns its request. Without the runner field, the field check has already
 /// refused `runner`, so nothing is removed.
 fn takeRunner(object: *std.json.ObjectMap, action: Action, runner_field: bool) ?sandbox_runner.Request {
-    if (comptime host_target.is_wasm) return null;
     if (!runner_field or action != .run) return null;
     const value = object.get(runner_key) orelse return null;
     _ = object.orderedRemove(runner_key);
@@ -699,7 +694,7 @@ fn requestCorrectionFor(
     }
     // A suggested retry keeps a valid runner, so the retry is placed the same
     // way. An invalid one is refused with the E1 text instead.
-    if (!host_target.is_wasm and runner_field and action == .run) {
+    if (runner_field and action == .run) {
         if (object.get(runner_key)) |value| {
             if (isRunnerWord(value)) {
                 try canonical.put(arena, runner_key, value);
@@ -960,8 +955,7 @@ fn callRun(
         .refused => |result| return result,
     };
     const placed_ctx = approved_run.ctx;
-    // A run never places away from this machine on WASM (A4), so it has no reason line there.
-    const reason_line = if (comptime host_target.is_wasm) null else try sandbox_runner.reasonLine(request_arena, approved_run.reason, @tagName(placed_ctx.placement));
+    const reason_line = try sandbox_runner.reasonLine(request_arena, approved_run.reason, @tagName(placed_ctx.placement));
     const timeout_ms = if (input.timeout_ms) |value|
         std.math.cast(usize, value) orelse return unavailable(ctx)
     else
@@ -1003,7 +997,7 @@ fn callRun(
     defer prepared.deinit(ctx.allocator);
     // The host's note for a placed run (N7, N6) goes in the notice of the call that reports its
     // end, with the reason line. `finishPrepared` leaves a run's note to this call.
-    const host_line: ?[]const u8 = if (comptime host_target.is_wasm) null else if (runtime.takeHostNoteAtEnd(execution_id, prepared.snapshot.state)) |note|
+    const host_line: ?[]const u8 = if (runtime.takeHostNoteAtEnd(execution_id, prepared.snapshot.state)) |note|
         try hostNoteLine(request_arena, note)
     else
         null;
@@ -1031,7 +1025,6 @@ fn hostNoteLine(alloc: Allocator, note: managed_execution.HostNote) Allocator.Er
 /// Adds the host's N6 or N7 line to a result body, when the placed command has one to report
 /// (`Runtime.takeHostNoteAtEnd`). Frees `body` only when it returns the new one.
 fn withHostNote(alloc: Allocator, runtime: *managed_execution.Runtime, execution_id: []const u8, state: managed_execution.SnapshotState, body: []u8) Allocator.Error![]u8 {
-    if (comptime host_target.is_wasm) return body;
     const note = runtime.takeHostNoteAtEnd(execution_id, state) orelse return body;
     const line = try hostNoteLine(alloc, note);
     defer alloc.free(line);
@@ -1887,7 +1880,6 @@ fn placementFailure(
     err: tool_admission.PlaceError,
     refusal: sandbox_runner.Refusal,
 ) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-    if (comptime host_target.is_wasm) return unavailable(ctx);
     const sandbox = ctx.sandbox_policy orelse return unavailable(ctx);
     var arena_state = std.heap.ArenaAllocator.init(ctx.scratch_allocator);
     defer mem_utils.deinit_arena(arena_state);
@@ -1977,7 +1969,6 @@ fn remoteSetupRefusal(
     command: []const u8,
     runner: ?sandbox_runner.Request,
 ) tool_dispatch.DispatchError!?[]const u8 {
-    if (comptime host_target.is_wasm) return null;
     const policy = ctx.sandbox_policy orelse return null;
     if (!policy.needsVercelDestination(ctx.workspace_root, command, runner)) return null;
     const intent = switch (try loadSetupIntent(ctx.allocator, arena, policy.fx_home, ctx.workspace_root)) {
@@ -2023,7 +2014,6 @@ fn sandboxRefusal(
     ctx: tool_dispatch.DispatchContext,
     command: []const u8,
 ) tool_dispatch.DispatchError!?tool_dispatch.ToolResult {
-    if (comptime host_target.is_wasm) return null;
     const sandbox = ctx.sandbox_policy orelse return null;
     var arena_state = std.heap.ArenaAllocator.init(ctx.scratch_allocator);
     defer mem_utils.deinit_arena(arena_state);
@@ -5645,7 +5635,6 @@ test "a shell correction parses in the scratch allocator and leaves only its tex
 }
 
 test "shell validate checks a run in the scratch allocator and leaves the turn untouched" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const decoded = try decode(.{ .allocator = std.testing.allocator }, "{\"action\":\"run\",\"command\":\"printf done\",\"cwd\":\"/tmp\",\"profile\":\"clean\"}");
     const input = decoded.input;
     defer input.deinit(std.testing.allocator);
@@ -5675,7 +5664,6 @@ fn expectSuccessText(result: tool_dispatch.ToolResult) ![]const u8 {
 }
 
 test "a shell run that goes on in the background keeps only its result in the turn" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     // The command runs through the installed fx binary (`self_exe.pathForReexec`).
     try self_exe.requireInstalledForTest();
     const alloc = std.testing.allocator;
@@ -6478,7 +6466,6 @@ fn expectIndexedOutcome(result: SecondCall) !void {
 }
 
 fn caseBeforeResidentRegistered(mode: StartMode, starter: *testing_threads.Starter) !void {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -6526,7 +6513,6 @@ fn caseBeforeResidentRegistered(mode: StartMode, starter: *testing_threads.Start
 }
 
 fn caseBeforeSlotReserved(mode: StartMode) !void {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -6558,7 +6544,6 @@ fn caseBeforeSlotReserved(mode: StartMode) !void {
 }
 
 fn caseNamesForgottenTerminal(mode: StartMode) !void {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -6603,7 +6588,6 @@ fn caseNamesForgottenTerminal(mode: StartMode) !void {
 }
 
 fn caseWideWindow(mode: StartMode) !void {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -6795,7 +6779,6 @@ fn waitForActiveRequest(t: *TtySteeringCancelTest) !void {
 /// The call must return a failure, close the terminal, end the in-flight
 /// mark and register nothing, so no hidden terminal and no process is left.
 fn caseFailsAfterStart(failure: EarlyFailure) !void {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -6913,7 +6896,6 @@ test "FXC-2254: stopFailure returns OutOfMemory instead of none on parse OOM" {
 }
 
 test "a turn cancel stops a steered tty command while the terminal client is full" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -7103,7 +7085,6 @@ test "a pending process notice and a reason line share one notice, process first
 }
 
 test "a turn cancel gives up a steered tty stop the full terminal client keeps refusing" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -7143,7 +7124,6 @@ test "a turn cancel gives up a steered tty stop the full terminal client keeps r
 }
 
 test "a turn-end lease release runs again while the terminal client is full" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -7172,7 +7152,6 @@ test "a turn-end lease release runs again while the terminal client is full" {
 }
 
 test "an unpublished tty close runs again while the terminal client is full" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -7215,7 +7194,7 @@ test "an unpublished tty close runs again while the terminal client is full" {
 }
 
 test "process exit during a busy-client retry ends the steered stop at once and logs it dropped" {
-    if (comptime builtin.target.os.tag == .wasi or builtin.single_threaded) return;
+    if (comptime builtin.single_threaded) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -7287,7 +7266,7 @@ fn releaseLeaseForTest(ctx: tool_dispatch.DispatchContext, session_id: []const u
 }
 
 test "process exit during a busy-client retry of the lease release ends it at once and logs it dropped" {
-    if (comptime builtin.target.os.tag == .wasi or builtin.single_threaded) return;
+    if (comptime builtin.single_threaded) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -7321,7 +7300,7 @@ test "process exit during a busy-client retry of the lease release ends it at on
 }
 
 test "process exit during a busy-client retry of the unpublished tty close ends it at once and logs it dropped" {
-    if (comptime builtin.target.os.tag == .wasi or builtin.single_threaded) return;
+    if (comptime builtin.single_threaded) return;
     var t: TtySteeringCancelTest = undefined;
     try t.init();
     defer t.deinit();
@@ -7353,7 +7332,7 @@ test "process exit during a busy-client retry of the unpublished tty close ends 
 }
 
 test "captured shell run exports the chat and the agent of its call, not the session that owns its terminals" {
-    if (comptime builtin.target.os.tag == .wasi or builtin.target.os.tag == .windows) return;
+    if (comptime builtin.target.os.tag == .windows) return;
     const alloc = std.testing.allocator;
     var runtime = managed_execution.Runtime.init(alloc);
     defer runtime.deinit();

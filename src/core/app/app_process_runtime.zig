@@ -75,11 +75,6 @@ fn turnLeftNotice(agent: anytype) *const types.SemanticNotice {
 /// (`RequestRecovery.reopenAfterYield`).
 const reopen_failed_text = "The turn stopped because fx could not save its next request after the update restart was cancelled. Send a prompt to go on.";
 
-/// Whether `App` runs its agent on the main loop, without worker threads.
-pub fn cooperativeHost(comptime App: type) bool {
-    return @hasDecl(App, "host_profile") and App.host_profile.cooperative_agent;
-}
-
 pub fn Runtime(comptime App: type) type {
     return struct {
         const AppAgent = if (@hasField(App, "main_agent")) @FieldType(App, "main_agent") else struct {};
@@ -95,7 +90,6 @@ pub fn Runtime(comptime App: type) type {
         /// is admitted, before its work is queued (`ensureChild`). A
         /// cooperative host runs the work on its own loop.
         pub fn startWorkerForWork(app: *App, agent: *AppAgent) !void {
-            if (comptime cooperativeHost(App)) return;
             if (comptime @hasField(AppAgent, "role")) {
                 if (agent.role != .instance) return;
             }
@@ -125,7 +119,6 @@ pub fn Runtime(comptime App: type) type {
         /// for that agent's conversation. A cooperative host runs no agent
         /// threads, so it hosts only its first agent.
         pub fn startAgentWorkerThread(app: *App, agent: *AppAgent) !void {
-            if (comptime cooperativeHost(App)) return error.AgentThreadsUnavailable;
             enableCommitGate(agent);
             agent.worker_thread = try std.Thread.spawn(.{}, agentWorkerThreadMain, .{ app, agent });
         }

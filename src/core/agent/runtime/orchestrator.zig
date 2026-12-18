@@ -8,9 +8,7 @@ const skill_runtime = @import("../../skills/skill_runtime.zig");
 const skill_contract = @import("../../skills/skill_contract.zig");
 const skill_invocation = @import("../../skills/skill_invocation.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 // libfx's kernel loads no skills; its hosts send skills as instructions and host tools.
-const skills_built = !build_options.libfx_kernel;
 const agent_steps = @import("../../config/agent_steps.zig");
 const config_runtime = @import("../../config/config_runtime.zig");
 const context_limits = @import("../../config/context_limits.zig");
@@ -40,7 +38,6 @@ const io_mod = @import("../../shared/io.zig");
 const hold_marker = @import("../../shared/hold_marker.zig");
 const test_markers = @import("../../shared/test_markers.zig");
 const quiesce = @import("../../quiesce/quiesce.zig");
-const host_target = @import("../../hosts/target.zig");
 const runtime_profile = @import("../../hosts/runtime_profile.zig");
 const secret = @import("../../auth/secret.zig");
 const auth_transition = @import("../../auth/auth_transition.zig");
@@ -1514,7 +1511,7 @@ fn stoppedBuiltinQuestion(
     return if (tool.executor_kind == .ask_user_question) question else null;
 }
 
-test "only fx's own question tool is asked again, never a host's tool with its name" {
+test "a stopped question tool is asked again, carried by toolbox or direct" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1528,17 +1525,12 @@ test "only fx's own question tool is asked again, never a host's tool with its n
         .reads_only_fn = undefined,
         .irreversible_fn = undefined,
     };
-    var host_tool = question_tool;
-    host_tool.executor_kind = .host;
     const direct: ToolCall = .{ .id = "q1", .name = "ask_user_question", .arguments_json = "{\"questions\":[]}" };
     const carried: ToolCall = .{ .id = "q1", .name = "toolbox", .arguments_json = "{\"run\":\"ask_user_question\",\"arguments\":{\"questions\":[]}}" };
     const results = [_]types.PersistedToolResult{session_codec.answeredResult("q1", "ask_user_question", null)};
     const own = tool_dispatch.Registry{ .tools = &.{question_tool} };
-    const hosted = tool_dispatch.Registry{ .tools = &.{host_tool} };
     try std.testing.expect(try stoppedBuiltinQuestion(arena, own, direct, &results) != null);
     try std.testing.expect(try stoppedBuiltinQuestion(arena, own, carried, &results) != null);
-    try std.testing.expect(try stoppedBuiltinQuestion(arena, hosted, direct, &results) == null);
-    try std.testing.expect(try stoppedBuiltinQuestion(arena, hosted, carried, &results) == null);
     try std.testing.expect(try stoppedBuiltinQuestion(arena, .{}, direct, &results) == null);
     // A recorded answer is no open question.
     const answered = [_]types.PersistedToolResult{session_codec.answeredResult("q1", "ask_user_question", .{ .failed = false, .output = "[]" })};
@@ -4400,7 +4392,7 @@ fn toolboxRunSubject(
     subject.name = run.name;
     subject.arguments_json = run.arguments_json;
     subject.carried_by = call.name;
-    if (deps.tool_registry.lookup(run.name)) |spec| return if (toolbox.runs(spec.*)) subject else null;
+    if (deps.tool_registry.lookup(run.name) != null) return subject;
     for (advertised_tools.*) |tool| {
         if (std.mem.eql(u8, tool.name, run.name)) return if (tool.mcp_binding != null) subject else null;
     }
@@ -7181,7 +7173,6 @@ fn yieldTurn(
 /// those builds leave the hold and its cancel out
 /// (`sdk/tests/package-size-ceilings.json`).
 inline fn holdForRestart(deps: *const AgentRuntimeDeps) AgentRuntimeDeps.RestartHoldEnd {
-    if (comptime host_target.is_wasm) return .stop;
     const hold = deps.hold_for_restart orelse return .stop;
     return hold(deps.ctx);
 }
@@ -9631,7 +9622,7 @@ fn persistCancelledTurn(
 /// and the unit tests leave it out, and a build without the controls reads
 /// one variable.
 fn holdBeforeCancelEnd() void {
-    if (comptime build_options.libfx or builtin.is_test) return;
+    if (comptime builtin.is_test) return;
     const held = io_mod.getenvAbsolutePath("FX_TEST_CANCEL_END_HELD") orelse return;
     const release = io_mod.getenvAbsolutePath("FX_TEST_CANCEL_END_RELEASE") orelse return;
     hold_marker.write(held, "cancel_end_held") catch return;
@@ -9809,9 +9800,7 @@ pub fn processAgentPrompt(
     {
         effective_lifecycle.scope.subagent_id = effective_config.subagent_id;
     }
-    if (comptime !host_target.is_wasm) {
-        if (effective_lifecycle.user_hooks) |hooks_runtime| hooks_runtime.refresh();
-    }
+    if (effective_lifecycle.user_hooks) |hooks_runtime| hooks_runtime.refresh();
     agent.startTurn();
     var finalization = TurnFinalizationGuard.init(
         deps,
@@ -9839,13 +9828,11 @@ pub fn processAgentPrompt(
         const outcome = observedTurnOutcome(observed_error, finalization.outcome);
         // The user's Interrupt hooks run once, after the turn has ended, for a cancel the user
         // made. The cancel flag is no longer read here, so the hooks get no cancel of their own.
-        if (comptime !host_target.is_wasm) {
-            if (finalization.ended_by_user) {
-                var interrupt_arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-                defer interrupt_arena.deinit();
-                var interrupt_hooks = runtime_user_hooks.TurnHooks.init(effective_lifecycle, deps, effective_job.turn_id, null, effective_job.permission_mode);
-                interrupt_hooks.interrupt(interrupt_arena.allocator());
-            }
+        if (finalization.ended_by_user) {
+            var interrupt_arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+            defer interrupt_arena.deinit();
+            var interrupt_hooks = runtime_user_hooks.TurnHooks.init(effective_lifecycle, deps, effective_job.turn_id, null, effective_job.permission_mode);
+            interrupt_hooks.interrupt(interrupt_arena.allocator());
         }
         if (deps.observer) |observer| observer.endTurn(outcome, if (observed_error) |err| @errorName(err) else null);
         if (traced_subagent_id != 0) diagnostics.recordSubagentTurnEnd(traced_subagent_id, fleet_profile.tagName(outcome));
@@ -10657,23 +10644,21 @@ fn processQueuedPromptInner(
     var turn_hooks = runtime_user_hooks.TurnHooks.init(lifecycle, deps, turn_id, null, job.permission_mode);
     turn_hooks.sessionStart(arena, job.history.len > 0);
     var prompt_context: ?[]const u8 = null;
-    if (comptime !host_target.is_wasm) {
-        const person_prompt = config.origin == .root and job.author == .user and job.mail == .none and
-            job.resumed.checkpoint == null and job.resumed.request == null;
-        if (person_prompt) {
-            const applied = turn_hooks.userPromptSubmit(arena, job.prompt);
-            if (applied.blocked_notice) |notice| {
-                debug_trace.logf("hooks", "a UserPromptSubmit hook blocked the prompt; no model call and no saved turn", .{});
-                deps.pushHookNotice(.warning, notice) catch |err| {
-                    debug_trace.logf("hooks", "blocked prompt notice not shown: {s}", .{@errorName(err)});
-                };
-                try finalization.finish(.failed, null, null);
-                finish_trace.finish("prompt_blocked");
-                return;
-            }
-            if (applied.prompt) |rewritten| job.prompt = try arena.dupe(u8, rewritten);
-            prompt_context = applied.context;
+    const person_prompt = config.origin == .root and job.author == .user and job.mail == .none and
+        job.resumed.checkpoint == null and job.resumed.request == null;
+    if (person_prompt) {
+        const applied = turn_hooks.userPromptSubmit(arena, job.prompt);
+        if (applied.blocked_notice) |notice| {
+            debug_trace.logf("hooks", "a UserPromptSubmit hook blocked the prompt; no model call and no saved turn", .{});
+            deps.pushHookNotice(.warning, notice) catch |err| {
+                debug_trace.logf("hooks", "blocked prompt notice not shown: {s}", .{@errorName(err)});
+            };
+            try finalization.finish(.failed, null, null);
+            finish_trace.finish("prompt_blocked");
+            return;
         }
+        if (applied.prompt) |rewritten| job.prompt = try arena.dupe(u8, rewritten);
+        prompt_context = applied.context;
     }
 
     if (job.resumed.checkpoint) |checkpoint| {
@@ -10817,9 +10802,9 @@ fn processQueuedPromptInner(
         }
     }
     // Skill sections allocate only from function-scoped `arena_state`.
-    var skill_section: ?skill_runtime.BoundedPromptSection = if (skills_built) try prepareSkillCatalog(arena, deps, config, request_capabilities.context_window) else null;
+    var skill_section: ?skill_runtime.BoundedPromptSection = try prepareSkillCatalog(arena, deps, config, request_capabilities.context_window);
     var explicit_section: ?skill_invocation.ExplicitPromptSection = null;
-    if (skills_built and (skill_section != null or config.skill_bindings.len > 0)) {
+    if ((skill_section != null or config.skill_bindings.len > 0)) {
         explicit_section = load_explicit: while (true) {
             const prepared = skill_invocation.buildExplicitPromptSection(arena, config.skill_catalog, job.prompt, config.skill_bindings, config.context_limits, config.cancel_flag) catch |err| {
                 if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
@@ -12311,7 +12296,7 @@ test "compaction activity transaction settles only after publication and preserv
             .compactor = .{
                 .history = &turns,
                 .append_messages = session_runtime.appendHistoryChatMessages,
-                .toolbox_name = toolbox.call_name,
+                .toolbox_name = toolbox.tool_name,
                 .size = .{ .compact_at_tokens = 5_000, .usable_tokens = 10_000 },
                 .caller = summary_model.caller(),
                 .records = result_store.compactorStore(&capability),
@@ -13837,7 +13822,7 @@ fn processQueuedPromptLoop(
                             else
                                 &.{},
                             .toolbox_menu = try agent.compactionToolboxMenu(lifecycle.outcome_allocator, arena, compaction_history),
-                            .toolbox_name = toolbox.call_name,
+                            .toolbox_name = toolbox.tool_name,
                             // The effort this compaction's request named.
                             .reasoning_anchor = if (!takes_effort_updates) null else if (effort_anchor) |*anchor| anchor.label() else null,
                             .fold_every_turn = refold_kept != null,
@@ -16855,7 +16840,7 @@ fn processQueuedPromptLoop(
                 .read_only => root_action_permission_mode == .auto or
                     root_action_permission_mode == .yolo,
                 // Each call is reviewed before the group starts.
-                .subagent, .host => true,
+                .subagent => true,
             };
             const parallel_candidate_len = if (parallel_permission_eligible)
                 parallel_group.len
@@ -17234,26 +17219,14 @@ fn processQueuedPromptLoop(
                         .{ .ctx = &completion_publisher, .notify = ParallelSubagentCompletionPublisher.notify }
                     else
                         null;
-                    if (comptime host_target.is_wasm) {
-                        parallel_run.* = try runtime_parallel_execution.runSequentialCalls(arena, executable_calls.items, .{
-                            .exec_ctx = &parallel_exec_ctx,
-                            .execute = runtime_parallel_execution.parallelHookExecute,
-                            .format_ctx = &parallel_exec_ctx,
-                            .format_error = runtime_parallel_execution.parallelHookFormatError,
-                            .cancel_flag = config.cancel_flag,
-                            .cooperative_pulse = deps.cooperative_transport_pulse,
-                            .attempt_observer = attempt_observer,
-                        });
-                    } else {
-                        parallel_run.* = try runtime_parallel_execution.runParallelCalls(arena, executable_calls.items, .{
-                            .exec_ctx = &parallel_exec_ctx,
-                            .execute = runtime_parallel_execution.parallelHookExecute,
-                            .format_ctx = &parallel_exec_ctx,
-                            .format_error = runtime_parallel_execution.parallelHookFormatError,
-                            .cancel_flag = config.cancel_flag,
-                            .attempt_observer = attempt_observer,
-                        });
-                    }
+                    parallel_run.* = try runtime_parallel_execution.runParallelCalls(arena, executable_calls.items, .{
+                        .exec_ctx = &parallel_exec_ctx,
+                        .execute = runtime_parallel_execution.parallelHookExecute,
+                        .format_ctx = &parallel_exec_ctx,
+                        .format_error = runtime_parallel_execution.parallelHookFormatError,
+                        .cancel_flag = config.cancel_flag,
+                        .attempt_observer = attempt_observer,
+                    });
                 }
 
                 const admitted_parallel_calls = parallel_calls;
@@ -17842,12 +17815,7 @@ fn processQueuedPromptLoop(
                     continue;
                 }
             }
-            const is_file_mutation = file_mutation_contract.isToolName(tool_call.name) and
-                // A host tool may reuse a reserved file-mutation name; it owns
-                // its own execution and never enters the builtin contract. A
-                // missing registry entry keeps the contract's own failure path.
-                (deps.tool_registry.lookup(tool_call.name) == null or
-                    deps.tool_registry.lookup(tool_call.name).?.executor_kind != .host);
+            const is_file_mutation = file_mutation_contract.isToolName(tool_call.name);
             var tool_scope: ToolCallScope = .{ .arena = arena };
             defer tool_scope.release();
             const prepared_file_mutation = &tool_scope.prepared_file_mutation;
@@ -19856,7 +19824,7 @@ test "pushUnsafeNoRetryStatus records request.attempt() on unsafe_assistant_outp
     try std.testing.expectEqual(@as(usize, 2), second.attempt);
 }
 
-test "file mutation execution freshness gives true reasons for host tools and decode failures" {
+test "file mutation execution freshness gives true reasons for decode failures" {
     const builtin_tools = @import("../../../builtins/tools.zig");
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -19871,52 +19839,6 @@ test "file mutation execution freshness gives true reasons for host tools and de
     const builtin_registry: tool_dispatch.Registry = .{
         .tools = &.{ builtin_tools.write_file, builtin_tools.edit_file },
     };
-    const HostHooks = struct {
-        fn deinitInput(_: *anyopaque, _: Allocator) void {}
-        fn decode(_: tool_dispatch.DispatchContext, _: []const u8) tool_dispatch.DispatchError!tool_dispatch.DecodeResult {
-            return .{ .input = .{ .ptr = @ptrFromInt(1), .deinit_fn = deinitInput } };
-        }
-        fn call(_: tool_dispatch.DispatchContext, _: tool_dispatch.ToolInput) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-            return error.InvalidToolArguments;
-        }
-        fn readsOnly(_: tool_dispatch.ToolInput) bool {
-            return false;
-        }
-        fn irreversible(_: tool_dispatch.ToolInput) bool {
-            return false;
-        }
-    };
-    const host_tools = [_]tool_dispatch.Tool{.{
-        .name = "write_file",
-        .description = "",
-        .model_schema = .{ .name = "write_file", .description = "" },
-        .model_visible = false,
-        .executor_kind = .host,
-        .activity_kind = .command,
-        .action_label = "Running",
-        .completed_action_label = "Ran",
-        .decode = HostHooks.decode,
-        .call = HostHooks.call,
-        .reads_only_fn = HostHooks.readsOnly,
-        .irreversible_fn = HostHooks.irreversible,
-    }};
-
-    const host_admission = try tooling_tool_admission.prepareFileMutationCallForExecution(arena, .{
-        .id = "host_write",
-        .name = "write_file",
-        .arguments_json = "{\"path\":\"ignored.txt\"}",
-    }, .{
-        .tool_registry = .{ .tools = &host_tools },
-        .workspace_root = workspace,
-    });
-    const host_reason = lateTargetNotExecutedReason(
-        staleLateTargetResolution(fileMutationAdmissionFreshness(host_admission, null)),
-    ).?;
-    try std.testing.expectEqualStrings(
-        types.non_file_mutation_tool_result_output,
-        host_reason.model_output,
-    );
-
     const parse_admission = try tooling_tool_admission.prepareFileMutationCallForExecution(arena, .{
         .id = "bad_json",
         .name = "write_file",

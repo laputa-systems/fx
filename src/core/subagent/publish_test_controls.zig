@@ -16,7 +16,6 @@
 //! build without it does nothing at all.
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const end_test_controls = @import("end_test_controls.zig");
 const hold_marker = @import("../shared/hold_marker.zig");
@@ -29,7 +28,6 @@ pub var test_hold: if (builtin.is_test) ?*const fn (child_id: []const u8) void e
 /// Called by the slot of `child_id` once the host's end hook has returned,
 /// before the slot goes on to its next work or publishes its completion.
 pub fn holdPublish(child_id: []const u8) void {
-    if (comptime build_options.libfx) return;
     if (builtin.is_test) {
         if (test_hold) |hold| hold(child_id);
         return;

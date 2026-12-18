@@ -14,7 +14,6 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const host_target = @import("../core/hosts/target.zig");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const io_mod = @import("../core/shared/io.zig");
 const jsonrpc = @import("jsonrpc.zig");
@@ -50,7 +49,6 @@ pub const Wake = struct {
     }
 
     pub fn close(self: *Wake) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.isOpen()) return;
         _ = std.c.close(self.fds[0]);
         _ = std.c.close(self.fds[1]);
@@ -72,7 +70,7 @@ pub const Wake = struct {
 /// reader with no file, such as libfx's callback, gets none: its session
 /// loads the catalog right after the reply instead (`afterSetupReply`).
 pub fn openWake(state: *server.ServerState, reader: *const jsonrpc.Reader) void {
-    if (comptime host_target.is_wasm or builtin.single_threaded) return;
+    if (comptime builtin.single_threaded) return;
     const input = reader.fd orelse return;
     // macOS does not poll some devices; such an input is read as a callback's.
     var probe = [_]std.posix.pollfd{.{ .fd = input, .events = std.posix.POLL.IN, .revents = 0 }};
@@ -372,7 +370,6 @@ fn waitFacts(state: *const server.ServerState) WaitFacts {
 /// more input. The reader opens the pipe before any prompt and closes it
 /// after it joined the last one.
 pub fn wakeReader(state: *const server.ServerState) void {
-    if (comptime host_target.is_wasm) return;
     // Set at `initialize`, before any prompt's thread starts.
     if (!state.client_config_option_updates or !state.catalog_wake.isOpen()) return;
     // A write that fails finds the pipe full, which already holds a wake.
@@ -386,7 +383,7 @@ pub fn wakeReader(state: *const server.ServerState) void {
 /// It returns false at once when nothing waits or a whole line is already
 /// buffered.
 pub fn waitForInputOrLoad(state: *server.ServerState, reader: *const jsonrpc.Reader) bool {
-    if (comptime host_target.is_wasm or builtin.single_threaded) return false;
+    if (comptime builtin.single_threaded) return false;
     switch (waitPlan(waitFacts(state))) {
         .read_input => return false,
         .take_now => {

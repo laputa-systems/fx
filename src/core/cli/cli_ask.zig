@@ -116,7 +116,6 @@ const tool_runtime = @import("../tooling/tool_runtime.zig");
 const mcp_call_capability = @import("../tool_bridge/tool_bridge.zig").capability;
 const mcp_call_bridge = @import("../tool_bridge/tool_bridge.zig").bridge;
 const sandbox_policy = @import("../runner/runner.zig");
-const host_target = @import("../hosts/target.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");
 const web_fetch_runtime = @import("../tooling/web_fetch_runtime.zig");
 const web_search_runtime = @import("../tooling/web_search_runtime.zig");
@@ -2577,9 +2576,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         debug_trace.logf("hooks", "could not start hooks: {s}", .{@errorName(err)});
         break :blk null;
     };
-    if (comptime !host_target.is_wasm) {
-        if (startup.sandbox_execution) ctx.sandbox_policy = sandbox_policy.loadForProcess(alloc);
-    }
+    if (startup.sandbox_execution) ctx.sandbox_policy = sandbox_policy.loadForProcess(alloc);
     ctx.session.setConversationLanguageFromUserMessage(owned_prompt);
     if (options.save_session) {
         try ctx.checkCancellation();
@@ -6827,7 +6824,6 @@ const tainted_decision_notice = decision_line.tainted_notice;
 /// turns it off at a close signal and a Ctrl+Z, and on again at the resume.
 /// Returns whether it turned the mode on.
 fn beginRunPasteMode() bool {
-    if (comptime host_target.is_wasm) return false;
     const terminal = decision_line.pasteModeTerminal() orelse return false;
     ask_presentation.beginPasteMode(terminal);
     return true;
@@ -6892,12 +6888,10 @@ fn realStdinIsTty(_: ?*anyopaque) bool {
 }
 
 fn realStdinHungUp(_: ?*anyopaque) bool {
-    if (comptime host_target.is_wasm) return false;
     return terminal_hangup.terminalHungUp(std.posix.STDIN_FILENO);
 }
 
 fn realStdoutHungUp(_: ?*anyopaque) bool {
-    if (comptime host_target.is_wasm) return false;
     return terminal_hangup.terminalHungUp(std.posix.STDOUT_FILENO);
 }
 

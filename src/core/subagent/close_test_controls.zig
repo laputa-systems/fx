@@ -15,7 +15,6 @@
 //! file controls; a test build without them does nothing at all.
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const end_test_controls = @import("end_test_controls.zig");
 const hold_marker = @import("../shared/hold_marker.zig");
@@ -32,7 +31,6 @@ pub var test_write_error: if (builtin.is_test) ?anyerror else void = if (builtin
 /// Called by the thread that settles the close of `child_id`, after the child
 /// is marked as being written and before the registry's lock is taken.
 pub fn holdWrite(child_id: []const u8) void {
-    if (comptime build_options.libfx) return;
     if (builtin.is_test) {
         if (test_hold) |hold| hold(child_id);
         return;
@@ -55,7 +53,6 @@ pub fn holdWrite(child_id: []const u8) void {
 
 /// The error an inline test asked each close's write to fail with, or null.
 pub fn failedWrite() ?anyerror {
-    if (comptime build_options.libfx) return null;
     if (builtin.is_test) return test_write_error;
     return null;
 }

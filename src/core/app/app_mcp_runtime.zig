@@ -1,12 +1,11 @@
 const std = @import("std");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
-const build_options = @import("build_options");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const toolbox = @import("../tooling/toolbox.zig");
 const types = @import("../shared/types.zig");
-const mods_mod = if (build_options.libfx) struct {} else @import("../mods/mods.zig");
+const mods_mod = @import("../mods/mods.zig");
 const mcp_access = @import("../mcp/access_policy.zig");
 const mcp_contract = @import("../mcp/mcp_contract.zig");
 const elicitation = @import("../mcp/elicitation.zig");
@@ -2174,7 +2173,7 @@ test "the config stamp follows the MCP config files and project choices, and not
     try writeTestFile(&tmp, "home/.fx/settings.json", unrelated);
     try std.testing.expectEqual(project, configStamp(alloc, home, root));
 
-    if (comptime !build_options.libfx) {
+    {
         try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx/mods");
         try tmp.dir.createDirPath(io_mod.getIo(), "src-mod");
         const mods_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home/.fx/mods");

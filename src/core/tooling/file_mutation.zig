@@ -3120,7 +3120,7 @@ test "prepare rejects an intermediate-directory retarget" {
 }
 
 test "FXC-2288_U1: preimage read of a target swapped for a FIFO after the stat fails as changed without hanging" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const fifo_c = struct {
         extern "c" fn mkfifoat(dirfd: c_int, path: [*:0]const u8, mode: std.c.mode_t) c_int;
     };
@@ -3219,7 +3219,7 @@ fn replaceWithFifo(alloc: Allocator, tmp: *std.testing.TmpDir, name: []const u8)
 }
 
 test "FXC-2428: validateTargetEntry refuses a target swapped for a FIFO without hanging" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3240,7 +3240,7 @@ test "FXC-2428: validateTargetEntry refuses a target swapped for a FIFO without 
 }
 
 test "FXC-2428: observedFileIdentity reads a target swapped for a FIFO as absent without hanging" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

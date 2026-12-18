@@ -13,7 +13,6 @@ const types = @import("../../shared/types.zig");
 const permissions = @import("../../permissions/permissions.zig");
 const mcp_tool_names = @import("../../mcp/tool_names.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
-const host_target = @import("../../hosts/target.zig");
 const old_hooks = @import("../../hooks/hooks.zig");
 const io_mod = @import("../../shared/io.zig");
 const testing_listener = @import("../../shared/testing_listener.zig");
@@ -108,7 +107,6 @@ pub const TurnHooks = struct {
 
     /// Whether any user hook can run in this turn.
     pub fn active(self: *const TurnHooks) bool {
-        if (comptime host_target.is_wasm) return false;
         return self.runtime != null;
     }
 
@@ -140,7 +138,6 @@ pub const TurnHooks = struct {
 
     /// Whether a hook listens for this event (cheap; no process starts).
     fn wants(self: *const TurnHooks, name: hooks_engine.EventName, match_value: ?[]const u8) bool {
-        if (comptime host_target.is_wasm) return false;
         if (!self.active()) return false;
         const runtime = self.runtime.?;
         return runtime.wants(name, match_value, self.trust_required);
@@ -151,7 +148,6 @@ pub const TurnHooks = struct {
     /// It asks about the event a dispatch would run (`matchingEvent`), so it
     /// never skips a hook that the dispatch would run.
     fn wantsTool(self: *const TurnHooks, name: hooks_engine.EventName, tool: HookTool, mcp: ?types.McpPermission) bool {
-        if (comptime host_target.is_wasm) return false;
         if (!self.active()) return false;
         return self.runtime.?.wantsEvent(self.matchingEvent(name, tool.name, mcp, tool.also), self.trust_required);
     }
@@ -208,7 +204,6 @@ pub const TurnHooks = struct {
         updated_input_max_depth: usize,
         mcp: ?types.McpPermission,
     ) std.mem.Allocator.Error!?hooks_engine.Outcome {
-        if (comptime host_target.is_wasm) return null;
         if (!self.active()) return null;
         const runtime = self.runtime.?;
         var event = self.matchingEvent(name, match.name, mcp, match.also);
@@ -227,7 +222,6 @@ pub const TurnHooks = struct {
 
     /// Shows each notice of `outcome` as a system notice.
     fn applyNotices(self: *const TurnHooks, arena: std.mem.Allocator, outcome: *const hooks_engine.Outcome) void {
-        if (comptime host_target.is_wasm) return;
         for (outcome.notices) |notice| {
             const text = noticeText(arena, notice) catch |err| {
                 debug_trace.logf("hooks", "dropped hook notice: {s}", .{@errorName(err)});
@@ -241,7 +235,6 @@ pub const TurnHooks = struct {
 
     /// The callback that asks the user's PermissionRequest hooks before a person is asked, or null when no hook can run.
     pub fn permissionRequestHook(self: *TurnHooks) ?permission_auto_classifier.PermissionRequestHook {
-        if (comptime host_target.is_wasm) return null;
         if (!self.active()) return null;
         return .{ .context = self, .checks_tool = checksTool, .run = runPermissionRequest };
     }
@@ -296,7 +289,6 @@ pub const TurnHooks = struct {
         permission: ?types.McpPermission,
         reason: []const u8,
     ) bool {
-        if (comptime host_target.is_wasm) return false;
         if (!self.active()) return false;
         // Checked before any hook starts, so a capped turn never runs the hooks again.
         if (self.denied_retries >= max_denied_retries) return false;
@@ -331,7 +323,6 @@ pub const TurnHooks = struct {
         output: []const u8,
         succeeded: bool,
     ) PostToolApplied {
-        if (comptime host_target.is_wasm) return .{ .output = output };
         if (!self.active()) return .{ .output = output };
         const event_name: hooks_engine.EventName = if (succeeded) .post_tool_use else .post_tool_use_failure;
         const tool = hookToolOf(call);
@@ -431,7 +422,6 @@ pub const TurnHooks = struct {
         batch: *runtime_tool_batch.StepBatchState,
         calls: []const types.ToolCall,
     ) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.active()) return;
         if (calls.len == 0) return;
         if (!self.wants(.post_tool_batch, null)) return;
@@ -469,7 +459,6 @@ pub const TurnHooks = struct {
     /// Runs the user's Stop hooks (SubagentStop in a subagent turn) on a finished reply.
     /// Returns the model message that makes the agent continue, or null to let the turn end.
     pub fn stop(self: *TurnHooks, arena: std.mem.Allocator, last_reply: []const u8, continuations: u8) ?[]const u8 {
-        if (comptime host_target.is_wasm) return null;
         if (!self.active()) return null;
         // Checked before any hook starts, so a capped turn never runs the hooks again.
         if (continuations >= self.stopCap()) return null;
@@ -494,7 +483,6 @@ pub const TurnHooks = struct {
     /// Whether the user's Stop hooks still have to check this reply: they listen, the
     /// reply is not checked yet, and the cap has room. `stop` makes the same checks.
     pub fn stopPending(self: *const TurnHooks, continuations: u8, done: bool) bool {
-        if (comptime host_target.is_wasm) return false;
         if (!self.active() or done) return false;
         if (continuations >= self.stopCap()) return false;
         return self.wants(self.stopEvent(), null);
@@ -504,7 +492,6 @@ pub const TurnHooks = struct {
     /// session has a turn in this process, and keeps their context for the session. A turn with no session
     /// (`--no-save`) runs none of them, but still tells the person about hooks that wait for trust.
     pub fn sessionStart(self: *TurnHooks, arena: std.mem.Allocator, resumed: bool) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.active()) return;
         const session_id = self.session_id orelse {
             // The empty id is this turn's key for the trust notices (see `Runtime.heldNoticeDue`).
@@ -552,7 +539,6 @@ pub const TurnHooks = struct {
     /// A session is told again only when that changes. The interactive shell, fx ask, and an ACP session are told,
     /// each with the way to trust the folder there; a subagent's turns are not, since the person does not read them.
     fn noticeHeldHooks(self: *const TurnHooks, arena: std.mem.Allocator, session_id: []const u8) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.trust_required) return;
         const hint = trustHint(self.surface) orelse return;
         const runtime = self.runtime orelse return;
@@ -574,7 +560,6 @@ pub const TurnHooks = struct {
 
     /// The session's start context, framed for the model, or null when no start hook added any.
     pub fn sessionContext(self: *TurnHooks, arena: std.mem.Allocator) ?[]const u8 {
-        if (comptime host_target.is_wasm) return null;
         if (!self.active()) return null;
         const session_id = self.session_id orelse return null;
         return self.runtime.?.sessionContext(arena, session_id) catch |err| {
@@ -627,7 +612,6 @@ pub const TurnHooks = struct {
     /// gives the notice the person sees; a rewrite gives the prompt the model sees instead;
     /// added context becomes the turn's fx message after the prompt (`turnStartContext`).
     pub fn userPromptSubmit(self: *TurnHooks, arena: std.mem.Allocator, prompt: []const u8) PromptSubmitApplied {
-        if (comptime host_target.is_wasm) return .{};
         if (!self.active()) return .{};
         if (!self.wants(.user_prompt_submit, null)) return .{};
 
@@ -657,7 +641,6 @@ pub const TurnHooks = struct {
     /// Runs the user's PreCompact hooks before one compaction. A deny skips it. The hook's
     /// context is not framed: it goes to the summary model as instructions only.
     pub fn preCompact(self: *TurnHooks, arena: std.mem.Allocator, trigger: []const u8) PreCompactApplied {
-        if (comptime host_target.is_wasm) return .{};
         if (!self.active()) return .{};
         if (!self.wants(.pre_compact, trigger)) return .{};
 
@@ -676,7 +659,6 @@ pub const TurnHooks = struct {
 
     /// Runs the user's PostCompact hooks after a compaction committed. The event only observes.
     pub fn postCompact(self: *TurnHooks, arena: std.mem.Allocator, trigger: []const u8, removed_turns: usize, summary_bytes: usize) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.active()) return;
         if (!self.wants(.post_compact, trigger)) return;
 
@@ -694,7 +676,6 @@ pub const TurnHooks = struct {
     /// The notes queued for this turn's session, each already framed, joined; or null. Taking them
     /// empties the queue, so each note reaches exactly one turn.
     pub fn takeSessionNotes(self: *TurnHooks, arena: std.mem.Allocator) ?[]const u8 {
-        if (comptime host_target.is_wasm) return null;
         if (!self.active()) return null;
         const session_id = self.session_id orelse return null;
         return self.runtime.?.takeSessionNotes(arena, session_id) catch |err| {
@@ -706,7 +687,6 @@ pub const TurnHooks = struct {
     /// Runs the user's Interrupt hooks once after the user stopped the turn.
     /// The event cannot change the turn, so only the hooks' notices are used.
     pub fn interrupt(self: *TurnHooks, arena: std.mem.Allocator) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.active()) return;
         if (!self.wants(.interrupt, null)) return;
 
@@ -719,7 +699,6 @@ pub const TurnHooks = struct {
     /// Runs the user's StopFailure hooks once when the turn ends on a failed model request.
     /// The event cannot change the turn, so only the hooks' notices are used; the answer is dropped.
     pub fn stopFailure(self: *TurnHooks, arena: std.mem.Allocator, status: u16, detail: []const u8) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.active()) return;
         if (!self.wants(.stop_failure, null)) return;
 
@@ -741,7 +720,6 @@ pub const TurnHooks = struct {
 
     /// Runs the user's PreModelRequest hooks before one of the turn's model requests.
     pub fn preModelRequest(self: *TurnHooks, arena: std.mem.Allocator, model: []const u8, message_count: usize) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.active()) return;
         if (!self.wants(.pre_model_request, null)) return;
 
@@ -765,7 +743,6 @@ pub const TurnHooks = struct {
         input_tokens: ?u64,
         output_tokens: ?u64,
     ) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.active()) return;
         if (!self.wants(.post_model_request, null)) return;
 
@@ -802,7 +779,6 @@ pub const TurnHooks = struct {
         prepared: *runtime_lifecycle.PreparedToolCall,
         subject: *?types.ToolCall,
     ) std.mem.Allocator.Error!PreToolUseApplied {
-        if (comptime host_target.is_wasm) return .{};
         if (!self.active()) return .{};
         if (prepared.* != .ready) return .{};
 
@@ -1136,7 +1112,6 @@ fn toolResponseValue(arena: std.mem.Allocator, output: []const u8) std.mem.Alloc
 /// prompt, a question, or a route-recovery choice. The caller does not wait; the runtime's
 /// `deinit` waits for the run.
 pub fn notification(lifecycle: runtime_lifecycle.LifecycleContext, notification_type: []const u8, message: []const u8) void {
-    if (comptime host_target.is_wasm) return;
     const runtime = lifecycle.user_hooks orelse return;
     // A background event can arrive with no turn, so pick up an edited hook file first.
     runtime.refresh();
@@ -1188,7 +1163,6 @@ pub const InstructionFilterState = struct {
     /// InstructionsLoaded hook for either reason, there is no filter, so the gather does no stat or hook work.
     /// The context gather runs before a turn's first refresh, so this refreshes the hook files first.
     pub fn filter(self: *InstructionFilterState) ?context_contract.InstructionFilter {
-        if (comptime host_target.is_wasm) return null;
         const lifecycle = self.lifecycle orelse return null;
         const runtime = lifecycle.user_hooks orelse return null;
         runtime.refresh();
@@ -1253,7 +1227,6 @@ pub fn configChange(
     old_value: ?[]const u8,
     new_value: []const u8,
 ) ChangeDecision {
-    if (comptime host_target.is_wasm) return .{};
     const runtime = lifecycle.user_hooks orelse return .{};
     // A setting can change with no turn, so pick up an edited hook file first.
     runtime.refresh();
@@ -1278,7 +1251,6 @@ pub fn configChange(
 /// change, and the returned refusal says why; a null refusal lets the change go ahead. The
 /// notices of the hooks that ran come back with it.
 pub fn preModelSwitch(lifecycle: runtime_lifecycle.LifecycleContext, arena: std.mem.Allocator, old_model: []const u8, new_model: []const u8) ChangeDecision {
-    if (comptime host_target.is_wasm) return .{};
     const runtime = lifecycle.user_hooks orelse return .{};
     // A model can change with no turn, so pick up an edited hook file first.
     runtime.refresh();
@@ -1367,7 +1339,6 @@ fn decideChange(
 /// wait for its answer. It picks up an edited hook file first, as the synchronous paths do. False means no such hook
 /// runs: the change applies at once.
 fn wouldRunFor(lifecycle: runtime_lifecycle.LifecycleContext, name: hooks_engine.EventName, match_value: ?[]const u8) bool {
-    if (comptime host_target.is_wasm) return false;
     const runtime = lifecycle.user_hooks orelse return false;
     runtime.refresh();
     return runtime.hasTrustedMatch(name, match_value) catch |err| blk: {
@@ -1387,7 +1358,6 @@ pub fn beginConfigChange(
     old_value: []const u8,
     new_value: []const u8,
 ) !bool {
-    if (comptime host_target.is_wasm) return false;
     if (!wouldRunFor(lifecycle, .config_change, source)) return false;
     const runtime = lifecycle.user_hooks orelse return false;
     const fields = [_]hooks_engine.Field{
@@ -1566,7 +1536,6 @@ pub const HookGate = struct {
 /// queued for the session's next turn, because the event cannot change the turn it follows. Returns the notices of
 /// the hooks that ran. The UI path starts the same check on the hook gate instead (`beginPostModelSwitch`).
 pub fn postModelSwitch(lifecycle: runtime_lifecycle.LifecycleContext, arena: std.mem.Allocator, old_model: []const u8, new_model: []const u8) []const deps_mod.HookNotice {
-    if (comptime host_target.is_wasm) return &.{};
     const runtime = lifecycle.user_hooks orelse return &.{};
     // A model can change with no turn, so pick up an edited hook file first.
     runtime.refresh();
@@ -1607,7 +1576,6 @@ fn observeEvent(
 /// Queues the framed context of an observe-only event for the session's next turn. A context with no session id, or
 /// one the runtime cannot keep, is traced. Its notices show either way.
 pub fn queueObservedContext(runtime: *runtime_lifecycle.UserHooksRuntime, session_id: ?[]const u8, framed: []const u8) void {
-    if (comptime host_target.is_wasm) return;
     const id = session_id orelse {
         debug_trace.logf("hooks", "dropped PostModelSwitch context: the scope has no session id", .{});
         return;
@@ -1621,7 +1589,6 @@ pub fn queueObservedContext(runtime: *runtime_lifecycle.UserHooksRuntime, sessio
 /// when none would: the caller applies the change now. The gate copies the event, so the caller's strings may go away
 /// once this returns. Errors when the gate cannot start.
 pub fn beginPreModelSwitch(gate: *HookGate, lifecycle: runtime_lifecycle.LifecycleContext, old_model: []const u8, new_model: []const u8) !bool {
-    if (comptime host_target.is_wasm) return false;
     if (!wouldRunFor(lifecycle, .pre_model_switch, null)) return false;
     const runtime = lifecycle.user_hooks orelse return false;
     const fields = modelSwitchFields(old_model, new_model);
@@ -1633,7 +1600,6 @@ pub fn beginPreModelSwitch(gate: *HookGate, lifecycle: runtime_lifecycle.Lifecyc
 /// for it. The check is observe-only: its notices and context come back with the result. Returns false when no hook
 /// would run. The gate copies the event, as `beginPreModelSwitch` describes.
 pub fn beginPostModelSwitch(gate: *HookGate, lifecycle: runtime_lifecycle.LifecycleContext, old_model: []const u8, new_model: []const u8) !bool {
-    if (comptime host_target.is_wasm) return false;
     if (!wouldRunFor(lifecycle, .post_model_switch, null)) return false;
     const runtime = lifecycle.user_hooks orelse return false;
     const fields = modelSwitchFields(old_model, new_model);
@@ -1680,7 +1646,7 @@ fn surfaceOf(lifecycle: runtime_lifecycle.LifecycleContext) hooks_engine.Surface
     return switch (lifecycle.scope.kind) {
         .interactive => .interactive,
         .ask => .ask,
-        .acp => if (lifecycle.libfx) .libfx else .acp,
+        .acp => .acp,
         .subagent => .subagent,
     };
 }
@@ -1741,12 +1707,12 @@ fn hookNoticeTone(kind: hooks_engine.answer.NoticeKind) deps_mod.HookNoticeTone 
 /// `fx hook trust` in the folder elsewhere.
 const TrustHint = enum { slash_command, command_in_folder };
 
-/// The trust hint for `surface`, or null when the surface is not told (a subagent, libfx).
+/// The trust hint for `surface`, or null when the surface is not told (a subagent).
 fn trustHint(surface: hooks_engine.Surface) ?TrustHint {
     return switch (surface) {
         .interactive => .slash_command,
         .ask, .acp => .command_in_folder,
-        .libfx, .subagent => null,
+        .subagent => null,
     };
 }
 
@@ -1833,10 +1799,6 @@ test "each surface kind maps to its engine surface" {
     try std.testing.expectEqual(hooks_engine.Surface.ask, surfaceOf(testLifecycle(.ask)));
     try std.testing.expectEqual(hooks_engine.Surface.acp, surfaceOf(testLifecycle(.acp)));
     try std.testing.expectEqual(hooks_engine.Surface.subagent, surfaceOf(testLifecycle(.subagent)));
-
-    var libfx = testLifecycle(.acp);
-    libfx.libfx = true;
-    try std.testing.expectEqual(hooks_engine.Surface.libfx, surfaceOf(libfx));
 }
 
 /// Records what `applyNotices` hands the host, for the notice tone tests.

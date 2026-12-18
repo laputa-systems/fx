@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const mcp_call_client = @import("../mcp_host/mcp_call_client.zig");
 const terminal_env = @import("../shared/terminal_env.zig");
@@ -89,7 +88,7 @@ const mcp_contract = @import("../mcp/mcp_contract.zig");
 const mcp_health = @import("../mcp/health.zig");
 const mcp_host = @import("../mcp_host/host.zig");
 const mcp_verbs = @import("../mcp_host/verbs.zig");
-const mod_verbs = if (build_options.libfx) struct {} else @import("../mods/verbs.zig");
+const mod_verbs = @import("../mods/verbs.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const hooks_host = @import("../hooks_host/hooks_host.zig");
@@ -3091,7 +3090,6 @@ fn runNonInteractiveWithDeps(
             return runTopLevelHook(alloc, rest, cfg, deps);
         },
         .mod => |rest| {
-            if (comptime build_options.libfx) return .handled_failure;
             return runModVerbs(alloc, rest, deps);
         },
         .models => |rest| {
@@ -4760,7 +4758,6 @@ const ModVerbsHangUp = struct {
 };
 
 fn runModVerbs(alloc: Allocator, rest: []const [:0]const u8, deps: RunDeps) !RunResult {
-    if (comptime build_options.libfx) return .handled_failure;
     const home = io_mod.homeDir() orelse {
         try writeStderr(deps, "fx mod: " ++ io_mod.no_home_dir_reason ++ "\n");
         return .handled_failure;

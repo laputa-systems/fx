@@ -215,7 +215,6 @@ pub fn settleOpenPasteAtExit() void {
 
 /// `settleOpenPasteAtExit` for fx ask's input `fd`.
 pub fn settleOpenPasteAtExitOn(fd: std.posix.fd_t) void {
-    if (comptime builtin.target.os.tag == .wasi) return;
     if (!paste_marks.holdsTerminalAtExit()) return;
     if (giveback.stop_waiting.load(.acquire)) return dropQueuedInputTraced(fd, "cancel");
     if (terminal_hangup.terminalHungUp(fd)) return;
@@ -250,7 +249,6 @@ pub const PromptPasteEnd = enum { ended, input_gone };
 /// prompt's close signals end it: their handler puts back the terminal mode
 /// saved here (`giveBackTerminal`) and ends fx. Never its bytes in the trace.
 pub fn readPromptPasteToEnd(fd: std.posix.fd_t, marks: *paste_marks.Tracker, line_open: bool) PromptPasteEnd {
-    if (comptime builtin.target.os.tag == .wasi) return .ended;
     const saved = io_mod.tcgetattr(fd) catch null;
     const takes_mode = saved != null and !giveback.own_mode_saved.load(.acquire);
     if (takes_mode) {
@@ -274,7 +272,6 @@ pub fn readPromptPasteToEnd(fd: std.posix.fd_t, marks: *paste_marks.Tracker, lin
 /// trace says how many bytes it dropped. Without it, async-signal-safe:
 /// atomic loads and one tcflush(3).
 pub fn dropOpenPasteAtClose(may_trace: bool) void {
-    if (comptime builtin.target.os.tag == .wasi) return;
     if (!paste_marks.holdsTerminalAtExit()) return;
     if (may_trace) return dropQueuedInputTraced(std.posix.STDIN_FILENO, "close signal");
     // A terminal that takes no drop has hung up or gone; signal context

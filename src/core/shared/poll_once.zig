@@ -115,7 +115,6 @@ const DarwinFdSet = extern struct {
 extern "c" fn select(nfds: c_int, readfds: ?*DarwinFdSet, writefds: ?*DarwinFdSet, errorfds: ?*DarwinFdSet, timeout: ?*std.c.timeval) c_int;
 
 test "pollOnce reports a ready descriptor and a timeout" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var ends: [2]posix.fd_t = undefined;
     if (std.c.pipe(&ends) != 0) return error.PipeFailed;
     defer for (ends) |fd| {
@@ -129,7 +128,6 @@ test "pollOnce reports a ready descriptor and a timeout" {
 }
 
 test "pollOnce hands a signal back instead of restarting its timeout" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var ends: [2]posix.fd_t = undefined;
     if (std.c.pipe(&ends) != 0) return error.PipeFailed;
     defer for (ends) |fd| {
@@ -156,7 +154,6 @@ fn openDevNull() !std.Io.File {
 }
 
 test "pollOnce reports room on an open device that the system poll cannot watch" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var sink = try openDevNull();
     defer sink.close(io_mod.getIo());
     var fds = [_]posix.pollfd{.{ .fd = sink.handle, .events = posix.POLL.OUT, .revents = 0 }};
@@ -165,7 +162,6 @@ test "pollOnce reports room on an open device that the system poll cannot watch"
 }
 
 test "pollOnce reports room on an unwatchable open device beside a ready pipe" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var ends: [2]posix.fd_t = undefined;
     if (std.c.pipe(&ends) != 0) return error.PipeFailed;
     defer for (ends) |fd| {
@@ -184,7 +180,6 @@ test "pollOnce reports room on an unwatchable open device beside a ready pipe" {
 }
 
 test "pollOnce keeps POLLNVAL for a closed descriptor" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     var sink = try openDevNull();
     const closed_fd = sink.handle;
     sink.close(io_mod.getIo());

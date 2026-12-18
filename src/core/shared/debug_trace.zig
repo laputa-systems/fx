@@ -1,14 +1,9 @@
 const std = @import("std");
-const build_options = @import("build_options");
 const fleet_profile = @import("../config/fleet_profile.zig");
 const io_mod = @import("io.zig");
 const profile_paths = @import("profile_paths.zig");
 
 const Allocator = std.mem.Allocator;
-
-/// Without it every entry point below does nothing, as in a build whose
-/// environment holds no `FX_TRACE*`, and the log's formatting is not built.
-const trace_compiled_in = build_options.trace_log;
 
 const State = struct {
     configured: bool = false,
@@ -48,7 +43,6 @@ var next_step_id = std.atomic.Value(u64).init(1);
 var next_subagent_id = std.atomic.Value(u64).init(1);
 
 pub fn configureFromEnv(alloc: Allocator, workspace_root: []const u8) void {
-    if (comptime !trace_compiled_in) return;
     const options = loadOptionsFromEnv(alloc, workspace_root) catch return;
     defer if (options.file_path) |path| alloc.free(path);
     if (options.file_path == null and !options.stderr_enabled) return;
@@ -69,7 +63,6 @@ pub fn shutdown() void {
 }
 
 pub fn activeLogPath() ?[]const u8 {
-    if (comptime !trace_compiled_in) return null;
     const zio = io_mod.getIo();
     state_mutex.lockUncancelable(zio);
     defer state_mutex.unlock(zio);
@@ -577,7 +570,6 @@ inline fn packWords(comptime t: CompiledTemplate, args: anytype) [t.word_count]u
 }
 
 pub fn logf(comptime scope: []const u8, comptime fmt: []const u8, args: anytype) void {
-    if (comptime !trace_compiled_in) return;
     if (comptime compilePackedTemplate(scope, null, fmt, @TypeOf(args))) |t| {
         const words = packWords(t, args);
         switch (t.word_count) {
@@ -597,7 +589,6 @@ pub fn logf(comptime scope: []const u8, comptime fmt: []const u8, args: anytype)
 }
 
 pub fn logfDynamic(scope: []const u8, comptime fmt: []const u8, args: anytype) void {
-    if (comptime !trace_compiled_in) return;
     const effective_fmt = comptime if (fleet_profile.enabled) fleet_profile.neutralizeText(fmt) else fmt;
     var line: TraceLine = undefined;
     if (!line.begin(neutralScope(scope))) return;
@@ -606,7 +597,6 @@ pub fn logfDynamic(scope: []const u8, comptime fmt: []const u8, args: anytype) v
 }
 
 pub fn eventf(comptime scope: []const u8, comptime event: []const u8, ctx: TraceContext, comptime fmt: []const u8, args: anytype) void {
-    if (comptime !trace_compiled_in) return;
     if (comptime compilePackedTemplate(scope, event, fmt, @TypeOf(args))) |t| {
         const words = packWords(t, args);
         switch (t.word_count) {
@@ -626,7 +616,6 @@ pub fn eventf(comptime scope: []const u8, comptime event: []const u8, ctx: Trace
 }
 
 pub fn eventfDynamic(scope: []const u8, event: []const u8, ctx: TraceContext, comptime fmt: []const u8, args: anytype) void {
-    if (comptime !trace_compiled_in) return;
     const effective_fmt = comptime if (fleet_profile.enabled) fleet_profile.neutralizeText(fmt) else fmt;
     var line: TraceLine = undefined;
     if (!line.beginEvent(neutralScope(scope), event, ctx, effective_fmt.len != 0)) return;
@@ -1032,7 +1021,6 @@ pub fn configureForTestWithScopes(alloc: Allocator, path: []const u8, scope_filt
 }
 
 pub fn configure(options: Options) !void {
-    if (comptime !trace_compiled_in) return;
     const zio = io_mod.getIo();
     var refused: ?anyerror = null;
     {
@@ -1083,12 +1071,10 @@ fn rotateIfTooLargeFile(zio: std.Io, file: std.Io.File, max_bytes: u64) void {
 }
 
 fn isEnabled() bool {
-    if (comptime !trace_compiled_in) return false;
     return enabled_atomic.load(.acquire);
 }
 
 pub fn isScopeEnabled(scope: []const u8) bool {
-    if (comptime !trace_compiled_in) return false;
     if (comptime fleet_profile.enabled) {
         if (!std.mem.eql(u8, neutralScope(scope), scope)) return false;
     }

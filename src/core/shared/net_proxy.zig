@@ -982,7 +982,7 @@ fn testClient() std.http.Client {
 }
 
 test "once a close saved, a request holds before it connects, and connects only when the hold ends" {
-    if (comptime builtin.single_threaded or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     const io = std.testing.io;
     close_latch.resetForTest();
     defer close_latch.resetForTest();
@@ -1082,7 +1082,7 @@ test "a cancel ends a tunnel that waits for the CONNECT reply, as a cancel" {
 }
 
 test "a storm of signals does not hold the CONNECT wait past its deadline" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;
     var ends: [2]std.posix.fd_t = undefined;
     if (std.posix.errno(std.posix.system.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &ends)) != .SUCCESS) return error.TestUnexpectedResult;
