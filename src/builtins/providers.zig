@@ -9,4 +9,3 @@ fn configuredBundle(_: ?*anyopaque, definition: *const configured_provider.Defin
 pub const native = provider_set.Set{
     .configured_fn = configuredBundle,
 };
-

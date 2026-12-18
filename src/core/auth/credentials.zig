@@ -501,7 +501,7 @@ test "a preference reads as resolveForProvider acts on it" {
 /// where it reads as none, such as a Codex login preferred for the Gateway
 /// or any preference for a provider with one login source.
 pub fn effectivePreferred(_: model_provider.ProviderId, _: ?Source) ?Source {
-    return null; 
+    return null;
 }
 
 /// `preferred` is the source the user last chose in the hub. It is an exact
@@ -515,7 +515,7 @@ pub fn resolvePreferring(
     _: LoadMode,
     _: ?Source,
 ) !Resolution {
-    return .{}; 
+    return .{};
 }
 
 pub fn loadSource(
@@ -524,7 +524,7 @@ pub fn loadSource(
     _: host.SecretStore,
     _: Source,
 ) !?Credential {
-    return null; 
+    return null;
 }
 
 /// The source the `gateway_endpoint` key loads as. It holds an API key for
@@ -571,7 +571,7 @@ pub fn savedCredentialMayExist(
     provider: model_provider.ProviderId,
     _: ?Source,
 ) bool {
-    return provider == .configured; 
+    return provider == .configured;
 }
 
 /// Shared admission for reading a saved OAuth credential.
@@ -580,7 +580,7 @@ pub fn requireSourceStorage(_: Source) error{CredentialStorageUnavailable}!void 
 }
 
 pub fn requireSignInStorage(_: Source) error{CredentialStorageUnavailable}!void {
-    return; 
+    return;
 }
 
 fn loadEnvCredential(
@@ -609,14 +609,14 @@ pub fn loadFxLoginCredential(
     _: std.mem.Allocator,
     _: oauth_transport.Provider,
 ) !?Credential {
-    return null; 
+    return null;
 }
 
 /// Reads the stored credential of a source fx can refresh, as saved, and
 /// never calls the issuer, even for an expired one. Null for every other
 /// source and when nothing is stored. The caller owns the result.
 pub fn loadStoredSource(_: std.mem.Allocator, _: Source) !?Credential {
-    return null; 
+    return null;
 }
 
 /// Refreshes the saved fx login after the gateway rejected `rejected_token`.
@@ -628,7 +628,7 @@ pub fn refreshFxLoginCredential(
     _: oauth_transport.Provider,
     _: ?[]const u8,
 ) !?Credential {
-    return null; 
+    return null;
 }
 
 /// Refreshes the saved Codex login after OpenAI rejected `rejected_token`,
@@ -639,7 +639,7 @@ pub fn refreshChatGptCredential(
     _: oauth_transport.Provider,
     _: ?[]const u8,
 ) !?Credential {
-    return null; 
+    return null;
 }
 
 /// Refreshes the saved Grok login after xAI rejected `rejected_token`, as
@@ -650,7 +650,7 @@ pub fn refreshGrokCredential(
     _: oauth_transport.Provider,
     _: ?[]const u8,
 ) !?Credential {
-    return null; 
+    return null;
 }
 
 /// Refreshes the saved Google plan login after Gemini rejected `rejected_token`.
@@ -663,7 +663,7 @@ pub fn refreshGoogleCredential(
     _: ?[]const u8,
     _: ?[]const u8,
 ) !?Credential {
-    return null; 
+    return null;
 }
 
 /// Loads the saved Google plan login, refreshing it when due, for a caller
@@ -673,7 +673,7 @@ pub fn loadGoogleCredentialForAccount(
     _: oauth_transport.Provider,
     _: ?[]const u8,
 ) !?Credential {
-    return null; 
+    return null;
 }
 
 pub fn refreshFxSession(
@@ -881,7 +881,7 @@ pub fn sourceLabel(source: Source) []const u8 {
 }
 
 pub fn sourceRefreshable(_: Source) bool {
-    return false; 
+    return false;
 }
 
 /// Whether a Gateway request must not carry a credential of `source`: while
@@ -889,14 +889,14 @@ pub fn sourceRefreshable(_: Source) bool {
 /// as `gateway_endpoint_source`, goes to the Gateway. A sign-in saved
 /// meanwhile, such as a login's team, waits until the setting is removed.
 pub fn gatewayEndpointRefuses(_: ?Source) bool {
-    return false; 
+    return false;
 }
 
 /// Whether fx reads `source` again after the provider refused it with 401: a
 /// source it can refresh, and the gateway endpoint's key, which the gateway's
 /// owner can replace in the key file at any time.
 pub fn sourceRenewsAfterRejection(_: Source) bool {
-    return false; 
+    return false;
 }
 
 test "stored key label discloses the backend that answered" {

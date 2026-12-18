@@ -498,11 +498,11 @@ pub fn Runtime(comptime App: type) type {
         }
 
         pub fn runLoginCommand(app: *App, _: *AppAgent) !void {
-            try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Provider sign-in is unavailable in this build profile." }); return; 
+            try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Provider sign-in is unavailable in this build profile." }); return;
         }
 
         pub fn runLogoutCommand(app: *App, _: *AppAgent, _: []const u8) !void {
-            try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Provider sign-out is unavailable in this build profile." }); return; 
+            try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Provider sign-out is unavailable in this build profile." }); return;
         }
 
         fn logoutGoogle(app: *App, agent: *AppAgent) !void {
@@ -784,7 +784,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         pub fn openSetupHub(app: *App) !void {
-            try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Provider sign-in is unavailable in this build profile." }); return; 
+            try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Provider sign-in is unavailable in this build profile." }); return;
         }
 
         /// Reports blocked provider interaction without changing the composer.
@@ -954,7 +954,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         pub fn collectSourceInventoryFacts(_: *App, _: *AppAgent) !void {
-            return; 
+            return;
         }
 
         fn applyLogoutResult(app: *App, result: login_flow.LogoutResult) !void {
@@ -1007,7 +1007,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         pub fn routeAuthPickerByte(_: *App, _: *AppAgent, _: u8) !bool {
-            return false; 
+            return false;
         }
 
         /// Whether the sign-in or key picker takes `action` as its key. A
@@ -1015,13 +1015,13 @@ pub fn Runtime(comptime App: type) type {
         /// picker's entry (`pasteCaptureTarget`), so no pasted byte acts as a
         /// key, and a lone end marker is no key at all.
         pub fn routeAuthPickerEscapeAction(_: *App, _: anytype) bool {
-            return false; 
+            return false;
         }
 
         /// Opens the code entry of a sign-in that takes a code, so a paste
         /// that starts now fills it.
         pub fn openCodeEntryForPaste(_: *App) void {
-            return; 
+            return;
         }
 
         fn cancelAndPopPickerStage(app: *App, agent: *AppAgent) void {
@@ -1030,7 +1030,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         pub fn collectSignInFacts(_: *App, _: *AppAgent) !void {
-            return; 
+            return;
         }
 
         fn takeTeamSignIn(app: *App) ?auth_runtime.TeamSignInRequest {
@@ -1224,7 +1224,7 @@ pub fn Runtime(comptime App: type) type {
         /// Polled from the event loop so a save that blocks on a locked key store
         /// or a slow gateway never stalls rendering.
         pub fn collectApiKeySaveFacts(_: *App, _: *AppAgent) !void {
-            return; 
+            return;
         }
 
         fn applyApiKeySaveResult(app: *App, agent: *AppAgent, result: auth_runtime.ApiKeySaveResult) !void {
@@ -1394,7 +1394,7 @@ pub fn Runtime(comptime App: type) type {
         };
 
         pub fn applySourceChoice(app: *App, _: *AppAgent, _: credentials.Source) !SourceChoice {
-            try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Credential source selection is unavailable in this build profile." }); return .unavailable; 
+            try writeAuthNotice(app, .{ .topic = "auth", .tone = .warning, .body = "Credential source selection is unavailable in this build profile." }); return .unavailable;
         }
 
         /// An explicit source choice outlives the session. Failing to persist
@@ -1504,7 +1504,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         pub fn beginGoogleSignInForProviderPicker(_: *App, _: *AppAgent) !void {
-            return; 
+            return;
         }
 
         fn switchProvider(
@@ -2027,7 +2027,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         pub fn collectProviderPreparationFacts(_: *App, _: *AppAgent) !void {
-            return; 
+            return;
         }
 
         /// Ends a preparation still running when the screen moves to another
@@ -2234,11 +2234,11 @@ pub fn Runtime(comptime App: type) type {
         /// teams on a worker and returns null; `collectProviderPickerTeams`
         /// in the provider picker resumes the choice with the result.
         pub fn beginTeamsForProviderPicker(_: *App) !?TeamColumn {
-            return null; 
+            return null;
         }
 
         pub fn finishTeamsForProviderPicker(_: *App, _: anyerror!login_flow.TeamSelection) !TeamColumn {
-            return .{}; 
+            return .{};
         }
 
         /// Says when no team of a list that just loaded can serve and no
@@ -2274,7 +2274,7 @@ pub fn Runtime(comptime App: type) type {
         /// team picker, if the auth picker is still open, or the `/provider`
         /// picker.
         pub fn collectTeamListFacts(_: *App) !void {
-            return; 
+            return;
         }
 
         fn finishTeamPicker(app: *App, loaded: anyerror!login_flow.TeamSelection) !void {
@@ -2300,7 +2300,7 @@ pub fn Runtime(comptime App: type) type {
         /// What picking row `index` of the loaded team list does, or null
         /// when there is no such row (`team_readiness.pickPlan`).
         pub fn teamPickPlan(_: *App, _: usize) ?team_readiness.PickPlan {
-            return null; 
+            return null;
         }
 
         pub const TeamPickOutcome = enum {
@@ -2319,7 +2319,7 @@ pub fn Runtime(comptime App: type) type {
         /// its own sign-in starts it (`tests/tla/team_readiness/TeamPick.tla`
         /// RefusedNeverCommitted, SsoPickStartsSignIn).
         pub fn chooseTeam(_: *App, _: *AppAgent, _: usize) !TeamPickOutcome {
-            return .not_switched; 
+            return .not_switched;
         }
 
         /// Starts Vercel's sign-in for row `index`, a team the fx login must
@@ -2385,7 +2385,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         pub fn applyTeamChoice(_: *App, _: *AppAgent, _: usize) !bool {
-            return false; 
+            return false;
         }
 
         fn finishTeamPreparation(app: *App, agent: *AppAgent, task: *auth_runtime.ProviderPreparation) !bool {
@@ -2581,7 +2581,7 @@ pub fn Runtime(comptime App: type) type {
         /// the sign-in surface entirely; the legacy staged hub is not the
         /// screen the user came from.
         pub fn beginSignInForProviderPicker(_: *App, _: *AppAgent) !void {
-            return; 
+            return;
         }
 
         fn validateTeamCredential(
@@ -2715,11 +2715,11 @@ pub fn Runtime(comptime App: type) type {
         /// The end of a sign-in page open, once it ended: the page shows its
         /// URL either way, so a failed open is only traced.
         pub fn collectSignInBrowserFacts(_: *App) void {
-            return; 
+            return;
         }
 
         pub fn selectCredentialSource(app: *App, source: credentials.Source) !bool {
-            if (source != .configured and source != .host_managed) return false; 
+            if (source != .configured and source != .host_managed) return false;
             const changed = (try app.auth.selectSource(app.alloc, source)) orelse return false;
             applyCredentialChange(app, changed);
             return true;
@@ -3157,14 +3157,14 @@ pub fn Runtime(comptime App: type) type {
         /// sign-in opened: a source that takes none, a refusal, or a failed
         /// start leaves the picker on screen as it was.
         pub fn beginRecoverySignIn(_: *App, _: *AppAgent) !bool {
-            return false; 
+            return false;
         }
 
         /// The request that waits for a sign-in took a login another fx
         /// process saved: the sign-in fx opened for it here, still waiting
         /// for its code, is no longer needed.
         pub fn closeRecoverySignInForStoredLogin(_: *App, _: credentials.Source) !void {
-            return; 
+            return;
         }
 
         fn recoverPromptCredentialRefreshFailure(app: *App, agent: *AppAgent, err: anyerror) !bool {
