@@ -5252,7 +5252,6 @@ test "MCP config diagnostic renders in status text and JSON but not interactive 
         \\Turns: 0
         \\Session grants: 0
         \\Step limit: 24
-        \\Build: stable
         \\
     , shown.written());
 }
