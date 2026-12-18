@@ -5432,6 +5432,24 @@ pub const Session = struct {
         return value;
     }
 
+    /// Bounded projection of the existing ledger, without pricing lookup.
+    /// The provider-usage experiment remains opt-in.
+    pub fn footerBilling(self: *Session) !?session_usage.FooterBilling {
+        if (!experiments.on(.provider_usage)) return null;
+        self.mutex.lockUncancelable(io_mod.getIo());
+        defer self.mutex.unlock(io_mod.getIo());
+        var scratch = std.heap.ArenaAllocator.init(self.alloc);
+        defer scratch.deinit();
+        const sa = scratch.allocator();
+        const totals = self.usage orelse try self.savedUsage(sa);
+        self.usage = totals;
+        const saved = self.providers orelse try self.savedProviders(sa);
+        return switch (saved.*) {
+            .ledger => |*ledger| ledger.footerBilling(totals),
+            .absent, .foreign => null,
+        };
+    }
+
     /// The providers record the log's newest `set usage` holds, now owned
     /// by the session. A value with none starts an empty ledger, so the
     /// totals it already holds stay unattributed (D121).

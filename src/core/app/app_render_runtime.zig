@@ -1349,6 +1349,11 @@ pub fn Runtime(comptime App: type) type {
             if (app.statusline_context) {
                 items.context_used = agents.loadTotal(&agent.total_input_tokens);
                 items.context_total = visible_capabilities.context_window;
+                if (comptime @hasField(AppAgent, "worker")) {
+                    if (comptime @hasDecl(@TypeOf(agent.worker), "effectiveAgentTurnSettings")) {
+                        items.auto_compact_percent = agent.worker.effectiveAgentTurnSettings().auto_compact_percent;
+                    }
+                }
             }
             if (comptime agents.hasAgentField(App, "latest_cache_hit_encoded")) {
                 const encoded = agents.loadTotal(&agent.latest_cache_hit_encoded);
@@ -1358,6 +1363,7 @@ pub fn Runtime(comptime App: type) type {
                 if (comptime @hasField(@TypeOf(agent.session_persistence), "v2")) {
                     if (agent.session_persistence.v2) |session| {
                         items.usage = session.usageSnapshot() catch .{};
+                        items.billing = session.footerBilling() catch null;
                     }
                 }
             }
