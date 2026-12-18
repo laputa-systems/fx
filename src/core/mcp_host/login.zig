@@ -1,8 +1,6 @@
 //! The loopback redirect for an MCP sign-in (RFC 8252 §7.3): fx listens on
 //! 127.0.0.1, the browser comes back to `GET /callback`, and the address it
-//! came to goes to the engine's `finishSignIn`. Slack's app allows only a
-//! `localhost` redirect, so for it the redirect and that address say
-//! `localhost`, which browsers reach on 127.0.0.1.
+//! came to goes to the engine's `finishSignIn`.
 //!
 //! fx's browser callback reader reads the requests, so a connection that
 //! stays silent, as a browser's spare one does, is dropped and the next one
@@ -20,13 +18,14 @@ const Allocator = std.mem.Allocator;
 /// The reader's own cancellation; a login's wait is cancelled through `io`.
 var never_canceled: std.atomic.Value(bool) = .init(false);
 
+/// The redirect's origin up to its port.
+const loopback_prefix = "http://127.0.0.1:";
+
 pub const Listener = struct {
     /// Null once the listener closed: its owner closed it, or `accept` took
     /// the sign-in's return.
     server: ?std.Io.net.Server,
     port: u16,
-    /// The redirect says `localhost`, as Slack's app needs, not `127.0.0.1`.
-    localhost: bool = false,
     /// The sign-in's state, from its authorization address (`expect`).
     /// Until it comes, every return is someone else's.
     state: struct {
@@ -53,18 +52,13 @@ pub const Listener = struct {
 
     /// The redirect URI to sign in with, in `buffer`.
     pub fn redirectUri(l: *const Listener, buffer: *[64]u8) []const u8 {
-        const origin = l.prefix();
+        const origin = loopback_prefix;
         const path = "/callback";
         comptime std.debug.assert("http://127.0.0.1:".len + std.fmt.count("{d}", .{std.math.maxInt(@TypeOf(l.port))}) + path.len <= buffer.len);
         @memcpy(buffer[0..origin.len], origin);
         const port_end = origin.len + std.fmt.printInt(buffer[origin.len..], l.port, 10, .lower, .{});
         buffer[port_end..][0..path.len].* = path.*;
         return buffer[0 .. port_end + path.len];
-    }
-
-    /// The redirect's origin up to its port; both spellings are as long.
-    fn prefix(l: *const Listener) []const u8 {
-        return if (l.localhost) "http://localhost:" else "http://127.0.0.1:";
     }
 
     /// Takes the sign-in's state from `authorize`, its authorization address.
@@ -121,7 +115,7 @@ fn takeReturn(context: ?*anyopaque, alloc: Allocator, target: []const u8) browse
     const query_at = std.mem.findScalar(u8, target, '?') orelse return .unrelated;
     const query = target[query_at + 1 ..];
     if (!std.mem.eql(u8, target[0..query_at], "/callback") or !w.listener.isOwn(w.io, query)) return .unrelated;
-    const url = alloc.print("{s}{d}{s}", .{ w.listener.prefix(), w.listener.port, target }) catch |err| return .{ .failed = err };
+    const url = alloc.print("{s}{d}{s}", .{ loopback_prefix, w.listener.port, target }) catch |err| return .{ .failed = err };
     // A refusal comes back with an `error` (RFC 6749 §4.1.2.1); the engine reads
     // the rest from the address.
     return .{ .accepted = .{ .url = url, .refused = hasParam(query, "error") } };
@@ -308,36 +302,6 @@ test "a silent connection, like a browser's spare one, doesn't hold up the retur
     try testing.expect(took_ms < 1000);
 }
 
-test "a localhost listener, as for Slack's app, says localhost in the redirect and in the address it hands on" {
-    var listener = try Listener.open(testing.io, null);
-    defer listener.close(testing.io);
-    listener.localhost = true;
-    var buffer: [64]u8 = undefined;
-    const redirect = try testing.allocator.print("http://localhost:{d}/callback", .{listener.port});
-    defer testing.allocator.free(redirect);
-    try testing.expectEqualStrings(redirect, listener.redirectUri(&buffer));
-    listener.expect(testing.io, authorize_s1);
-    const Browser = struct {
-        page: [4096]u8 = undefined,
-        reply: []const u8 = "",
-        fn run(b: *@This(), port: u16) void {
-            b.reply = get(port, "/callback?code=c1&state=s1", &b.page) catch "";
-        }
-    };
-    var browser: Browser = .{};
-    const thread = try std.Thread.spawn(.{}, Browser.run, .{ &browser, listener.port });
-    const url = listener.accept(testing.io, testing.allocator) catch |err| {
-        thread.join();
-        return err;
-    };
-    thread.join();
-    defer testing.allocator.free(url);
-    const want = try testing.allocator.print("http://localhost:{d}/callback?code=c1&state=s1", .{listener.port});
-    defer testing.allocator.free(want);
-    try testing.expectEqualStrings(want, url);
-    try testing.expect(std.mem.startsWith(u8, browser.reply, "HTTP/1.1 200 OK"));
-}
-
 test "a refused sign-in comes back to the failure page; someone else's refusal is a 404" {
     var listener = try Listener.open(testing.io, null);
     defer listener.close(testing.io);
@@ -375,6 +339,4 @@ test "the redirect URI spells out every port in full" {
         const listener: Listener = .{ .server = null, .port = case[0] };
         try testing.expectEqualStrings(case[1], listener.redirectUri(&buffer));
     }
-    const slack_app: Listener = .{ .server = null, .port = 65535, .localhost = true };
-    try testing.expectEqualStrings("http://localhost:65535/callback", slack_app.redirectUri(&buffer));
 }

@@ -205,7 +205,6 @@ function fxEnv(fixture: Fixture, env: Record<string, string | undefined> = {}): 
     FX_GATEWAY_CHAT_URL: undefined,
     FX_DISABLE_KEYCHAIN: "1",
     FX_AUTO_UPGRADE: "0",
-    FX_HERDR: "0",
     HTTPS_PROXY: fixture.proxy.url,
     HTTP_PROXY: fixture.proxy.url,
     https_proxy: undefined,

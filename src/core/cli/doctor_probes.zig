@@ -4,8 +4,7 @@
 //! own slot, then sets `done` with release. Each MCP server is checked by its
 //! own `fx mcp show NAME --json` child, so one process makes one connect, and
 //! at most `serverCap()` of them run at a time; the rest wait in a queue that
-//! `wait` starts from as slots free. In a repository, `gh repo view --json
-//! url` runs as one more child, outside that cap. Each child runs in its own
+//! `wait` starts from as slots free. Each child runs in its own
 //! process group. One `std.Io` task per child reads its pipe to the end,
 //! kills whatever the child left in its group once the child has exited,
 //! and then reaps it.
@@ -75,8 +74,6 @@ const max_server_checks: usize = 16;
 /// and the part of a shorter limit it needs instead (`checkShareMs`).
 const max_check_share_ms: i64 = 1_000;
 const check_share_divisor: i64 = 4;
-/// gh's exit code for a command that needs a sign-in (`gh help exit-codes`).
-const gh_auth_required: u8 = 4;
 
 /// The one deadline for every probe. `FX_TEST_DOCTOR_DEADLINE_MS` shortens it
 /// for tests; 0 ends it at once, so a test sees every check the limit cuts.
@@ -615,7 +612,6 @@ pub fn startServerChildren(
         reader.init();
         processes.appendAssumeCapacity(try ProcessProbe.create(alloc, name, argv, reader));
     }
-    // A copy, since gh's append may move the list.
     var servers: ServerChecks = .{
         .probes = try alloc.dupe(*ProcessProbe, processes.items[first..]),
         .cap = @max(1, cap),
@@ -624,37 +620,6 @@ pub fn startServerChildren(
     };
     servers.startMore(waiters, deadline);
     return servers;
-}
-
-/// Starts `gh repo view --json url` in the workspace, which doctor runs in,
-/// unless an ending signal or a hang-up came first (`stopping`), and appends
-/// it to `processes`. gh
-/// then reads the repository's remotes, the host, the active account,
-/// `GH_HOST`, and `GH_REPO` itself, as it does for `fx pr` and `fx issue`.
-/// It gets the environment those get, with prompts and the update check
-/// turned off, so it never waits on a person or writes its update state.
-pub fn startGh(alloc: Allocator, waiters: *std.Io.Group, processes: *std.ArrayList(*ProcessProbe), hung_up: *const std.atomic.Value(bool)) !?*ProcessProbe {
-    if (stoppingBeforeStart(hung_up, null)) {
-        const why = if (stopRequested()) "doctor got a signal first" else "doctor's terminal hung up first";
-        debug_trace.logf("doctor", "check gh was never started, since {s}", .{why});
-        return null;
-    }
-    try processes.ensureUnusedCapacity(alloc, 1);
-    const probe = try ProcessProbe.create(alloc, "gh", &.{ "gh", "repo", "view", "--json", "url" }, null);
-    processes.appendAssumeCapacity(probe);
-    var environ = io_mod.cloneEnvironMap(alloc) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {
-            probe.spawn_error = err;
-            probe.done.store(true, .release);
-            return probe;
-        },
-    };
-    defer environ.deinit();
-    try environ.put("GH_PROMPT_DISABLED", "1");
-    try environ.put("GH_NO_UPDATE_NOTIFIER", "1");
-    probe.spawn(waiters, &environ);
-    return probe;
 }
 
 fn allDone(catalog: ?*CatalogProbe, processes: []const *ProcessProbe) bool {
@@ -716,31 +681,20 @@ pub const Waiting = struct {
     provider_catalog: bool = false,
     /// The MCP server checks started or queued.
     mcp_servers: usize = 0,
-    gh: enum { not_checked, checking } = .not_checked,
 };
 
 /// The line doctor writes to a terminal's stderr while it waits on the
-/// network checks it started, such as `checking the configured provider, 3 MCP servers,
-/// and gh (up to 5 s)...`, or null when it started none. The caller owns it.
+/// network checks it started, such as `checking the configured provider and 3 MCP servers
+/// (up to 5 s)...`, or null when it started none. The caller owns it.
 pub fn waitNotice(alloc: Allocator, waiting: Waiting, deadline_ms: i64) Allocator.Error!?[]u8 {
-    var parts: std.ArrayList([]const u8) = .empty;
-    defer parts.deinit(alloc);
-    var server_text: ?[]u8 = null;
-    defer if (server_text) |text| alloc.free(text);
-    if (waiting.provider_catalog) try parts.append(alloc, provider_label);
-    if (waiting.mcp_servers > 0) {
-        server_text = try fmt_rt.allocPrint(alloc, "{d} MCP server{s}", .{ waiting.mcp_servers, if (waiting.mcp_servers == 1) "" else "s" });
-        try parts.append(alloc, server_text.?);
-    }
-    if (waiting.gh == .checking) try parts.append(alloc, "gh");
     const limit = seconds(deadline_ms);
-    const p = parts.items;
-    return switch (p.len) {
-        0 => null,
-        1 => try fmt_rt.allocPrint(alloc, "checking {s} (up to {d} s)...\n", .{ p[0], limit }),
-        2 => try fmt_rt.allocPrint(alloc, "checking {s} and {s} (up to {d} s)...\n", .{ p[0], p[1], limit }),
-        else => try fmt_rt.allocPrint(alloc, "checking {s}, {s}, and {s} (up to {d} s)...\n", .{ p[0], p[1], p[2], limit }),
-    };
+    if (waiting.mcp_servers == 0) {
+        if (!waiting.provider_catalog) return null;
+        return try fmt_rt.allocPrint(alloc, "checking {s} (up to {d} s)...\n", .{ provider_label, limit });
+    }
+    const plural = if (waiting.mcp_servers == 1) "" else "s";
+    if (!waiting.provider_catalog) return try fmt_rt.allocPrint(alloc, "checking {d} MCP server{s} (up to {d} s)...\n", .{ waiting.mcp_servers, plural, limit });
+    return try fmt_rt.allocPrint(alloc, "checking {s} and {d} MCP server{s} (up to {d} s)...\n", .{ provider_label, waiting.mcp_servers, plural, limit });
 }
 
 const provider_label = "the configured provider";
@@ -998,36 +952,6 @@ fn configFile(alloc: Allocator, s: mcp_runtime.Status) Allocator.Error![]u8 {
     };
 }
 
-/// The gh line, read after `wait`, from how `gh repo view --json url` ended:
-/// 0 when gh can use this repository, `gh_auth_required` when it needs a
-/// sign-in. gh's output is never read, since it can hold remote URLs and
-/// tokens; only its exit status is traced. Null `probe`: a signal ended the
-/// checks before gh started, and doctor does not report.
-pub fn ghCheck(checks: *std.ArrayList(Check), alloc: Allocator, probe: ?*const ProcessProbe, deadline_ms: i64) !void {
-    const p = probe orelse return;
-    const see_why = "run gh repo view to see why";
-    if (p.spawn_error) |err| {
-        const why = "fx pr --create and fx issue --create need it";
-        if (err == error.FileNotFound) {
-            return appendStaticFix(checks, alloc, .gh, .warn, try fmt_rt.allocPrint(alloc, "GitHub CLI not found on PATH; {s}", .{why}), "install gh from https://cli.github.com");
-        }
-        return appendStaticFix(checks, alloc, .gh, .warn, try alloc.print("GitHub CLI could not start ({f}); {s}", .{ error_words.of(err), why }), "gh --version");
-    }
-    if (p.stopped.load(.acquire)) {
-        return appendStaticFix(checks, alloc, .gh, .warn, try fmt_rt.allocPrint(alloc, "gh repo view did not answer in {d} s", .{seconds(deadline_ms)}), see_why);
-    }
-    const term = p.term orelse return appendStaticFix(checks, alloc, .gh, .warn, try alloc.dupe(u8, "gh repo view gave no result"), see_why);
-    debug_trace.logf("doctor", "gh repo view ended {f}", .{term});
-    switch (term) {
-        .exited => |code| switch (code) {
-            0 => try appendCheck(checks, alloc, .gh, .ok, try alloc.dupe(u8, "gh can use this repository"), null),
-            gh_auth_required => try appendStaticFix(checks, alloc, .gh, .warn, try alloc.dupe(u8, "gh is not signed in for this repository"), "gh auth login"),
-            else => try appendStaticFix(checks, alloc, .gh, .warn, try alloc.dupe(u8, "gh could not use this repository"), see_why),
-        },
-        else => try appendStaticFix(checks, alloc, .gh, .warn, try alloc.print("gh repo view ended early ({f})", .{term}), see_why),
-    }
-}
-
 fn freeChecks(alloc: Allocator, checks: *std.ArrayList(Check)) void {
     for (checks.items) |*entry| entry.deinit(alloc);
     checks.deinit(alloc);
@@ -1150,7 +1074,6 @@ test "a terminal hang-up ends doctor's wait long before its deadline and starts 
     const far = io_mod.milliTimestamp() + 60_000;
     var servers = try startServerChildren(alloc, &waiters, &processes, &queued, "/nonexistent/fx", far, 60_000, 4, &hung_up);
     try std.testing.expectEqual(@as(usize, 0), servers.next);
-    try std.testing.expect(try startGh(alloc, &waiters, &processes, &hung_up) == null);
     const started = io_mod.milliTimestamp();
     // No signal came, so wait returns none.
     try std.testing.expect(wait(far, &probe, processes.items, &waiters, &servers, &hung_up) == null);
@@ -1562,29 +1485,6 @@ test "the provider and model checks that run out of memory at any allocation lea
     try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, checkEveryCatalogOutcome, .{});
 }
 
-fn checkEveryGhOutcome(alloc: Allocator) !void {
-    var not_found: ProcessProbe = .{ .name = "gh", .spawn_error = error.FileNotFound };
-    var cannot_start: ProcessProbe = .{ .name = "gh", .spawn_error = error.AccessDenied };
-    var slow: ProcessProbe = .{ .name = "gh" };
-    slow.stopped.store(true, .release);
-    var no_result: ProcessProbe = .{ .name = "gh" };
-    var signalled: ProcessProbe = .{ .name = "gh", .term = .{ .signal = .SEGV } };
-    var usable: ProcessProbe = .{ .name = "gh", .term = .{ .exited = 0 } };
-    var signed_out: ProcessProbe = .{ .name = "gh", .term = .{ .exited = gh_auth_required } };
-    var other: ProcessProbe = .{ .name = "gh", .term = .{ .exited = 1 } };
-    for ([_]*ProcessProbe{ &not_found, &cannot_start, &slow, &no_result, &signalled, &usable, &signed_out, &other }) |probe| {
-        var checks: std.ArrayList(Check) = .empty;
-        defer freeChecks(alloc, &checks);
-        try ghCheck(&checks, alloc, probe, 5_000);
-        try std.testing.expectEqual(@as(usize, 1), checks.items.len);
-    }
-}
-
-test "the gh check that runs out of memory at any allocation leaks nothing, however gh ended" {
-    const testing_allocator = @import("../shared/testing_allocator.zig");
-    try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, checkEveryGhOutcome, .{});
-}
-
 test "a check fx could not start says why in words, not by the error's name" {
     const alloc = std.testing.allocator;
     var checks: std.ArrayList(Check) = .empty;
@@ -1595,8 +1495,6 @@ test "a check fx could not start says why in words, not by the error's name" {
     defer results.deinit(alloc);
     var server: ProcessProbe = .{ .name = "server", .spawn_error = error.AccessDenied };
     try serverChildChecks(&checks, &results, alloc, &.{&server}, 5_000);
-    var gh: ProcessProbe = .{ .name = "gh", .spawn_error = error.AccessDenied };
-    try ghCheck(&checks, alloc, &gh, 5_000);
 
     var found: usize = 0;
     for (checks.items) |check| {
@@ -1606,9 +1504,8 @@ test "a check fx could not start says why in words, not by the error's name" {
             found += 1;
         }
         if (std.mem.eql(u8, check.detail, "server could not be checked: fx could not start a check (access was denied)")) found += 1;
-        if (std.mem.startsWith(u8, check.detail, "GitHub CLI could not start (access was denied); ")) found += 1;
     }
-    try std.testing.expectEqual(@as(usize, 3), found);
+    try std.testing.expectEqual(@as(usize, 2), found);
 }
 
 test "doctor knows every status word that fx mcp list and show can write" {
@@ -1789,7 +1686,6 @@ test "an ending signal during the fan-out stops what started, starts nothing mor
     var servers = try startServerChildren(alloc, &waiters, &processes, &later, "/nonexistent/fx", io_mod.milliTimestamp() + 60_000, 60_000, 4, &terminal_open);
     servers_opt = &servers;
     try std.testing.expectEqual(@as(usize, 0), servers.next);
-    try std.testing.expect(try startGh(alloc, &waiters, &processes, &terminal_open) == null);
     const started = io_mod.milliTimestamp();
     const first_pids = [_]std.posix.pid_t{first.pid};
     var watchdog: StopWatchdog = .{ .pids = &first_pids };
@@ -1980,7 +1876,7 @@ test "a queued check needs a share of the limit left to start, and one too late 
     }
 }
 
-test "a signal drops each queued check with a trace line, and gh is never started" {
+test "a signal drops each queued check with a trace line" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.heap.c_allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -1995,7 +1891,6 @@ test "a signal drops each queued check with a trace line, and gh is never starte
     var servers: ServerChecks = .{ .probes = processes.items, .cap = 4 };
     // The handler's whole work, as if the signal reached it before any start.
     recordStopSignal(.TERM);
-    try std.testing.expect(try startGh(alloc, &waiters, &processes, &terminal_open) == null);
     try std.testing.expectEqual(std.posix.SIG.TERM, wait(io_mod.milliTimestamp() + 60_000, null, processes.items, &waiters, &servers, &terminal_open).?);
     const trace = try readTraceForTest(alloc, tmp);
     for (names, processes.items) |name, p| {
@@ -2004,7 +1899,6 @@ test "a signal drops each queued check with a trace line, and gh is never starte
         const line = try alloc.print("check {s} was never started, since doctor got a signal first; dropping it", .{name});
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, line));
     }
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, "check gh was never started, since doctor got a signal first"));
     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, trace, "starting check"));
 }
 
@@ -2025,49 +1919,13 @@ test "a check the limit cuts says how long it ran, not the whole limit" {
     try std.testing.expectEqual(ServerResult.Connection.timed_out, results.items[0].connection);
 }
 
-test "the gh line reads only how gh repo view ended" {
-    const alloc = std.testing.allocator;
-    var ok: ProcessProbe = .{ .name = "gh", .term = .{ .exited = 0 } };
-    var signed_out: ProcessProbe = .{ .name = "gh", .term = .{ .exited = gh_auth_required } };
-    var failed: ProcessProbe = .{ .name = "gh", .term = .{ .exited = 1 } };
-    var crashed: ProcessProbe = .{ .name = "gh", .term = .{ .signal = .SEGV } };
-    var late: ProcessProbe = .{ .name = "gh" };
-    late.stopped.store(true, .release);
-    var missing: ProcessProbe = .{ .name = "gh", .spawn_error = error.FileNotFound, .done = .init(true) };
-    var lost: ProcessProbe = .{ .name = "gh" };
-    const see_why = "run gh repo view to see why";
-    const Case = struct { probe: *const ProcessProbe, status: CheckStatus, detail: []const u8, fix: ?[]const u8 };
-    for ([_]Case{
-        .{ .probe = &ok, .status = .ok, .detail = "gh can use this repository", .fix = null },
-        .{ .probe = &signed_out, .status = .warn, .detail = "gh is not signed in for this repository", .fix = "gh auth login" },
-        .{ .probe = &failed, .status = .warn, .detail = "gh could not use this repository", .fix = see_why },
-        .{ .probe = &crashed, .status = .warn, .detail = "gh repo view ended early (terminated with signal SEGV)", .fix = see_why },
-        .{ .probe = &late, .status = .warn, .detail = "gh repo view did not answer in 5 s", .fix = see_why },
-        .{ .probe = &missing, .status = .warn, .detail = "GitHub CLI not found on PATH; fx pr --create and fx issue --create need it", .fix = "install gh from https://cli.github.com" },
-        .{ .probe = &lost, .status = .warn, .detail = "gh repo view gave no result", .fix = see_why },
-    }) |case| {
-        var checks: std.ArrayList(Check) = .empty;
-        defer freeChecks(alloc, &checks);
-        try ghCheck(&checks, alloc, case.probe, 5_000);
-        try std.testing.expectEqual(@as(usize, 1), checks.items.len);
-        try std.testing.expectEqual(case.status, checks.items[0].status);
-        try std.testing.expectEqualStrings(case.detail, checks.items[0].detail);
-        if (case.fix) |fix| try std.testing.expectEqualStrings(fix, checks.items[0].fix.?) else try std.testing.expect(checks.items[0].fix == null);
-    }
-    // gh never started, because a signal came first: no line.
-    var checks: std.ArrayList(Check) = .empty;
-    defer freeChecks(alloc, &checks);
-    try ghCheck(&checks, alloc, null, 5_000);
-    try std.testing.expectEqual(@as(usize, 0), checks.items.len);
-}
-
 test "the wait notice names each network check doctor started and the limit" {
     const alloc = std.testing.allocator;
     const Case = struct { waiting: Waiting, want: ?[]const u8 };
     for ([_]Case{
-        .{ .waiting = .{ .provider_catalog = true, .mcp_servers = 3, .gh = .checking }, .want = "checking the configured provider, 3 MCP servers, and gh (up to 5 s)...\n" },
+        .{ .waiting = .{ .provider_catalog = true, .mcp_servers = 3 }, .want = "checking the configured provider and 3 MCP servers (up to 5 s)...\n" },
         .{ .waiting = .{ .mcp_servers = 1 }, .want = "checking 1 MCP server (up to 5 s)...\n" },
-        .{ .waiting = .{ .provider_catalog = true, .gh = .checking }, .want = "checking the configured provider and gh (up to 5 s)...\n" },
+        .{ .waiting = .{ .provider_catalog = true }, .want = "checking the configured provider (up to 5 s)...\n" },
         .{ .waiting = .{}, .want = null },
     }) |case| {
         const notice = try waitNotice(alloc, case.waiting, 5_000);

@@ -107,7 +107,7 @@ const gateway_provider = @import("core/gateway/gateway_provider.zig");
 const provider_set = @import("core/gateway/provider_set.zig");
 const model_catalog = @import("core/gateway/model_catalog.zig");
 const agent_stream_provider = @import("core/agent/stream_provider.zig");
-const builtin_hooks = @import("builtins/hooks.zig");
+const notification_hooks = @import("builtins/hooks/notifications.zig");
 const builtin_mcp = @import("builtins/mcp.zig");
 const builtin_modes = @import("builtins/modes.zig");
 const builtin_skills = @import("builtins/skills.zig");
@@ -422,9 +422,8 @@ const App = struct {
     const InputSubmitRuntime = input_submit_runtime.SubmitRuntime(Self);
     const NotificationAppRuntime = app_notification_runtime.Runtime(
         Self,
-        builtin_hooks.notifications.provider(Self),
+        notification_hooks.provider(Self),
     );
-    const HerdrAppRuntime = builtin_hooks.Runtime(Self);
     const RenderAppRuntime = app_render_runtime.Runtime(Self);
     const SessionAppRuntime = app_session_runtime.Runtime(Self);
     const WorkerAppRuntime = app_worker_runtime.Runtime(Self);
@@ -654,8 +653,7 @@ const App = struct {
     lifecycle_view: hooks.RuntimeView = hooks.RuntimeView.empty(),
     /// The user's hooks runtime for this process, or null when hooks are off.
     user_hooks: ?hooks_host.Runtime = null,
-    notifications: builtin_hooks.notifications.State = .{},
-    herdr: builtin_hooks.Client = .{},
+    notifications: notification_hooks.State = .{},
     program_status: ui_program_status.Reporter = .{},
     terminal_progress: ui_terminal_progress.Reporter = .{},
     /// Where tool images go for the terminal to draw them, when
@@ -979,9 +977,7 @@ const App = struct {
     }
 
     pub fn configureNotifications(self: *App, agent: *agents.Agent) !void {
-        // Register herdr hooks before NotificationAppRuntime.configure freezes
-        // the lifecycle runtime (its call to freeze() is the sole freeze site).
-        try HerdrAppRuntime.configure(self, SessionAppRuntime.activeSessionId(agent));
+        _ = agent;
         try NotificationAppRuntime.configure(self);
     }
 
@@ -1192,16 +1188,6 @@ const App = struct {
         NotificationAppRuntime.playMaxCue(self, .toggle);
     }
 
-    /// What the busiest open agent is doing, for herdr's pane state.
-    pub fn agentsBusiest(self: *App) app_agents_runtime.Busiest {
-        return AgentsAppRuntime.busiest(self);
-    }
-
-    /// Whether any agent's turn began or went on since the last call.
-    pub fn agentsBeganWork(self: *App) bool {
-        return AgentsAppRuntime.takeBeganWork(self);
-    }
-
     /// An agent other than the one on screen that waits for the user, which
     /// an upgrade's restart must not stop. Its name may use `buf`.
     pub fn needsUserElsewhere(self: *App, buf: []u8) ?app_agents_runtime.BusyAgent {
@@ -1361,8 +1347,6 @@ const App = struct {
         // process.
         self.auth.leaveProviderPreparationForExit();
         self.auth.leavePromptRefreshesForExit();
-        // Client.deinit releases the herdr pane (clear agent + label) when enabled.
-        self.herdr.deinit();
         self.stopStream(main_agent);
         main_agent.worker.requestShutdown();
         SessionAppRuntime.requestPersistenceShutdown(main_agent);
@@ -1505,8 +1489,6 @@ const App = struct {
         const was_interactive = self.holdsTerminal();
         shutdown_trace.begin("stream_stop");
         self.auth.stopProviderPreparation();
-        // Client.deinit releases the herdr pane (clear agent + label) when enabled.
-        self.herdr.deinit();
         self.stopStream(main_agent);
 
         shutdown_trace.begin("background_stops");
@@ -1893,7 +1875,6 @@ const App = struct {
             .animation_visible = self.shell.render_requests.animation_visible,
             .pacer_pending = self.pacer.hasPending(),
             .agent_active = self.anyAgentLoopActive(),
-            .herdr_pending = self.herdr.hasQueuedReports(),
             .input_pending = self.terminal_input_runtime.hasPendingTerminalInput() or
                 self.terminal_input_runtime.native_clear_probe.active() or
                 InputAppRuntime.terminalPasteActive(self),
@@ -4506,8 +4487,6 @@ const App = struct {
         AgentsAppRuntime.lendPrompt(self);
         AgentsAppRuntime.announceUnansweredApprovals(self);
         AgentsAppRuntime.reportSubagentStatus(self);
-        HerdrAppRuntime.reconcile(self);
-        self.herdr.advance();
         SessionAppRuntime.reportProgramResume(self);
         SessionAppRuntime.noticeRexRule(self);
         // Last: a picker that ended with no key, such as one whose agent
@@ -8406,6 +8385,7 @@ test {
     _ = @import("core/workspace/output_limit_metrics.zig");
     _ = @import("core/workspace/workspace_access.zig");
     _ = @import("core/workspace/tool_call_metrics.zig");
+    _ = @import("core/workspace/git_context.zig");
     _ = @import("core/workspace/workspace_commands.zig");
     _ = @import("core/workspace/auto_review_metrics.zig");
     _ = @import("core/app/app_workspace_runtime.zig");
@@ -8455,7 +8435,6 @@ test {
     _ = @import("core/cli/cli_replay.zig");
     _ = @import("core/cli/cli_surface.zig");
     _ = @import("core/cli/hook_verbs.zig");
-    _ = @import("core/slack/install.zig");
     _ = @import("core/workspace/change_tracker.zig");
     _ = @import("core/shared/base64_decode.zig");
     _ = @import("core/shared/collections.zig");
@@ -8473,7 +8452,6 @@ test {
     _ = @import("builtins/context.zig");
     _ = @import("builtins/gateway.zig");
     _ = @import("builtins/gateway/typesafe_permission_reviewer.zig");
-    _ = @import("builtins/hooks.zig");
     _ = @import("core/shared/child_wait.zig");
     _ = @import("core/shared/tls_roots.zig");
     _ = @import("core/shared/debug_trace.zig");
@@ -8543,9 +8521,6 @@ test {
     _ = @import("gateway/chat_completions.zig");
     _ = @import("gateway/configured_transport.zig");
     _ = @import("gateway/catalog_fetch_failure.zig");
-    _ = @import("core/github/git_context.zig");
-    _ = @import("core/github/github_publish.zig");
-    _ = @import("core/github/github_workflows.zig");
     _ = @import("core/hosts/host.zig");
     _ = @import("core/hosts/native_keychain_reply_tests.zig");
     _ = @import("core/hosts/native.zig");
@@ -8699,7 +8674,7 @@ test {
     _ = @import("gateway/host_chat_completions.zig");
 }
 
-test "the busiest agent wins herdr's state: an approval over work, work over idle, and a closed first instance not at all" {
+test "the busiest agent wins:  an approval over work, work over idle, and a closed first instance not at all" {
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
     defer app.shell.deinit(alloc);
@@ -8720,7 +8695,7 @@ test "the busiest agent wins herdr's state: an approval over work, work over idl
     asking.agent.approval_prompt.clear(alloc);
     try std.testing.expectEqual(Busiest.working, runtime.busiest(&app));
 
-    // A turn that ended unseen leaves its agent idle for herdr.
+    // A turn that ended unseen leaves its agent idle.
     working.agent.worker.worker_processing = false;
     working.agent.finished_unseen = true;
     try std.testing.expectEqual(Busiest.idle, runtime.busiest(&app));
