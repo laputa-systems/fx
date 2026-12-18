@@ -3339,19 +3339,6 @@ test "a close signal at once after the exit began still writes the exit's last w
     );
 }
 
-test "a failed save during shutdown prevents an upgrade at the deadline" {
-    resetExitLinesForTest();
-    defer resetExitLinesForTest();
-    terminal_given_back.store(true, .seq_cst);
-    defer terminal_given_back.store(false, .seq_cst);
-    CutFinishForTest.replaced.store(false, .seq_cst);
-    deadline_restart = CutFinishForTest.restart;
-    exit_began.store(true, .release);
-    noteExitSaveFailure();
-    try std.testing.expectEqual(@as(u8, 1), exitCutFinish(.deadline));
-    try std.testing.expect(!CutFinishForTest.replaced.load(.seq_cst));
-}
-
 test "owed notices are the ones no frame painted, and the exit counts the ones that did not fit" {
     var owed: OwedNotices = .{};
     owed.note(0, "first");

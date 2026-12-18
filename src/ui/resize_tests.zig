@@ -9785,7 +9785,7 @@ test "long transcript picker filtering keeps footer anchored and close releases 
     try std.testing.expect(open_footer_top < idle_footer_top);
 
     input.inputResetState().clearCurrent(alloc);
-    try input.edit_state.input.appendSlice(alloc, "/fe");
+    try input.edit_state.input.appendSlice(alloc, "/re");
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
     try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
@@ -9797,7 +9797,7 @@ test "long transcript picker filtering keeps footer anchored and close releases 
     try h.shell.writeTranscript(
         alloc,
         &h.metrics,
-        "┃ /login\n\n",
+        "┃ /help\n\n",
         true,
     );
     h.frame_redraw = true;
@@ -9812,7 +9812,7 @@ test "long transcript picker filtering keeps footer anchored and close releases 
         h.shell.last_visible_transcript_last_row + 2,
         h.shell.committed_frame_layout.footer_area.top,
     );
-    try expectGridRowCount(&h, "┃ /login", 1);
+    try expectGridRowCount(&h, "┃ /help", 1);
 
     h.shell.terminal_reset_pending = true;
     try h.shell.writeNotice(
@@ -9821,14 +9821,14 @@ test "long transcript picker filtering keeps footer anchored and close releases 
         .{
             .topic = "auth",
             .tone = .information,
-            .body = "Starting Vercel sign-in",
+            .body = "Starting provider check",
         },
         true,
     );
     h.frame_redraw = true;
     try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
     try h.flush();
-    try expectGridContains(&h, "Starting Vercel sign-in");
+    try expectGridContains(&h, "Starting provider check");
 }
 
 test "picker growth advances history while shrink and dismissal do not" {
@@ -9927,7 +9927,7 @@ test "slash main page renders title categories selection and a more row" {
     try expectGridNotContains(&h, "Commands ");
     try expectGridContains(&h, "commands");
     try expectGridNotContains(&h, "type to filter");
-    try expectGridContains(&h, "↓ 41 more");
+    try expectGridContains(&h, "↓ 34 more");
     try expectGridContains(&h, "/help");
     try expectGridContains(&h, "General");
     try expectGridContains(&h, "↑↓ navigate     enter use     esc close");
@@ -9936,7 +9936,7 @@ test "slash main page renders title categories selection and a more row" {
     h.frame_redraw = true;
     try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
     try h.flush();
-    try expectGridContains(&h, "↓ 39 more");
+    try expectGridContains(&h, "↓ 32 more");
 
     input.inputResetState().clearCurrent(alloc);
     try input.edit_state.input.appendSlice(alloc, "/permissions ");

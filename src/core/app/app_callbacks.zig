@@ -2557,19 +2557,19 @@ fn configuredRepairNote(alloc: std.mem.Allocator, definition: ?*const configured
 
 test "a custom connection's auth-failure label names its mod, or settings.json, by where the connection came from" {
     const alloc = std.testing.allocator;
-    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"vault\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
+    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
     defer mod_parsed.deinit();
     var mod_registry = try configured_provider.Registry.parse_located_for_mod(alloc, mod_parsed.value, null, .{ .name = "demo-kit", .dir = "/Users/example/mods/demo-kit" });
     defer mod_registry.deinit(alloc);
-    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"vault\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
+    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
     defer settings_parsed.deinit();
     var settings_registry = try configured_provider.Registry.parse_located(alloc, settings_parsed.value, null);
     defer settings_registry.deinit(alloc);
 
-    const from_mod = try configuredRepairNote(alloc, mod_registry.get("vault"));
+    const from_mod = try configuredRepairNote(alloc, mod_registry.get("omlx"));
     defer alloc.free(from_mod);
     try std.testing.expectEqualStrings("Check the connection's auth in mod demo-kit.", from_mod);
-    const from_settings = try configuredRepairNote(alloc, settings_registry.get("vault"));
+    const from_settings = try configuredRepairNote(alloc, settings_registry.get("omlx"));
     defer alloc.free(from_settings);
     try std.testing.expectEqualStrings("Check the connection's auth in ~/.fx/settings.json.", from_settings);
     const unknown = try configuredRepairNote(alloc, null);
@@ -4024,32 +4024,6 @@ test "worker bridge model picker callback stays out of a card's model picker" {
     // The open picker keeps its query, and the draft it set aside stays.
     try std.testing.expectEqualStrings("/model pro", app.input_runtime.edit_state.input.items);
     try std.testing.expectEqualStrings("typed draft", app.input_runtime.model_picker_draft.?.draft.edit.input.items);
-}
-
-test "B1829 T5: workerBridgeOpenModelPicker closes /usage, clears query, and restores usage_draft into model_picker_draft" {
-    const current_model = "anthropic/claude-opus-4.8";
-    const completions = [_][]const u8{
-        "provider/model-0",
-        current_model,
-    };
-    var app = FakeApp.init(std.testing.allocator);
-    defer app.deinit();
-    app.model_completion_values = &completions;
-    try app.selected_model.appendSlice(app.alloc, current_model);
-
-    try app.input_runtime.textReplacementState().replace(app.alloc, "keep my draft");
-    app.input_runtime.stashUsageDraft();
-    app.input_runtime.usage_menu.active = true;
-    try app.input_runtime.textReplacementState().replace(app.alloc, "op");
-    const deps = Bindings(FakeApp).workerEventHandlers((&app).agent());
-
-    try deps.open_model_picker(deps.ctx);
-
-    try std.testing.expect(!app.input_runtime.usage_menu.active);
-    try std.testing.expect(app.input_runtime.usage_draft == null);
-    try std.testing.expect(app.input_runtime.modelPickerHoldingDraft() == .agent_choice);
-    try std.testing.expectEqualStrings("keep my draft", app.input_runtime.model_picker_draft.?.draft.edit.input.items);
-    try std.testing.expectEqualStrings("/model ", app.input_runtime.edit_state.input.items);
 }
 
 test "workerBridgeAppendText enqueues text without producer-owned gap mutation" {

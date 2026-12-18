@@ -1078,47 +1078,6 @@ test "terminal clipboard paste event fills an open API key field, and a non-code
     }
 }
 
-test "terminal clipboard listing on sign-in toggles code entry and syncs catalog menus after paste" {
-    const alloc = TestStd.testing.allocator;
-    var app = ClipboardTestFakeApp{ .alloc = alloc };
-    defer app.deinit();
-    app.attachWriteSink();
-    try enterTestSignIn(&app, true);
-
-    try deliverTestListing(&app, ":pw=c2VjcmV0MTIz", "text/plain");
-    try Runtime(ClipboardTestFakeApp).collectFacts(&app);
-
-    try TestStd.testing.expect(app.auth.signInCodeEntryActive());
-    try TestStd.testing.expectEqualStrings(
-        "\x1b]5522;type=read:pw=c2VjcmV0MTIz:name=UGFzdGUgZXZlbnQ=;dGV4dC9wbGFpbg==\x1b\\",
-        app.writtenBytes(),
-    );
-
-    deliverTestClipboardPacket(&app, "type=read:status=OK");
-    try deliverTestDataChunk(&app, "dGV4dC9wbGFpbg==", "auth-code-123");
-    deliverTestClipboardPacket(&app, "type=read:status=DONE");
-    try Runtime(ClipboardTestFakeApp).collectFacts(&app);
-
-    try TestStd.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-
-    // Also verify syncCatalogMenus runs after composer paste.
-    var sync_app = ClipboardTestFakeApp{ .alloc = alloc };
-    defer sync_app.deinit();
-    sync_app.attachWriteSink();
-    sync_app.input_runtime.settings_menu.open();
-    sync_app.input_runtime.settings_menu.selected_index = 3;
-
-    try deliverTestListing(&sync_app, ":pw=c2VjcmV0MTIz", "text/plain");
-    try Runtime(ClipboardTestFakeApp).collectFacts(&sync_app);
-    deliverTestClipboardPacket(&sync_app, "type=read:status=OK");
-    try deliverTestDataChunk(&sync_app, "dGV4dC9wbGFpbg==", "theme");
-    deliverTestClipboardPacket(&sync_app, "type=read:status=DONE");
-    try Runtime(ClipboardTestFakeApp).collectFacts(&sync_app);
-
-    try TestStd.testing.expectEqualStrings("theme", sync_app.input_runtime.edit_state.input.items);
-    try TestStd.testing.expectEqual(@as(usize, 0), sync_app.input_runtime.settings_menu.selected_index);
-}
-
 test "terminal clipboard empty listing shows notice and sends no request" {
     const alloc = TestStd.testing.allocator;
     var app = ClipboardTestFakeApp{ .alloc = alloc };

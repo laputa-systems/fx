@@ -500,13 +500,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 pending = &agent.submission.pending.?;
             }
 
-            if (comptime @hasDecl(App, "collectPendingTokenPass")) {
-                if (App.collectPendingTokenPass(app, agent) == .pending) {
-                    noteWait(pending, .checking_token_pass);
-                    return;
-                }
-            }
-
             if (comptime @hasDecl(App, "collectPendingSkillRefresh")) {
                 const readiness = App.collectPendingSkillRefresh(app, pending) catch |err| {
                     finishPendingSubmissionFailure(app, agent, err);
@@ -3046,7 +3039,6 @@ const PendingLifecycleFake = struct {
     } = .{},
     skill_refresh: enum { pending, current, failed } = .current,
     credential: CredentialReadiness = .current,
-    token_pass: enum { pending, current } = .current,
     skill_refresh_checks: usize = 0,
     /// The refreshes a prompt asked for itself, and the one that ran while the
     /// prompt was written, which the next installed prompt takes.
@@ -3136,10 +3128,6 @@ const PendingLifecycleFake = struct {
         // A check that passes chose a credential for the agent's own provider.
         if (self.credential == .current) self.credential_holds = true;
         return self.credential;
-    }
-
-    pub fn collectPendingTokenPass(self: *PendingLifecycleFake, _: anytype) @TypeOf(self.token_pass) {
-        return self.token_pass;
     }
 
     pub fn waitingPromptCredentialHolds(self: *PendingLifecycleFake, _: anytype, view: submission_state.PromptView) bool {
@@ -3862,17 +3850,15 @@ test "a waiting prompt says what it waits for at each step, and each wait starts
     try std.testing.expectEqual(PendingPhase.adopted, app.agent().submission.pending.?.phase);
     try std.testing.expectEqual(installed, app.agent().submission.wait().?);
 
-    const steps = [_]struct { credential: PendingLifecycleFake.CredentialReadiness, token_pass: @TypeOf(app.token_pass), skill_refresh: @TypeOf(app.skill_refresh), expected: wait.Name }{
-        .{ .credential = .{ .pending = .reading_keychain }, .token_pass = .current, .skill_refresh = .current, .expected = .reading_keychain },
-        .{ .credential = .{ .pending = .refreshing_sign_in }, .token_pass = .current, .skill_refresh = .current, .expected = .refreshing_sign_in },
-        .{ .credential = .{ .pending = .switching_provider }, .token_pass = .current, .skill_refresh = .current, .expected = .switching_provider },
-        .{ .credential = .current, .token_pass = .pending, .skill_refresh = .current, .expected = .checking_token_pass },
-        .{ .credential = .current, .token_pass = .current, .skill_refresh = .pending, .expected = .loading_skills },
+    const steps = [_]struct { credential: PendingLifecycleFake.CredentialReadiness, skill_refresh: @TypeOf(app.skill_refresh), expected: wait.Name }{
+        .{ .credential = .{ .pending = .reading_keychain }, .skill_refresh = .current, .expected = .reading_keychain },
+        .{ .credential = .{ .pending = .refreshing_sign_in }, .skill_refresh = .current, .expected = .refreshing_sign_in },
+        .{ .credential = .{ .pending = .switching_provider }, .skill_refresh = .current, .expected = .switching_provider },
+        .{ .credential = .current, .skill_refresh = .pending, .expected = .loading_skills },
     };
     var previous = installed;
     for (steps) |step| {
         app.credential = step.credential;
-        app.token_pass = step.token_pass;
         app.skill_refresh = step.skill_refresh;
         Runtime.collectPendingSubmissionFacts(&app, (&app).agent());
         try std.testing.expectEqual(PendingPhase.adopted, app.agent().submission.pending.?.phase);
@@ -3898,15 +3884,11 @@ test "a hidden prompt names the same waits as one on screen, and keeps its wait 
     var app = try pendingLifecycleFake(std.testing.allocator, 653);
     defer app.deinit();
     Runtime.noteCommittedFrame(&app, (&app).agent());
-    app.token_pass = .pending;
+    app.skill_refresh = .pending;
     Runtime.collectPendingSubmissionFacts(&app, (&app).agent());
     try std.testing.expect(app.agent().submission.pending.?.credential_admitted);
 
     // Off screen, each step it can take names its wait as it does on screen.
-    Runtime.collectHiddenPendingSubmissionFacts(&app, (&app).agent());
-    try std.testing.expectEqual(wait.Name.checking_token_pass, app.agent().submission.wait().?.name);
-    app.token_pass = .current;
-    app.skill_refresh = .pending;
     Runtime.collectHiddenPendingSubmissionFacts(&app, (&app).agent());
     const loading = app.agent().submission.wait().?;
     try std.testing.expectEqual(wait.Name.loading_skills, loading.name);
@@ -4177,25 +4159,6 @@ test "a held prompt's image snapshots go to the worker with it, and are deleted 
     dropped.agent().pending_images.clearRetainingCapacity();
     try std.testing.expectEqual(@as(usize, 2), Runtime.clearPendingSubmissionForSessionTransition(&dropped, (&dropped).agent()));
     try expectPendingSnapshotMissing(dropped_path);
-}
-
-test "a prompt that waited for a sign-in records that it went on" {
-    const Runtime = SubmitRuntime(PendingLifecycleFake);
-    sign_in_trace.reset();
-    defer sign_in_trace.reset();
-    var app = try pendingLifecycleFake(std.testing.allocator, 807);
-    defer app.deinit();
-    Runtime.noteCommittedFrame(&app, (&app).agent());
-    app.agent().submission.pending.?.phase = .awaiting_auth;
-
-    try std.testing.expect(Runtime.resumePendingPromptAfterAuth(&app, (&app).agent(), "auth_completion"));
-    try std.testing.expectEqual(PendingPhase.adopted, app.agent().submission.pending.?.phase);
-    var events: [1]sign_in_trace.Event = undefined;
-    try std.testing.expectEqual(@as(usize, 1), sign_in_trace.snapshot(&events));
-    try std.testing.expectEqualStrings("prompt", events[0].name());
-    try std.testing.expect(!events[0].failed);
-    try std.testing.expectEqualStrings("outcome=resumed screen=main turn_id=807 trigger=auth_completion", events[0].detail());
-    try std.testing.expect(Runtime.cancelPendingSubmission(&app, (&app).agent()));
 }
 
 /// A fake whose prompt has its frame and passed its credential check, and waits for its skill refresh.
