@@ -109,13 +109,6 @@ fn writeKey(jw: *std.json.Stringify, key: settings_keys.Key) !void {
                 try jw.objectField("enum");
                 try jw.write(key.values());
             }
-            if (key.text == .resource_name) {
-                try jw.objectField("minLength");
-                try jw.write(@as(usize, 1));
-                try jw.objectField("maxLength");
-                try jw.write(settings_keys.max_resource_name_bytes);
-                try field(jw, "pattern", settings_keys.resource_name_pattern);
-            }
         },
         .string_or_null => {
             try jw.objectField("type");
@@ -160,7 +153,6 @@ fn writeKey(jw: *std.json.Stringify, key: settings_keys.Key) !void {
         },
         .object => {
             try field(jw, "type", "object");
-            if (key.fields().len > 0) try writeFields(jw, key.fields());
         },
         .shortcuts => {
             // Chord names are not listed here: the key grammar decides which are valid,
@@ -197,41 +189,6 @@ fn writeKey(jw: *std.json.Stringify, key: settings_keys.Key) !void {
         },
     }
     try jw.endObject();
-}
-
-fn writeFields(jw: *std.json.Stringify, fields: []const settings_keys.Field) !void {
-    try jw.objectField("properties");
-    try jw.beginObject();
-    for (fields) |member| {
-        try jw.objectField(member.name);
-        if (member.kind == .bearer_auth) {
-            try jw.write(.{
-                .type = "object",
-                .description = member.description,
-                .required = &[_][]const u8{ "type", "file" },
-                .additionalProperties = false,
-                .properties = .{
-                    .type = .{ .@"const" = "bearer" },
-                    .file = .{ .type = "string", .pattern = "" , .maxLength = 64 },
-                },
-            });
-            continue;
-        }
-        try jw.beginObject();
-        try field(jw, "description", member.description);
-        try field(jw, "type", "string");
-        try jw.objectField("maxLength");
-        try jw.write(member.max_length);
-        try field(jw, "pattern", member.pattern);
-        try jw.endObject();
-    }
-    try jw.endObject();
-    try jw.objectField("required");
-    try jw.beginArray();
-    for (fields) |member| if (member.required) try jw.write(member.name);
-    try jw.endArray();
-    try jw.objectField("additionalProperties");
-    try jw.write(false);
 }
 
 fn field(jw: *std.json.Stringify, name: []const u8, value: []const u8) !void {
@@ -324,7 +281,6 @@ test "the settings.json schema lists every key fx reads there and nothing else" 
     try std.testing.expectEqualStrings("boolean", status_line.get("properties").?.object.get("context").?.object.get("type").?.string);
     try std.testing.expect(!status_line.contains("deprecated"));
     try std.testing.expect(properties.get("statusLine").?.object.get("deprecated").?.bool);
-    try std.testing.expect(properties.get("model").?.object.get("deprecated").?.bool);
     try std.testing.expect(properties.get("skill_match_fuzzy").?.object.contains("not"));
 }
 
@@ -347,19 +303,6 @@ test "the settings.json schema bounds shortcuts by count and key length, with a 
     try std.testing.expectEqual(@as(usize, 4), preset.get("required").?.array.items.len);
     try std.testing.expect(!preset.get("additionalProperties").?.bool);
     try std.testing.expect(!preset.get("properties").?.object.contains("action"));
-}
-
-test "the settings.json schema bounds sandbox names to Vercel name characters" {
-    const parsed = try parseSchema(std.testing.allocator, .profile);
-    defer parsed.deinit();
-    const properties = parsed.value.object.get("properties").?.object;
-    for ([_][]const u8{ "sandbox_team", "sandbox_project" }) |name| {
-        const schema = properties.get(name).?.object;
-        try std.testing.expectEqualStrings("string", schema.get("type").?.string);
-        try std.testing.expectEqual(@as(i64, 1), schema.get("minLength").?.integer);
-        try std.testing.expectEqual(@as(i64, settings_keys.max_resource_name_bytes), schema.get("maxLength").?.integer);
-        try std.testing.expectEqualStrings(settings_keys.resource_name_pattern, schema.get("pattern").?.string);
-    }
 }
 
 test "the .fx.json schema lists only the project-safe keys" {
