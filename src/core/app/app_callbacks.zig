@@ -602,6 +602,7 @@ pub fn Bindings(comptime App: type) type {
                 .record_tool_call_failed = agentRecordToolCallFailed,
                 .note_steering_replaced_request = agentNoteSteeringReplacedRequest,
                 .report_usage = agentReportUsage,
+                .report_latest_model_usage = agentReportLatestModelUsage,
                 .report_inner_tool_usage = agentReportInnerToolUsage,
                 .diff_marker_styles = .{
                     .added = ui_render.diff_added_marker_style,
@@ -1917,6 +1918,10 @@ pub fn Bindings(comptime App: type) type {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             if (usage.input_tokens) |input| agents.storeTotal(&agent.total_input_tokens, input);
             if (usage.output_tokens) |output| agents.storeTotal(&agent.total_output_tokens, output);
+        }
+
+        fn agentReportLatestModelUsage(ctx: *anyopaque, usage: types.Usage) void {
+            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             if (comptime agents.hasAgentField(App, "latest_cache_hit_encoded")) {
                 const encoded: u64 = if (usage.cacheHitTenths()) |hit| @as(u64, hit) + 1 else 0;
                 agents.storeTotal(&agent.latest_cache_hit_encoded, encoded);
@@ -2188,6 +2193,8 @@ pub fn Bindings(comptime App: type) type {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
             try app_session_runtime.Runtime(App).commitContextCompaction(app, agent, value.summary, value.active_prefix, value.retained_from);
+            // A pre-compaction prompt size is no longer current context.
+            agents.storeTotal(&agent.total_input_tokens, 0);
         }
 
         fn workerBridgeAppendHistoryTurn(ctx: *anyopaque, finished: types.FinishedPrompt) !app_worker_runtime.HistoryDelivery {

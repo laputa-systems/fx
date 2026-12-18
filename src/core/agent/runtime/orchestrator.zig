@@ -14506,6 +14506,7 @@ fn processQueuedPromptLoop(
                 }
                 agent.observeUsage(completion.usage);
                 recordReply(deps, &job, &completion.receipt());
+                if (deps.report_latest_model_usage) |report| report(deps.ctx, completion.usage);
                 armCacheWarming(deps, .{
                     .candidate = .{
                         .gateway_with_direct_credential = job.provider == .gateway and

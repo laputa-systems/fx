@@ -1117,6 +1117,7 @@ pub fn Runtime(comptime App: type) type {
 
             const waits = agents.waitsOf(agent);
             var statusline = buildStatuslineItems(app, agent, visible_capabilities);
+            if (pending_model != null) statusline.context_used = 0;
             if (comptime agents.hasAgentField(App, "routed_model")) {
                 if (pending_model == null) {
                     const shown_provider = provider_runtime.providerOf(app, agent);

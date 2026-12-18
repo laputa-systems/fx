@@ -1006,7 +1006,7 @@ pub fn resolveSettings(alloc: Allocator, state: *StartupState, detailed: *const 
         }
         state.provider_order = owned_order;
     }
-    state.statusline_context = settings.statusline_context orelse false;
+    state.statusline_context = settings.statusline_context orelse @import("fleet_profile.zig").enabled;
     state.statusline_session = settings.statusline_session orelse false;
     state.statusline_workspace = settings.statusline_workspace orelse false;
     state.session_title_generation = settings.session_titles orelse true;
