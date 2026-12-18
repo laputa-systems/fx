@@ -1,5 +1,4 @@
 const std = @import("std");
-const build_options = @import("build_options");
 const io_mod = @import("../core/shared/io.zig");
 const hold_marker = @import("../core/shared/hold_marker.zig");
 
@@ -20,7 +19,6 @@ pub fn pauseBeforePermissionInsert() void {
 }
 
 pub fn noteReapBeforeJoin() void {
-    if (comptime build_options.libfx) return;
     const control = terminalControls() orelse permissionControls() orelse return;
     // The marker only tells a test that the reap came first, and nothing
     // waits here, so fx goes on when it cannot be written.
@@ -28,7 +26,6 @@ pub fn noteReapBeforeJoin() void {
 }
 
 fn pauseAt(maybe_control: ?Controls, marker: []const u8) void {
-    if (comptime build_options.libfx) return;
     const control = maybe_control orelse return;
     hold_marker.write(control.ready_path, marker) catch return;
     while (!pathExists(control.release_path)) {

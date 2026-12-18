@@ -13,21 +13,11 @@ const credentials = @import("../core/auth/credentials.zig");
 const secret = @import("../core/auth/secret.zig");
 const model_provider = @import("../core/config/model_provider.zig");
 const host = @import("../core/hosts/host.zig");
-const host_target = @import("../core/hosts/target.zig");
 const session_title_generation = @import("../core/session/session_title_generation.zig");
 const session_display_metadata = @import("../core/session/session_display_metadata.zig");
 const token_pass_team = @import("../core/gateway/token_pass_team.zig");
-const js_host_tools = if (host_target.is_wasm)
-    @import("../core/hosts/js_host_tools.zig")
-else
-    struct {};
-const js_host_steering = if (host_target.is_wasm)
-    @import("../core/hosts/js_host_steering.zig")
-else
-    struct {};
 const io_mod = @import("../core/shared/io.zig");
 const select_watch = @import("../core/shared/select_watch.zig");
-const host_attachments = @import("../core/hosts/host_attachments.zig");
 const image_attachments = @import("../core/images/image_attachments.zig");
 const image_data = @import("../core/images/image_data.zig");
 const jsonrpc = @import("jsonrpc.zig");
@@ -48,7 +38,6 @@ const catalog_state = @import("../core/mcp/catalog_state.zig");
 const mcp_elicitation = @import("../core/mcp/elicitation.zig");
 const question_form = @import("../core/agent/question_form.zig");
 const mrtr = @import("../core/mcp/mrtr.zig");
-const mcp_tools = @import("../core/mcp/features/tools.zig");
 const permission_auto_classifier = @import("../core/permissions/auto_classifier.zig");
 const auto_classifier_context = @import("../core/permissions/auto_classifier_context.zig");
 const permissions = @import("../core/permissions/permissions.zig");
@@ -65,7 +54,6 @@ const session_callbacks = @import("../core/agent/runtime/session_callbacks.zig")
 const compaction_activity = @import("../core/output/compaction_activity.zig");
 const activity_status = @import("../core/output/activity_status.zig");
 const turn_capture = @import("../core/workspace/turn_capture.zig");
-const libfx_steering = @import("libfx_steering.zig");
 const session_child_store = @import("../core/session/session_child_store.zig");
 const result_store = @import("../core/session/result_store.zig");
 const session_runtime = @import("../core/session/session.zig");
@@ -113,7 +101,7 @@ const recovery_rules = @import("../core/recovery/recovery.zig");
 const worker_runtime = @import("../core/agent/worker_runtime.zig");
 const AgentTurnSettings = worker_runtime.AgentTurnSettings;
 const agent_stream_provider = @import("../core/agent/stream_provider.zig");
-const libfx_hooks = @import("libfx_hooks.zig");
+const observer_mod = @import("observer_hooks.zig");
 const runtime_gateway_step = @import("../core/agent/runtime/gateway_step.zig");
 
 const Allocator = std.mem.Allocator;
@@ -156,46 +144,8 @@ fn promptInputFailure(err: anyerror) anyerror!TerminalOutcome {
             .code = ErrorCode.invalid_params,
             .message = "Image prompt exceeds size limit",
         } },
-        error.PromptImagesTooLarge => .{ .rpc_error = .{
-            .code = ErrorCode.invalid_params,
-            .message = "Prompt images exceed the libfx limit",
-        } },
         else => err,
     };
-}
-
-/// Whether `images` fit one libfx prompt: at most
-/// `image_attachments.max_libfx_prompt_images` of them, holding at most
-/// `max_libfx_prompt_images_bytes` together. An open stages its open turn's
-/// images on top of the session's image window, and counts on this.
-fn fitsLibfxPrompt(images: []const PendingPromptImage) bool {
-    if (images.len > image_attachments.max_libfx_prompt_images) return false;
-    var bytes: usize = 0;
-    for (images) |image| bytes += image.bytes.len;
-    return bytes <= image_attachments.max_libfx_prompt_images_bytes;
-}
-
-test "a libfx prompt holds at most its limit of images and image bytes" {
-    const alloc = std.testing.allocator;
-    var media_type = "image/png".*;
-    var byte: [1]u8 = .{0x89};
-    var images: [image_attachments.max_libfx_prompt_images + 1]PendingPromptImage = @splat(.{ .id = 1, .bytes = &byte, .media_type = &media_type });
-    try std.testing.expect(fitsLibfxPrompt(images[0..image_attachments.max_libfx_prompt_images]));
-    try std.testing.expect(!fitsLibfxPrompt(&images));
-    // Reference-only images count toward the number too.
-    var references = images;
-    for (&references) |*image| image.bytes = &.{};
-    try std.testing.expect(!fitsLibfxPrompt(&references));
-
-    const bytes = try alloc.alloc(u8, image_attachments.max_libfx_prompt_images_bytes + 1);
-    defer alloc.free(bytes);
-    const exact = [_]PendingPromptImage{.{ .id = 1, .bytes = bytes[1..], .media_type = &media_type }};
-    try std.testing.expect(fitsLibfxPrompt(&exact));
-    const over = [_]PendingPromptImage{
-        .{ .id = 1, .bytes = bytes[0..1024], .media_type = &media_type },
-        .{ .id = 2, .bytes = bytes[1024..], .media_type = &media_type },
-    };
-    try std.testing.expect(!fitsLibfxPrompt(&over));
 }
 
 pub fn streamRejectionRpcError(err: anyerror) ?jsonrpc.RpcError {
@@ -233,12 +183,6 @@ fn promptExecutionFailure(err: anyerror) anyerror!TerminalOutcome {
     };
 }
 
-/// A yielded turn stays open in the journal for its host to resume; ending
-/// it would lose it (`tests/tla/recovery/Resume.tla` Relaunch).
-fn yieldedTurnStop(err: anyerror) ?TerminalOutcome {
-    return if (err == error.TurnYielded) .{ .stop_reason = .yielded } else null;
-}
-
 fn noInterruptedTurn() TerminalOutcome {
     return .{ .rpc_error = .{
         .code = ErrorCode.invalid_params,
@@ -252,20 +196,16 @@ const content_filter_refusal_text = "Blocked by the content filter. Change your 
 
 /// Whether a prompt that failed with `err` ends as refused: the content
 /// filter blocked the reply and every resend of it, so `fx acp` lets the
-/// user change the request, as the terminal does. libfx (`minimal_kernel`)
-/// keeps the failed turn (`tests/e2e/acp.test.ts` "content filter that
-/// blocks every resend ends the prompt as refused and leaves the server usable").
-fn refusesAfterContentFilter(err: anyerror, content_filter_blocked: bool, minimal_kernel: bool) bool {
-    return err == error.ModelError and content_filter_blocked and !minimal_kernel;
+/// user change the request, as the terminal does.
+fn refusesAfterContentFilter(err: anyerror, content_filter_blocked: bool) bool {
+    return err == error.ModelError and content_filter_blocked;
 }
 
-test "ACP refuses a prompt the content filter kept blocking only on fx acp" {
-    try std.testing.expect(refusesAfterContentFilter(error.ModelError, true, false));
-    // libfx keeps the failed turn.
-    try std.testing.expect(!refusesAfterContentFilter(error.ModelError, true, true));
+test "ACP refuses a prompt the content filter kept blocking" {
+    try std.testing.expect(refusesAfterContentFilter(error.ModelError, true));
     // A ModelError without the content filter's status is another failure.
-    try std.testing.expect(!refusesAfterContentFilter(error.ModelError, false, false));
-    try std.testing.expect(!refusesAfterContentFilter(error.OutOfMemory, true, false));
+    try std.testing.expect(!refusesAfterContentFilter(error.ModelError, false));
+    try std.testing.expect(!refusesAfterContentFilter(error.OutOfMemory, true));
 }
 
 /// Where an announced tool-call card stands. A card is open until ACP sends
@@ -557,8 +497,6 @@ const ModelRoute = struct {
 var prompt_turn_ids = std.atomic.Value(u64).init(0);
 
 fn nextPromptTurnId() u64 {
-    // WASM has no 64-bit atomics. A WASM host never runs remote setup (A4), so one id is enough.
-    if (comptime std_builtin.target.os.tag == .wasi) return 1;
     return prompt_turn_ids.fetchAdd(1, .seq_cst) + 1;
 }
 
@@ -618,14 +556,6 @@ const AcpContext = struct {
     captured_permission_mode: ?PermissionMode = null,
     current_prompt_input: ?*ParsedPromptInput = null,
     observer: ?*observation.Observer = null,
-    /// The web host's steering as this turn saw it: open at least once, and
-    /// closed by the turn itself at its finalizing boundary. Steering that
-    /// was open and that the host closed is the user's cancel; a host that
-    /// never opened steering cancels nothing this way.
-    saw_host_steering_open: bool = false,
-    closed_host_steering: bool = false,
-    /// The web core's model stream for this turn (`WebModelStream`).
-    web_model_stream: if (host_target.is_wasm) WebModelStream else void = undefined,
     /// The MCP host a subagent's turn uses, read once with its mode under the
     /// authority lock, since a reload that keeps the subagent running may set
     /// the session's host. Null for a prompt's own context: a reload joins
@@ -658,8 +588,6 @@ const AcpContext = struct {
 
     /// The MCP host this turn's tools and approvals use.
     fn mcpHost(self: *const AcpContext) ?*mcp_host.Host {
-        if (comptime host_target.is_wasm) return null;
-        if (!self.state.cfg.allowsAcpMcp()) return null;
         if (self.captured_mcp_host) |captured| return captured.host;
         const session = if (self.state.active_session) |*active| active else return null;
         return session.mcp_host;
@@ -874,7 +802,6 @@ const AcpContext = struct {
     }
 
     fn mcpToolIdentity(self: *AcpContext, arena: Allocator, name: []const u8) Allocator.Error!?catalog_state.ToolIdentity {
-        if (comptime host_target.is_wasm) return null;
         const h = self.mcpHost() orelse return null;
         return try h.catalog.toolIdentity(arena, name);
     }
@@ -1010,7 +937,6 @@ const AcpContext = struct {
         self: *AcpContext,
         tool_call_id: []const u8,
         outcome: types.ToolOutcome,
-        result: ?[]const u8,
     ) !void {
         const card = blk: {
             self.published_tool_calls_mutex.lockUncancelable(io_mod.getIo());
@@ -1022,10 +948,9 @@ const AcpContext = struct {
         if (card != .awaiting_provider_terminal) return;
         const status = providerTerminalStatus(outcome.kind) orelse return;
 
-        const detail = if (self.state.cfg.minimalKernel()) result else null;
         switch (status) {
-            .completed => try self.sendToolCallCompletedWithCommandResult(tool_call_id, detail orelse "Web search completed", null),
-            .failed => try self.sendToolCallErrorWithCommandResult(tool_call_id, detail orelse "Web search failed", null),
+            .completed => try self.sendToolCallCompletedWithCommandResult(tool_call_id, "Web search completed", null),
+            .failed => try self.sendToolCallErrorWithCommandResult(tool_call_id, "Web search failed", null),
             .pending, .in_progress => unreachable,
         }
     }
@@ -1322,7 +1247,7 @@ const AcpContext = struct {
         var tc: tool_runtime.Context = .{
             .observer = self.observer,
             .workspace_root = self.state.workspace_root,
-            .sandbox_policy = if (comptime !host_target.is_wasm) self.state.sandbox_policy else null,
+            .sandbox_policy = self.state.sandbox_policy,
             .access_scope = self.state.workspace_access.scope(self.state.workspace_root),
             .ignored_list_entries = self.state.cfg.ignored_list_entries,
             .max_list_entries = self.state.cfg.max_list_entries,
@@ -1349,7 +1274,6 @@ const AcpContext = struct {
             .permission_grants = permission_grants,
             .permission_rules = session.permission_rules,
             .tool_registry = self.toolRegistry(),
-            .host_tool_provider = hostToolProvider(self.state),
             .permission_reviewer_provider = self.state.cfg.provider_set.select(route.provider).permission_reviewer,
             .usage_sink = .{ .context = @ptrCast(self), .record_fn = SessionCallbacks.replyUsage },
             .auto_classifier = self.auto_classifier,
@@ -1368,7 +1292,7 @@ const AcpContext = struct {
             .cancel_flag = &session.cancel_flag,
             .session = &session.session_rt,
             .session_allocator = self.alloc,
-            .skills_dir = if (!self.state.cfg.minimalKernel()) self.state.skills.dir else "",
+            .skills_dir = self.state.skills.dir,
             .context_limits = self.state.context_limits,
             .context_enabled = self.state.context_enabled,
             .context_registry = self.state.cfg.context_registry,
@@ -1402,9 +1326,7 @@ const AcpContext = struct {
             },
             .agent_trace = .{ .kind = .main },
         };
-        if (comptime !host_target.is_wasm) {
-            if (self.mcpHost()) |h| h.catalog.wire(&tc);
-        }
+        if (self.mcpHost()) |h| h.catalog.wire(&tc);
         // Main's own calls: a subagent's run lends its commands its own
         // agent (`subagent_agent_adapter`), and a bridge request's context,
         // which has a route of its own, starts no command.
@@ -1426,121 +1348,6 @@ fn activeToolSet(state: *const server.ServerState) tool_set_contract.ToolSet {
     return tool_call_presentation.activeToolSet(state);
 }
 
-/// Runs again, through the host, the calls of a resumed turn the host asked
-/// to run again, as the turn's tools run.
-const ResumeRerun = struct {
-    ctx: *AcpContext,
-    cancel_flag: *std.atomic.Value(bool),
-    max_result_bytes: usize,
-    call_ids: []const []const u8,
-
-    pub fn rerun(self: ResumeRerun, call: types.ToolCall) bool {
-        for (self.call_ids) |id| {
-            if (!std.mem.eql(u8, id, call.id)) continue;
-            const tool = self.ctx.toolRegistry().lookup(call.name) orelse return false;
-            return tool.executor_kind == .host and !tool.provider_executed;
-        }
-        return false;
-    }
-
-    /// Null when the turn is cancelled or handed off, or no host can run it.
-    /// The client sees the call start and end as it would the first time.
-    pub fn run(self: ResumeRerun, alloc: Allocator, call: types.ToolCall) !?tool_dispatch.ToolResult {
-        const provider = hostToolProvider(self.ctx.state) orelse return null;
-        var arena_state = std.heap.ArenaAllocator.init(alloc);
-        defer arena_state.deinit();
-        const acp_id = try pendingToolCallId(self.ctx, arena_state.allocator(), call);
-        if (self.ctx.observer) |observer| observer.emit(.{ .tool_start = .{ .call = call, .rerun = true } });
-        const outcome = provider.call(alloc, call.name, call.id, call.arguments_json, self.max_result_bytes, self.cancel_flag) catch |err| {
-            if (self.ctx.observer) |observer| observer.emit(.{ .tool_end = .{
-                .call = call,
-                .status = if (err == error.Cancelled) "cancelled" else "failure",
-                .error_name = @errorName(err),
-            } });
-            if (err == error.Cancelled) return null;
-            return err;
-        };
-        const failed = switch (outcome) {
-            .success => false,
-            .failure => true,
-            .rich => |content| content.is_error,
-        };
-        const text: []const u8 = switch (outcome) {
-            .success, .failure => |value| value,
-            .rich => |content| content.text,
-        };
-        if (self.ctx.observer) |observer| observer.emit(.{ .tool_end = .{
-            .call = call,
-            .status = if (failed) "failure" else "success",
-            .output = text,
-        } });
-        self.ctx.sendToolCallOutcome(acp_id, failed, text, null) catch |err| {
-            debug_trace.logf("session", "event=libfx_resume_rerun_result_unpublished call={s} err={s}", .{ call.id, @errorName(err) });
-        };
-        return outcome;
-    }
-};
-
-fn hostToolProvider(state: *server.ServerState) ?tool_dispatch.HostToolProvider {
-    if (state.host_tools.tools.len == 0) return null;
-    return .{
-        .context = @ptrCast(state),
-        .call_fn = callHostToolWithSchemaTypes,
-    };
-}
-
-/// Calls a host tool on this backend with `hostToolArguments`, so both
-/// backends send the same input.
-fn callHostToolWithSchemaTypes(
-    raw_state: *anyopaque,
-    alloc: Allocator,
-    name: []const u8,
-    call_id: []const u8,
-    arguments_json: []const u8,
-    max_result_bytes: usize,
-    cancel_flag: ?*std.atomic.Value(bool),
-) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-    const state: *server.ServerState = @ptrCast(@alignCast(raw_state));
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const sent = try hostToolArguments(arena_state.allocator(), state.host_tools.dynamic_tools, name, arguments_json);
-    if (comptime host_target.is_wasm) {
-        const result = js_host_tools.provider().call(alloc, name, call_id, sent, max_result_bytes, cancel_flag);
-        // The web core reads no ACP message while a host tool runs, so it
-        // learns of a user cancel when the call comes back cancelled: the
-        // cancel's journal mark goes now, before the turn's end.
-        if (result) |_| {} else |err| {
-            if (err == error.Cancelled and js_host_steering.state() == .closed) hearHostUserCancel(state);
-        }
-        return result;
-    }
-    return callHostTool(raw_state, alloc, name, call_id, sent, max_result_bytes, cancel_flag);
-}
-
-/// The arguments to send host tool `name`. A value the model wrote as JSON
-/// text where the tool's `inputSchema` names another type is sent as that
-/// type, as MCP calls are (`src/core/mcp_host/model.zig`); otherwise the
-/// model's own bytes. Allocated in `arena`.
-fn hostToolArguments(
-    arena: Allocator,
-    tools: []const agent_stream_provider.DynamicFunctionTool,
-    name: []const u8,
-    arguments_json: []const u8,
-) Allocator.Error![]const u8 {
-    const tool = for (tools) |tool| {
-        if (std.mem.eql(u8, tool.name, name)) break tool;
-    } else return arguments_json;
-    if (jsonrpc.exceedsValueDepth(tool.input_schema)) return arguments_json;
-    const schema_json = try std.json.Stringify.valueAlloc(arena, tool.input_schema, .{});
-    const repaired = (try mcp_tools.repairArgumentTypes(arena, schema_json, arguments_json)) orelse return arguments_json;
-    if (debug_trace.isScopeEnabled("acp")) {
-        for (repaired.fields) |field| {
-            debug_trace.logf("acp", "host tool argument sent as its schema's type tool={s} field={s} type={t}", .{ name, field.name, field.json_type });
-        }
-    }
-    return repaired.arguments_json;
-}
-
 /// Fails every frame, as a closed client pipe does.
 fn failEveryFrame(_: ?*anyopaque, _: []const u8) anyerror!void {
     return error.BrokenPipe;
@@ -1550,19 +1357,6 @@ fn failEveryFrame(_: ?*anyopaque, _: []const u8) anyerror!void {
 fn failPermissionRequestFrame(_: ?*anyopaque, bytes: []const u8) anyerror!void {
     if (std.mem.find(u8, bytes, "session/request_permission") == null) return;
     return error.BrokenPipe;
-}
-
-test "a host tool request whose write fails leaves nothing in the outbound registry" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = jsonrpc.Writer.initCallback(null, failEveryFrame);
-
-    const result = try callHostTool(&state, alloc, "todo", "call_1", "{}", 1024, null);
-    try std.testing.expectEqualStrings("Host tool request failed", result.failure);
-    try std.testing.expectEqual(@as(usize, 0), state.pending_outbound.count());
 }
 
 test "an ACP server's end collects the fx mcp call bridge's stop, so no task of the bridge's is left" {
@@ -1583,117 +1377,6 @@ test "an ACP server's end collects the fx mcp call bridge's stop, so no task of 
     try std.testing.expect(!left);
 }
 
-/// Stands in for a client that answers a host tool request and sends
-/// `session/cancel` before the prompt thread wakes, in the order it names.
-const AnswerAndCancel = struct {
-    state: *server.ServerState,
-    answers_first: bool,
-
-    fn onFrame(raw: ?*anyopaque, bytes: []const u8) anyerror!void {
-        if (std.mem.find(u8, bytes, "libfx/tool_call") == null) return;
-        const self: *AnswerAndCancel = @ptrCast(@alignCast(raw.?));
-        const id = self.state.next_outbound_request_id - 1;
-        if (self.answers_first) {
-            self.answer(id);
-            self.cancel(id);
-        } else {
-            self.cancel(id);
-            self.answer(id);
-        }
-    }
-
-    /// The reader thread stores the answer only for a request nobody answered or cancelled.
-    fn answer(self: *AnswerAndCancel, id: u64) void {
-        const state = self.state;
-        state.outbound_mutex.lockUncancelable(io_mod.getIo());
-        defer state.outbound_mutex.unlock(io_mod.getIo());
-        const pending = state.pending_outbound.getPtr(id) orelse return;
-        if (pending.response != null) return;
-        pending.response = .{ .result_json = state.alloc.dupe(u8, "{\"content\":\"host ok\"}") catch return };
-        state.outbound_cond.broadcast(io_mod.getIo());
-    }
-
-    /// What `handleCancel` does: it sets the flags and marks each request nobody answered. The test marks the
-    /// request here, without the `$/cancel_request` frame, because this runs inside the writer.
-    fn cancel(self: *AnswerAndCancel, id: u64) void {
-        const state = self.state;
-        const session = &state.active_session.?;
-        session.turn_cancel.store(true, .seq_cst);
-        session.cancel_flag.store(true, .seq_cst);
-        state.outbound_mutex.lockUncancelable(io_mod.getIo());
-        defer state.outbound_mutex.unlock(io_mod.getIo());
-        const pending = state.pending_outbound.getPtr(id) orelse return;
-        if (pending.response != null) return;
-        pending.response = .{ .cancelled = true };
-        state.outbound_cond.broadcast(io_mod.getIo());
-    }
-};
-
-test "a host tool answer that came before the cancel is kept, and one that came after is dropped" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    const flag = &state.active_session.?.cancel_flag;
-
-    var answered_first = AnswerAndCancel{ .state = &state, .answers_first = true };
-    state.writer = jsonrpc.Writer.initCallback(&answered_first, AnswerAndCancel.onFrame);
-    const kept = try callHostTool(&state, alloc, "lookup", "call_1", "{}", 1024, flag);
-    try std.testing.expectEqualStrings("host ok", kept.success);
-
-    flag.store(false, .seq_cst);
-    var cancelled_first = AnswerAndCancel{ .state = &state, .answers_first = false };
-    state.writer = jsonrpc.Writer.initCallback(&cancelled_first, AnswerAndCancel.onFrame);
-    try std.testing.expectError(error.Cancelled, callHostTool(&state, alloc, "lookup", "call_2", "{}", 1024, flag));
-    try std.testing.expectEqual(@as(usize, 0), state.pending_outbound.count());
-}
-
-/// Answers a host tool request with `result_json`. When `once` is set, it arms
-/// the allocator first, so the next allocation fails: the parse of the answer.
-const AnswerHostToolResult = struct {
-    state: *server.ServerState,
-    result_json: []const u8,
-    once: ?*testing_allocator.OneShotFailure = null,
-
-    fn onFrame(raw: ?*anyopaque, bytes: []const u8) anyerror!void {
-        if (std.mem.find(u8, bytes, "libfx/tool_call") == null) return;
-        const self: *AnswerHostToolResult = @ptrCast(@alignCast(raw.?));
-        if (self.once) |once| once.fail_index = once.index;
-        const state = self.state;
-        const io = io_mod.getIo();
-        state.outbound_mutex.lockUncancelable(io);
-        defer state.outbound_mutex.unlock(io);
-        const pending = state.pending_outbound.getPtr(state.next_outbound_request_id - 1) orelse return;
-        pending.response = .{ .result_json = try state.alloc.dupe(u8, self.result_json) };
-        state.outbound_cond.broadcast(io);
-    }
-};
-
-test "FXC-2206: a host tool result whose parse runs out of memory returns OutOfMemory, and bad JSON stays an invalid result" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-
-    var once: testing_allocator.OneShotFailure = .{ .child = testing_allocator.no_resize, .fail_index = std.math.maxInt(usize) };
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var answer: AnswerHostToolResult = .{ .state = &state, .result_json = "{\"content\":\"host ok\"}", .once = &once };
-    state.writer = jsonrpc.Writer.initCallback(&answer, AnswerHostToolResult.onFrame);
-    try std.testing.expectError(error.OutOfMemory, callHostTool(&state, once.allocator(), "lookup", "call_1", "{}", 1024, null));
-    try std.testing.expect(once.induced);
-
-    var bad = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer bad.deinit();
-    var bad_answer: AnswerHostToolResult = .{ .state = &bad, .result_json = "{" };
-    bad.writer = jsonrpc.Writer.initCallback(&bad_answer, AnswerHostToolResult.onFrame);
-    const result = try callHostTool(&bad, alloc, "lookup", "call_2", "{}", 1024, null);
-    switch (result) {
-        .failure => |text| try std.testing.expectEqualStrings("Host tool returned an invalid result", text),
-        else => return error.TestUnexpectedResult,
-    }
-}
-
 test "a permission request whose write fails leaves nothing in the outbound registry" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -1712,164 +1395,10 @@ test "a permission request whose write fails leaves nothing in the outbound regi
     try std.testing.expectEqual(@as(usize, 0), state.pending_outbound.count());
 }
 
-test "a journal flush whose write fails leaves nothing in the outbound registry" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = jsonrpc.Writer.initCallback(null, failEveryFrame);
-
-    try std.testing.expectError(error.JournalFlushFailed, flushJournal(&state, alloc, "session_1"));
-    try std.testing.expectEqual(@as(usize, 0), state.pending_outbound.count());
-}
-
-test "host tool arguments are sent unchanged when the tool's schema nests 257 levels deep" {
-    const alloc = std.testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    const text = try arena.allocator().alloc(u8, 2 * 257);
-    @memset(text[0..257], '[');
-    @memset(text[257..], ']');
-    const schema = try std.json.parseFromSlice(std.json.Value, arena.allocator(), text, .{});
-    const tools = [_]agent_stream_provider.DynamicFunctionTool{.{ .name = "count", .description = "", .input_schema = schema.value }};
-    const arguments = "{\"limit\":\"40\"}";
-    try std.testing.expectEqual(arguments.ptr, (try hostToolArguments(arena.allocator(), &tools, "count", arguments)).ptr);
-}
-
-test "host tool arguments are sent as the types the tool's schema names" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const schema = try std.json.parseFromSliceLeaky(
-        std.json.Value,
-        arena,
-        "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\"},\"exact\":{\"type\":\"boolean\"},\"tags\":{\"type\":\"array\"},\"label\":{\"type\":\"string\"},\"any\":{}}}",
-        .{},
-    );
-    const tools = [_]agent_stream_provider.DynamicFunctionTool{.{ .name = "count", .description = "", .input_schema = schema }};
-
-    try std.testing.expectEqualStrings(
-        "{\"limit\":40,\"exact\":true,\"tags\":[\"a\"],\"label\":\"40\"}",
-        try hostToolArguments(arena, &tools, "count", "{\"limit\":\"40\",\"exact\":\"true\",\"tags\":\"[\\\"a\\\"]\",\"label\":\"40\"}"),
-    );
-    // Text that is not exactly a value of the field's type, a field with no
-    // single type, a tool with no registered schema, and arguments that are
-    // not an object are sent as the model wrote them.
-    for ([_]struct { tool: []const u8, arguments: []const u8 }{
-        .{ .tool = "count", .arguments = "{\"limit\":\"forty\"}" },
-        .{ .tool = "count", .arguments = "{\"any\":\"40\",\"label\":\"x\"}" },
-        .{ .tool = "missing", .arguments = "{\"limit\":\"40\"}" },
-        .{ .tool = "count", .arguments = "[\"40\"]" },
-    }) |case| {
-        try std.testing.expectEqual(case.arguments.ptr, (try hostToolArguments(arena, &tools, case.tool, case.arguments)).ptr);
-    }
-}
-
-fn callHostTool(
-    raw_state: *anyopaque,
-    alloc: Allocator,
-    name: []const u8,
-    call_id: []const u8,
-    arguments_json: []const u8,
-    max_result_bytes: usize,
-    cancel_flag: ?*std.atomic.Value(bool),
-) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-    const state: *server.ServerState = @ptrCast(@alignCast(raw_state));
-    if (cancel_flag) |flag| if (flag.load(.seq_cst)) return error.Cancelled;
-    if (server.outboundClosedOrCancelled(state)) return error.Cancelled;
-    const outbound_id = (server.beginOutboundRequest(state, .host_tool) catch
-        return .{ .failure = try alloc.dupe(u8, "Host tool request failed") }) orelse
-        return if (server.outboundClosedOrCancelled(state))
-            error.Cancelled
-        else
-            .{ .failure = try alloc.dupe(u8, "Host tool request limit reached") };
-    var awaiting = true;
-    errdefer if (awaiting) {
-        server.cancelOutboundRequest(state, outbound_id);
-        if (server.awaitOutboundResponse(state, outbound_id, .host_tool)) |owned| {
-            var abandoned = owned;
-            abandoned.deinit(state.alloc);
-        }
-    };
-
-    var params: std.Io.Writer.Allocating = .init(alloc);
-    defer params.deinit();
-    params.writer.writeAll("{\"sessionId\":") catch return error.OutOfMemory;
-    text_utils.writeJsonCompact(
-        if (state.active_session) |*session| session.session_id else "",
-        &params.writer,
-    ) catch return error.OutOfMemory;
-    params.writer.writeAll(",\"name\":") catch return error.OutOfMemory;
-    text_utils.writeJsonCompact(name, &params.writer) catch return error.OutOfMemory;
-    params.writer.writeAll(",\"toolCallId\":") catch return error.OutOfMemory;
-    text_utils.writeJsonCompact(call_id, &params.writer) catch return error.OutOfMemory;
-    params.writer.writeAll(",\"input\":") catch return error.OutOfMemory;
-    params.writer.writeAll(arguments_json) catch return error.OutOfMemory;
-    params.writer.writeByte('}') catch return error.OutOfMemory;
-    state.writer.writeRequest(
-        alloc,
-        .{ .integer = @intCast(outbound_id) },
-        "libfx/tool_call",
-        params.written(),
-    ) catch {
-        // The client never got the request, so no answer comes. Forget it
-        // here: the errdefer above runs only on an error return, and a
-        // leftover entry would keep one of the outbound slots for good.
-        server.discardOutboundRequest(state, outbound_id);
-        return .{ .failure = try alloc.dupe(u8, "Host tool request failed") };
-    };
-
-    var response = server.awaitOutboundResponse(state, outbound_id, .host_tool) orelse
-        return .{ .failure = try alloc.dupe(u8, "Host tool request failed") };
-    awaiting = false;
-    defer response.deinit(state.alloc);
-    // A cancel marks only the requests nobody answered, so an answer that
-    // came first is kept even when the flag is already set.
-    if (response.cancelled) {
-        if (state.active_session) |*session| session.turn_cancel.store(true, .seq_cst);
-        if (cancel_flag) |flag| flag.store(true, .seq_cst);
-        return error.Cancelled;
-    }
-    if (response.error_json != null) {
-        return .{ .failure = try alloc.dupe(u8, "Host tool failed") };
-    }
-    const raw = response.result_json orelse
-        return .{ .failure = try alloc.dupe(u8, "Host tool returned no result") };
-    const parsed = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return .{ .failure = try alloc.dupe(u8, "Host tool returned an invalid result") },
-    };
-    defer parsed.deinit();
-    if (parsed.value != .object) {
-        return .{ .failure = try alloc.dupe(u8, "Host tool returned an invalid result") };
-    }
-    const content = parsed.value.object.get("content") orelse
-        return .{ .failure = try alloc.dupe(u8, "Host tool returned an invalid result") };
-    if (content == .string) {
-        if (parsed.value.object.get("contentType")) |kind| {
-            if (kind == .string and std.mem.eql(u8, kind.string, "rich")) {
-                const failed = if (parsed.value.object.get("isError")) |value| value == .bool and value.bool else false;
-                return @import("../core/tooling/tool_content.zig").parseRichResult(alloc, content.string, @min(state.turn_settings.max_tool_result_bytes, max_result_bytes), failed);
-            }
-        }
-    }
-    if (content != .string or content.string.len > @min(state.turn_settings.max_tool_result_bytes, max_result_bytes)) {
-        return .{ .failure = try alloc.dupe(u8, "Host tool result exceeded the configured limit") };
-    }
-    const owned = try alloc.dupe(u8, content.string);
-    const is_error = if (parsed.value.object.get("isError")) |value|
-        value == .bool and value.bool
-    else
-        false;
-    return if (is_error) .{ .failure = owned } else .{ .success = owned };
-}
-
 /// Whether main's questions reach this client: it shows forms, and this fx
 /// can ask it for one. The tool list offers fx's question tool by this, and
 /// each call asks through `AcpQuestionAsker` by it.
 fn questionsReachClient(state: *const server.ServerState) bool {
-    if (comptime host_target.is_wasm) return false;
     return state.cfg.allowsAcpMcp() and state.client_elicitation.supports(.form);
 }
 
@@ -1979,7 +1508,6 @@ const AcpElicitationResponderContext = struct {
     }
 
     fn responder(self: *AcpElicitationResponderContext) ?tool_mcp_runtime.InputResponder {
-        if (!self.acp.state.cfg.allowsAcpMcp()) return null;
         const capabilities = self.acp.state.client_elicitation;
         if (!capabilities.any()) return null;
         return .{
@@ -2306,19 +1834,17 @@ pub const Preclassified = union(enum) {
 /// Pure, I/O-free check for a prompt that holds only `/compact`, or
 /// `/rename` with or without a title. Rejects any prompt with non-text
 /// content blocks (images, resources, resource links, etc.) or
-/// recovery/rerun metadata (`continueRecovery`, `freshOutput`, `rerun`), and
+/// recovery metadata (`continueRecovery`, `freshOutput`), and
 /// fast-paths out without JSON parsing when neither command's name nor a
 /// `\u` escape, which could spell one, appears in `params_raw`, so the
 /// reader thread never touches the filesystem or decodes attachments
 /// (`RULES.md` R2.1, R2.4). A session whose store keeps no title takes
-/// `/rename` as prompt text, and a libfx kernel `/compact`.
+/// `/rename` as prompt text.
 pub fn promptCommand(
-    state: *const server.ServerState,
     session: *const server.ActiveSessionState,
     alloc: Allocator,
     params_raw: ?[]const u8,
 ) Allocator.Error!?PromptCommand {
-    if (comptime host_target.is_wasm) return null;
     const raw = params_raw orelse return null;
     if (std.mem.find(u8, raw, "compact") == null and
         std.mem.find(u8, raw, "rename") == null and
@@ -2331,8 +1857,7 @@ pub fn promptCommand(
     if (parsed.value != .object) return null;
     const obj = parsed.value.object;
     if ((acp_types.fxMetaBool(obj, "continueRecovery") orelse false) or
-        (acp_types.fxMetaBool(obj, "freshOutput") orelse false) or
-        hasRerunMeta(obj)) return null;
+        (acp_types.fxMetaBool(obj, "freshOutput") orelse false)) return null;
     const prompt_arr = obj.get("prompt") orelse return null;
     if (prompt_arr != .array or prompt_arr.array.items.len == 0) return null;
 
@@ -2350,18 +1875,17 @@ pub fn promptCommand(
     }
     const found = command orelse return null;
     return switch (found) {
-        .compact => if (state.cfg.minimalKernel() or session.sink.keeps(.checkpoints)) null else found,
+        .compact => found,
         .rename, .rename_from_messages => if (session.sink.keeps(.title)) found else null,
     };
 }
 
 pub fn isManualCompactParams(
-    state: *const server.ServerState,
     session: *const server.ActiveSessionState,
     alloc: Allocator,
     params_raw: ?[]const u8,
 ) Allocator.Error!bool {
-    return try promptCommand(state, session, alloc, params_raw) == .compact;
+    return try promptCommand(session, alloc, params_raw) == .compact;
 }
 
 const rename_command = "/rename";
@@ -2373,17 +1897,6 @@ pub fn commandOfText(trimmed: []const u8) ?PromptCommand {
     if (after.len == 0) return .rename_from_messages;
     if (after[0] != ' ' and after[0] != '\t') return null;
     return if (std.mem.trim(u8, after, " \t\r\n").len == 0) .rename_from_messages else .rename;
-}
-
-/// Whether the prompt carries `_meta.fx.rerun`. It is a list of call ids on
-/// the wire, so any value but null or false counts.
-fn hasRerunMeta(obj: std.json.ObjectMap) bool {
-    const value = acp_types.fxMetaField(obj, "rerun") orelse return false;
-    return switch (value) {
-        .null => false,
-        .bool => |set| set,
-        else => true,
-    };
 }
 
 fn noContextToCompactOutcome(session: *server.ActiveSessionState) TerminalOutcome {
@@ -2442,7 +1955,6 @@ fn handleManualCompact(
     session: *server.ActiveSessionState,
     captured_mode: []const u8,
     captured_permission_mode: PermissionMode,
-    prompt_input: *const ParsedPromptInput,
     usage_total: *types.Usage,
 ) !TerminalOutcome {
     if (session.cancel_flag.load(.seq_cst)) return .{ .stop_reason = .cancelled };
@@ -2462,9 +1974,9 @@ fn handleManualCompact(
     };
     defer ctx.deinitPublishedToolCalls();
 
-    var hook_bridge: libfx_hooks.Bridge = undefined;
+    var hook_bridge: observer_mod.Bridge = undefined;
     if (session.observer_hooks) |hook_config| {
-        hook_bridge.init(alloc, &state.writer, session.session_id, prompt_input.turn_id, hook_config);
+        hook_bridge.init(alloc, &state.writer, session.session_id, null, hook_config);
         if (hook_bridge.enabled) {
             ctx.observer = &hook_bridge.observer;
             ctx.observer.?.beginTurn("/compact", false);
@@ -2533,9 +2045,7 @@ fn handleManualCompact(
     };
     defer summary_model.deinit();
 
-    if (comptime !host_target.is_wasm) {
-        if (state.hooksRuntime()) |hooks_runtime| hooks_runtime.refresh();
-    }
+    if (state.hooksRuntime()) |hooks_runtime| hooks_runtime.refresh();
     var user_hooks = runtime_user_hooks.TurnHooks.init(.{
         .view = state.lifecycle_view,
         .scope = .{
@@ -2546,7 +2056,6 @@ fn handleManualCompact(
         .outcome_allocator = alloc,
         .user_hooks = state.hooksRuntime(),
         .trust_required = true,
-        .libfx = state.cfg.minimalKernel(),
     }, &deps, ctx.user_turn_id, &session.cancel_flag, captured_permission_mode);
     const pre_compact = user_hooks.preCompact(arena, "manual");
     if (session.cancel_flag.load(.seq_cst)) return .{ .stop_reason = .cancelled };
@@ -2581,7 +2090,7 @@ fn handleManualCompact(
             .cancel_flag = &session.cancel_flag,
             .trace_ctx = .{ .turn_id = ctx.user_turn_id },
             .toolbox_menu = toolbox_menu,
-            .toolbox_name = toolbox.call_name,
+            .toolbox_name = toolbox.tool_name,
             .fold_every_turn = refold != null,
         },
     }) catch |err| {
@@ -2885,7 +2394,7 @@ pub fn handlePromptWithInputId(
     };
     defer scope.release();
     const classified: Preclassified = preclassified orelse
-        if (try promptCommand(state, session, alloc, msg.params_raw)) |command| .{ .command = command } else .turn;
+        if (try promptCommand(session, alloc, msg.params_raw)) |command| .{ .command = command } else .turn;
     // `/rename` sends no turn, so the turn's sign-in and Ultrafast checks do
     // not hold it up: a typed title needs no model, and a bare one checks
     // the sign-in for its own title request (`titleFromRecentMessages`).
@@ -2913,51 +2422,29 @@ pub fn handlePromptWithInputId(
 
     var prior_image_catalog_opt: ?[]types.ImageAttachment = try session.session_rt.snapshotImageCatalog(alloc, &.{});
     scope.prior_image_catalog = &prior_image_catalog_opt;
-    // The turn a stop left open carries the images it was given.
-    if (session.sink.leftTurn()) |left| {
-        const merged = try session_runtime.merge_image_catalog_history_turn(alloc, prior_image_catalog_opt.?, left);
-        types.freeImageAttachmentSlice(alloc, prior_image_catalog_opt.?);
-        prior_image_catalog_opt = merged;
-    }
     const prior_image_catalog = prior_image_catalog_opt.?;
     const next_image_id = (try image_attachments.calculate_next_image_id(prior_image_catalog)).next_id;
     var prompt_input = parsePromptInputWithFirstImageId(
         alloc,
         params,
         next_image_id,
-        state.cfg.host_attachments,
     ) catch |err| {
         return promptInputFailure(err);
     };
     scope.prompt_input = &prompt_input;
     if (prompt_input.pending_images.len > 0) {
-        if (!session.sink.keeps(.whole_session) and !session.sink.keeps(.prompt_images)) {
-            // libfx kernel session: images stay in memory and ride the kernel
-            // checkpoint, so no filesystem snapshot backend is needed.
-            if (!fitsLibfxPrompt(prompt_input.pending_images)) {
-                return promptInputFailure(error.PromptImagesTooLarge);
-            }
-            prompt_input.captureImagesInline(alloc) catch |err| {
-                return promptInputFailure(err);
-            };
-            try prompt_input.noteStoredImages(session.sink);
-        } else {
-            if (comptime host_target.is_wasm) {
-                return promptInputFailure(error.UnsupportedPromptImage);
-            }
-            var temporary_snapshot_dir: ?[]u8 = null;
-            defer if (temporary_snapshot_dir) |path| alloc.free(path);
-            // Captured into a temporary folder; the turn keeps the bytes
-            // (D44).
-            const snapshot_dir = try session_store.imageSnapshotTempDir(alloc, &temporary_snapshot_dir);
-            defer alloc.free(snapshot_dir);
-            prompt_input.captureImages(alloc, snapshot_dir) catch |err| {
-                return promptInputFailure(err);
-            };
-            image_attachments.inlineCapturedSnapshots(alloc, prompt_input.images) catch |err| {
-                return promptInputFailure(err);
-            };
-        }
+        var temporary_snapshot_dir: ?[]u8 = null;
+        defer if (temporary_snapshot_dir) |path| alloc.free(path);
+        // Captured into a temporary folder; the turn keeps the bytes
+        // (D44).
+        const snapshot_dir = try session_store.imageSnapshotTempDir(alloc, &temporary_snapshot_dir);
+        defer alloc.free(snapshot_dir);
+        prompt_input.captureImages(alloc, snapshot_dir) catch |err| {
+            return promptInputFailure(err);
+        };
+        image_attachments.inlineCapturedSnapshots(alloc, prompt_input.images) catch |err| {
+            return promptInputFailure(err);
+        };
     }
     const prompt_text = prompt_input.text;
 
@@ -2984,7 +2471,7 @@ pub fn handlePromptWithInputId(
             server.withdrawUnusedV2Input(session, scope.unused_v2_input_id);
             scope.unused_v2_input_id = null;
             return switch (command) {
-                .compact => handleManualCompact(state, alloc, msg, session, captured_mode, captured_permission_mode, &prompt_input, usage_total),
+                .compact => handleManualCompact(state, alloc, msg, session, captured_mode, captured_permission_mode, usage_total),
                 .rename, .rename_from_messages => handleRename(state, alloc, session, captured_mode, captured_permission_mode, prompt_text, launch_sign_in_failure),
             };
         },
@@ -3006,17 +2493,10 @@ pub fn handlePromptWithInputId(
         .current_prompt_input = &prompt_input,
     };
     scope.ctx = &ctx;
-    // A web host opens its steering before it sends the prompt, so a cancel
-    // that closes it before the turn's first pulse still reads as the user's,
-    // as one in a retry wait does (`cancelOnHostSteeringClosed`).
-    if (comptime host_target.is_wasm) {
-        if (js_host_steering.state() == .open) ctx.saw_host_steering_open = true;
-    }
 
-    var hook_bridge: libfx_hooks.Bridge = undefined;
+    var hook_bridge: observer_mod.Bridge = undefined;
     if (session.observer_hooks) |hook_config| {
-        const turn_id = prompt_input.turn_id orelse session.sink.openTurnId();
-        hook_bridge.init(alloc, &state.writer, session.session_id, turn_id, hook_config);
+        hook_bridge.init(alloc, &state.writer, session.session_id, null, hook_config);
         if (hook_bridge.enabled) ctx.observer = &hook_bridge.observer;
     }
     scope.end_observer_turn = true;
@@ -3039,74 +2519,9 @@ pub fn handlePromptWithInputId(
     // reload all still read the stopped turn.
     var native_taken: ?session_runtime.SessionRuntime.TakenTurn = null;
     scope.native_taken = &native_taken;
-    if (session.sink.keeps(.input_placement)) {
-        session.session_write_mutex.lockUncancelable(io_mod.getIo());
-        defer session.session_write_mutex.unlock(io_mod.getIo());
-        try session.sink.unplacedInputsEnd(alloc);
-    }
-    if (prompt_input.continue_recovery and session.sink.keeps(.checkpoints)) {
-        // A session whose host keeps checkpoints resumes the turn a stop left.
-        if (session.sink.leftTurn() == null) return noInterruptedTurn();
-        // A turn its host cancelled ends as cancelled, with no rerun and no
-        // model request, whether the store holds the cancel or the host
-        // does (D108, `tests/tla/sdk/CancelMark.tla` `CancelledTurnNeverSent`).
-        if (session.sink.leftTurnCancelled() or prompt_input.resume_cancelled) {
-            try endCancelledResume(alloc, state.alloc, session);
-            return .{ .stop_reason = .cancelled };
-        }
-        var answered_step: ?usize = null;
-        var yielded_turn = false;
-        var crashes: u8 = 0;
-        const resumed_mark = resumed: {
-            session.session_write_mutex.lockUncancelable(io_mod.getIo());
-            defer session.session_write_mutex.unlock(io_mod.getIo());
-            // Inputs the stopped turn accepted and never placed go to the
-            // model with the resume, and its first progress places them.
-            const left = (try session.sink.takeLeftTurn(alloc)) orelse return noInterruptedTurn();
-            recovery_checkpoint = left.checkpoint;
-            answered_step = left.answered_step;
-            yielded_turn = left.yielded;
-            // A host that stopped the turn itself closed it, so that stop is not a death.
-            const stop: recovery_rules.Stop = if (yielded_turn) .yield else if (prompt_input.host_stopped) .close else .crash;
-            crashes = recovery_rules.crashesAfter(left.crashes, stop);
-            break :resumed try session.sink.continueTurn(null, crashes);
-        };
-        // Stored before a rerun or a send, so a death after it still counts.
-        // A cancel refuses the store. The turn then reruns nothing and ends
-        // at its first cancel check, saved as interrupted; one that steering
-        // takes on stores the count with the progress before its request.
-        const resumed_stored = if (session.sink.store(resumed_mark)) true else |err| stored: {
-            if (err != error.Cancelled) return err;
-            debug_trace.logf("session", "event=libfx_journal_resume_store_cancelled session={s} next=progress_barrier", .{session.session_id});
-            session.session_write_mutex.lockUncancelable(io_mod.getIo());
-            defer session.session_write_mutex.unlock(io_mod.getIo());
-            session.sink.resumeStoreRefused();
-            break :stored false;
-        };
-        session.sink.dropLeftTurn();
-        recovery_resume = .{ .crashes = crashes };
-        continued_turn = if (yielded_turn) .yielded else .interrupted;
-        // At the crash-loop guard the turn ends with no rerun and no send.
-        const rerun_step = if (recovery_rules.stopsTurn(crashes) or !resumed_stored) null else answered_step;
-        // Calls the crash left running that the host asked to run again do
-        // so before the turn continues, and their results replace the answer
-        // that they may have partly run.
-        if (rerun_step) |step| if (prompt_input.rerun_call_ids.len > 0) {
-            if (ctx.observer) |observer| observer.beginTurn(recovery_checkpoint.?.user.text, true);
-            _ = try session_sink.rerunCalls(alloc, &recovery_checkpoint.?, step, ResumeRerun{
-                .ctx = &ctx,
-                .cancel_flag = &session.cancel_flag,
-                .max_result_bytes = session.turn_settings.max_tool_result_bytes,
-                .call_ids = prompt_input.rerun_call_ids,
-            }, ctx.observer);
-        };
-    } else if (prompt_input.continue_recovery and session.sink.keeps(.request_records)) {
+    if (prompt_input.continue_recovery and session.sink.keeps(.request_records)) {
         // A native session continues the turn its log left open, as the same turn.
         const found = (try session.sink.interruptedRequest()) orelse return noInterruptedTurn();
-        if (prompt_input.rerun_call_ids.len > 0) {
-            // A native log has no journal to answer a rerun from, so the ids are dropped.
-            debug_trace.logf("session", "event=acp_resume_rerun_ignored count={d} reason=native_log_has_no_journal", .{prompt_input.rerun_call_ids.len});
-        }
         native_taken = session.session_rt.takeNewestTurn() orelse return noInterruptedTurn();
         const entry = switch (native_taken.?.turn) {
             .interrupted => |value| value,
@@ -3131,30 +2546,10 @@ pub fn handlePromptWithInputId(
                 .message = "This session does not support durable recovery",
             },
         };
-    } else if (session.sink.leftTurnEnded()) |turn| {
-        // A new prompt instead of a resume ends the turn a stop left as
-        // interrupted, and one its host cancelled as cancelled.
-        try persistAcpHistoryTurn(alloc, session, turn, null, null);
-        session.sink.dropLeftTurn();
-    }
-
-    if (session.sink.keeps(.checkpoints)) {
-        session.session_write_mutex.lockUncancelable(io_mod.getIo());
-        defer session.session_write_mutex.unlock(io_mod.getIo());
-        // A new turn's first progress records the host's id for it; a
-        // resumed turn keeps the id it started with.
-        session.sink.turnStarting(prompt_input.turn_id, prompt_input.yield_at_ms);
-        // A follow-up's turn places it in its first progress, a barrier. The
-        // web core records its acceptance only now.
-        if (prompt_input.input_id) |input_id| {
-            if (!prompt_input.input_accepted) _ = try session.sink.inputAccepted(prompt_input.text, input_id, .follow_up);
-            try session.sink.followUpPlaced(input_id);
-        }
     }
 
     // A saved prompt opens its turn before the model is asked, so a full or
-    // read-only disk fails the prompt without a model call, and a journal
-    // stores the prompt before the model sees it.
+    // read-only disk fails the prompt without a model call.
     if (session.sink.keeps(.turns)) {
         session.session_write_mutex.lockUncancelable(io_mod.getIo());
         defer session.session_write_mutex.unlock(io_mod.getIo());
@@ -3167,7 +2562,7 @@ pub fn handlePromptWithInputId(
         .subagent_available = state.subagent_host != null,
         .questions_answerable = questionsReachClient(state),
         .behind_toolbox = state.toolbox_behind.slice(),
-    }, .{ .runner = if (comptime host_target.is_wasm) false else state.sandbox_policy != null });
+    }, .{ .runner = state.sandbox_policy != null });
     scope.tool_projection = &tool_projection;
 
     const owned_prompt = try alloc.dupe(
@@ -3176,13 +2571,9 @@ pub fn handlePromptWithInputId(
     );
     scope.owned_prompt = owned_prompt;
 
-    var skill_catalog: skill_runtime.CatalogLease = if (!state.cfg.minimalKernel()) state.skills.acquireCatalog() else .{};
-    if (!state.cfg.minimalKernel()) scope.skill_catalog = &skill_catalog;
-    const host_instructions = try client_instructions.compose(
-        alloc,
-        state.host_instructions,
-        session.client_system_prompt,
-    );
+    var skill_catalog: skill_runtime.CatalogLease = state.skills.acquireCatalog();
+    scope.skill_catalog = &skill_catalog;
+    const host_instructions = try client_instructions.compose(alloc, session.client_system_prompt);
     scope.host_instructions = host_instructions;
     for (state.context_snapshot.notices) |notice| try pushContextNotice(@ptrCast(&ctx), notice);
 
@@ -3256,10 +2647,8 @@ pub fn handlePromptWithInputId(
     });
     agent_config.session_child_capability = sessionChildCapability(session);
     agent_config.toolbox_behind = tool_projection.toolbox_builtins;
-    // The toolbox menu lists the configured MCP servers, by name. The host's
-    // own tools stay in the tools fx sends: a durable session reruns them by
-    // their name after a crash, which a call through toolbox wouldn't carry.
-    if (comptime !host_target.is_wasm) if (state.cfg.allowsAcpMcp()) if (session.mcp_host) |h| {
+    // The toolbox menu lists the configured MCP servers, by name.
+    if (state.cfg.allowsAcpMcp()) if (session.mcp_host) |h| {
         const toolbox_arena = dynamic_tool_arena.allocator();
         agent_config.toolbox_mcp_servers = try h.catalog.serverNames(toolbox_arena);
         agent_config.toolbox_mcp_tools = .{
@@ -3280,7 +2669,6 @@ pub fn handlePromptWithInputId(
         .outcome_allocator = alloc,
         .user_hooks = state.hooksRuntime(),
         .trust_required = true,
-        .libfx = state.cfg.minimalKernel(),
     }, agent_config, job);
     // The next turn starts the agent's usage over, so this turn's is added to
     // the prompt's now, however it ended. The agent's own count stays as it
@@ -3308,48 +2696,30 @@ fn endPrompt(
     first_turn: anyerror!void,
 ) !TerminalOutcome {
     if (native_taken.*) |taken| {
-        const yielded = if (first_turn) |_| false else |err| err == error.TurnYielded;
-        if (ctx.history_committed or yielded) {
+        if (ctx.history_committed) {
             types.freeHistoryTurn(state.alloc, taken.turn);
         } else returnStoppedTurn(state.alloc, session, taken);
         native_taken.* = null;
     }
     first_turn catch |err| {
-        if (yieldedTurnStop(err)) |stop| {
-            prompt_input.retainImageSnapshots();
-            return stop;
-        }
         if (err == error.NonInteractivePermissionRequired) {
             ctx.applyRefusalStopReason();
         } else if (err == error.Cancelled and session.cancel_flag.load(.seq_cst)) {
-            // A cancel that arrived while a journal barrier was pending ends
-            // the turn as interrupted, as a cancel anywhere else does.
             ctx.stop_reason = .cancelled;
-            // If the commit fails, the turn still ends below.
-            commitCancelledJournalTurn(alloc, state.alloc, session, prompt_input) catch |commit_err| {
-                debug_trace.logf("session", "event=libfx_journal_interrupted_commit_failed err={s}", .{@errorName(commit_err)});
-            };
-        } else if (refusesAfterContentFilter(err, ctx.content_filter_blocked, state.cfg.minimalKernel())) {
+        } else if (refusesAfterContentFilter(err, ctx.content_filter_blocked)) {
             // The turn ends as a failed one does, but the client gets a
             // refusal it can show instead of an error. A turn fx kept ends
             // with end_turn, so ACP keeps it in the next prompt.
             ctx.refuseAfterContentFilter();
-            dropRefusedV2Turn(state, session, ctx.stop_reason);
-            endJournalTurn(alloc, state.alloc, session) catch |end_err| {
-                debug_trace.logf("session", "event=libfx_journal_turn_end_failed err={s} turn_err={s}", .{ @errorName(end_err), @errorName(err) });
-            };
+            dropRefusedV2Turn(session, ctx.stop_reason);
             return .{ .stop_reason = ctx.stop_reason };
         } else {
             // The turn's own failure is the one to report.
-            endJournalTurn(alloc, state.alloc, session) catch |end_err| {
-                debug_trace.logf("session", "event=libfx_journal_turn_end_failed err={s} turn_err={s}", .{ @errorName(end_err), @errorName(err) });
-            };
-            dropFailedV2Turn(state, session, err);
+            dropFailedV2Turn(session, err);
             return promptExecutionFailure(err);
         }
     };
-    dropRefusedV2Turn(state, session, ctx.stop_reason);
-    try endJournalTurn(alloc, state.alloc, session);
+    dropRefusedV2Turn(session, ctx.stop_reason);
     var report_base = job;
     report_base.grants = &.{};
     if (try runReportTurns(state, session, alloc, ctx, deps, agent_config, report_base, usage_total)) |outcome| {
@@ -3362,7 +2732,6 @@ fn endPrompt(
     try sessions.sendActiveSessionUsageUpdate(state, alloc);
 
     // A steer's interrupt the turn finished before reaching is not a cancel.
-    if (state.cfg.minimalKernel()) server.releaseSteeringInterrupt(state);
     if (session.cancel_flag.load(.seq_cst)) {
         ctx.stop_reason = .cancelled;
     }
@@ -3384,7 +2753,6 @@ fn maybeStartAcpTitleTask(
     // Unit tests share the real provider bundles; never spawn network side
     // calls from a test process. Wiring is covered by e2e mock servers.
     if (comptime @import("builtin").is_test) return;
-    if (comptime host_target.is_wasm) return;
     if (!state.session_titles or recovery) return;
     // A prompt cancelled while its MCP tools loaded goes on only to end
     // cancelled, and sends no model request
@@ -3584,7 +2952,7 @@ pub fn runSubagentChild(
         .route = &route,
     };
     defer ctx.deinitPublishedToolCalls();
-    var child_bridge: libfx_hooks.Bridge = undefined;
+    var child_bridge: observer_mod.Bridge = undefined;
     if (captured_hooks) |hook_config| {
         child_bridge.init(alloc, &state.writer, turn.child_id orelse session_id, message.id, hook_config);
         child_bridge.root_session_id = session_id;
@@ -3606,11 +2974,11 @@ pub fn runSubagentChild(
             .questions_answerable = true,
             .behind_toolbox = state.toolbox_behind.slice(),
         },
-        .{ .runner = if (comptime host_target.is_wasm) false else state.sandbox_policy != null },
+        .{ .runner = state.sandbox_policy != null },
     ) catch return error.OutOfMemory;
     defer child_projection.deinit(alloc);
-    var skill_catalog: skill_runtime.CatalogLease = if (!state.cfg.minimalKernel()) state.skills.acquireCatalog() else .{};
-    defer if (!state.cfg.minimalKernel()) skill_catalog.deinit();
+    var skill_catalog: skill_runtime.CatalogLease = state.skills.acquireCatalog();
+    defer skill_catalog.deinit();
     // The run's own route copy is the sign-in its tool context sends, so the
     // context borrows it and nothing is copied or left behind (`route.deinit`
     // zeroes it when the run ends).
@@ -3689,16 +3057,14 @@ fn refreshProjectContext(
     state.context_snapshot = gathered;
 }
 
-/// Host tools plus every tool of the session's always-loaded MCP servers, so
-/// client-provided tools stay callable on each turn without a search. The
-/// result is allocated in `arena`, which must outlive the turn.
+/// Every tool of the session's always-loaded MCP servers, so they stay
+/// callable on each turn without a search. The result is allocated in
+/// `arena`, which must outlive the turn.
 fn initialDynamicTools(
     ctx: *AcpContext,
     arena: Allocator,
 ) ![]const agent_stream_provider.DynamicFunctionTool {
-    const host_tools = ctx.state.host_tools.dynamic_tools;
-    if (comptime host_target.is_wasm) return host_tools;
-    const session = if (ctx.state.active_session) |*active| active else return host_tools;
+    const session = if (ctx.state.active_session) |*active| active else return &.{};
     const session_mcp_host = if (ctx.state.cfg.allowsAcpMcp()) session.mcp_host else null;
     const loaded = if (session_mcp_host) |h| h.catalog.snapshotAlwaysLoadedTools(
         arena,
@@ -3708,17 +3074,16 @@ fn initialDynamicTools(
         &session.cancel_flag,
     ) catch |err| {
         // The prompt's cancel came before the servers' tools loaded. The
-        // turn goes on with the host's tools and ends at its first cancel
-        // check, so the prompt ends cancelled, as a cancel anywhere else
-        // ends it, and its open turn closes the same way (R2.4).
-        if (err == error.Cancelled and session.cancel_flag.load(.seq_cst)) return host_tools;
+        // turn goes on with no tools and ends at its first cancel check, so
+        // the prompt ends cancelled, as a cancel anywhere else ends it, and
+        // its open turn closes the same way (R2.4).
+        if (err == error.Cancelled and session.cancel_flag.load(.seq_cst)) return &.{};
         return err;
-    } else return host_tools;
+    } else return &.{};
     if (loaded.notice) |notice| try pushContextNotice(@ptrCast(ctx), notice);
-    if (loaded.tools.len == 0) return host_tools;
+    if (loaded.tools.len == 0) return &.{};
     var tools: std.ArrayList(agent_stream_provider.DynamicFunctionTool) = .empty;
-    try tools.ensureTotalCapacity(arena, host_tools.len + loaded.tools.len);
-    tools.appendSliceAssumeCapacity(host_tools);
+    try tools.ensureTotalCapacity(arena, loaded.tools.len);
     for (loaded.tools) |selected| {
         try runtime_gateway_step.recordSelectedDynamicTool(arena, &tools, selected);
     }
@@ -3749,39 +3114,16 @@ fn buildAgentConfig(
         .gateway_chat_url = state.cfg.gateway_chat_url,
         .advertised_tool_names = sections.advertised_tool_names,
         .advertised_functions = sections.advertised_functions,
-        .initial_dynamic_tools = sections.initial_dynamic_tools orelse state.host_tools.dynamic_tools,
+        .initial_dynamic_tools = sections.initial_dynamic_tools orelse &.{},
         .provider_capabilities = state.cfg.provider_set.select(session.provider).capabilities,
         .custom_tool_guidance = sections.custom_tool_guidance,
         .agent_step_limit = session.agent_step_limit,
         .cancel_flag = &session.cancel_flag,
         .workspace_root = state.workspace_root,
         .access_scope = state.workspace_access.scope(state.workspace_root),
-        .enforce_response_language = !state.cfg.minimalKernel(),
+        .enforce_response_language = true,
         .context_limits = state.context_limits,
     };
-}
-
-test "libfx inline prompt source references survive capture without a filesystem" {
-    const alloc = std.testing.allocator;
-    var parsed = try parsePromptInput(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\"}]}");
-    defer parsed.deinit(alloc);
-    try parsed.captureImagesInline(alloc);
-    try std.testing.expectEqual(@as(usize, 1), parsed.images.len);
-    try std.testing.expectEqualStrings("host:original", parsed.images[0].source_ref.?);
-    try std.testing.expect(parsed.images[0].inline_data == null);
-    try std.testing.expect(parsed.images[0].snapshot_path == null);
-    try std.testing.expectEqualStrings("[Image #1]", parsed.text);
-
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"bad\\nref\"}]}"));
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"text/plain\",\"sourceRef\":\"host:original\"}]}"));
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\",\"data\":\"Zh==\"}]}"));
-
-    var attachments = TestAttachmentStore{ .id = 3, .bytes = "unused" };
-    var with_store = try parsePromptInputWithFirstImageId(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\"}]}", 1, attachments.store());
-    defer with_store.deinit(alloc);
-    try with_store.captureImagesInline(alloc);
-    try std.testing.expectEqualStrings("host:original", with_store.images[0].source_ref.?);
-    try std.testing.expectEqual(@as(usize, 0), attachments.taken);
 }
 
 const PendingPromptImage = struct {
@@ -3789,8 +3131,6 @@ const PendingPromptImage = struct {
     bytes: []u8,
     media_type: []u8,
     source_ref: ?[]u8 = null,
-    /// The name the host stored the bytes under before it sent them.
-    stored_name: ?session_codec.ImageName = null,
 
     fn deinit(self: *PendingPromptImage, alloc: Allocator) void {
         alloc.free(self.bytes);
@@ -3800,35 +3140,12 @@ const PendingPromptImage = struct {
     }
 };
 
-/// The latest time a host may give, in milliseconds since the epoch: the
-/// largest integer a JavaScript number holds exactly.
-const max_host_time_ms: i64 = (1 << 53) - 1;
-
 const ParsedPromptInput = struct {
     text: []u8,
     continue_recovery: bool = false,
-    /// A resume whose host stopped the turn itself, as a close or a deadline
-    /// cut-off (`_meta.fx.hostStopped`).
-    host_stopped: bool = false,
-    /// A resume of a turn its host cancelled (`_meta.fx.cancelled`), such as
-    /// a durable session whose stored cancel the engine never heard: it ends
-    /// the turn as cancelled and sends nothing.
-    resume_cancelled: bool = false,
     /// A resume whose host holds none of the turn's earlier output, such as
     /// an engine in a new process: the turn sends its saved reply again.
     fresh_output: bool = false,
-    /// The follow-up this prompt runs, which its first progress places.
-    input_id: ?[]u8 = null,
-    /// The host's id for the turn this prompt starts.
-    turn_id: ?[]u8 = null,
-    /// Calls a resumed turn's crash left running that the host asked to run
-    /// again instead of leaving them to the model.
-    rerun_call_ids: [][]u8 = &.{},
-    /// Whether the host already recorded the follow-up as accepted.
-    input_accepted: bool = false,
-    /// When a journaled turn stops, in milliseconds since the epoch: its
-    /// first model request at or after it yields instead of going out.
-    yield_at_ms: ?i64 = null,
     targets: []context_contract.ApplicableTarget = &.{},
     omissions: []context_contract.ContextOmissionInput = &.{},
     omission_summary: ?context_contract.ContextOmissionSummary = null,
@@ -3860,64 +3177,12 @@ const ParsedPromptInput = struct {
         self.images = images;
     }
 
-    /// libfx kernel sessions have no filesystem snapshot backend on either
-    /// host (native or wasm), so their prompt images keep validated bytes on
-    /// the attachment itself and serialize through the kernel checkpoint.
-    fn captureImagesInline(self: *ParsedPromptInput, alloc: Allocator) !void {
-        if (self.pending_images.len == 0) return;
-        const images = try alloc.alloc(types.ImageAttachment, self.pending_images.len);
-        var captured: usize = 0;
-        errdefer {
-            for (images[0..captured]) |attachment| {
-                types.freeImageAttachment(alloc, attachment);
-            }
-            alloc.free(images);
-        }
-        for (self.pending_images, 0..) |pending, index| {
-            var attachment = if (pending.bytes.len == 0) ref: {
-                if (pending.source_ref == null or !image_data.supportedMediaType(pending.media_type)) return error.InvalidPromptImage;
-                const path = try alloc.print(image_attachments.inline_image_path_prefix ++ "{d}", .{pending.id});
-                errdefer alloc.free(path);
-                break :ref types.ImageAttachment{
-                    .id = pending.id,
-                    .path = path,
-                    .media_type = try alloc.dupe(u8, pending.media_type),
-                };
-            } else try image_attachments.captureInlineImageBytesInMemory(
-                alloc,
-                pending.id,
-                pending.media_type,
-                pending.bytes,
-            );
-            errdefer types.freeImageAttachment(alloc, attachment);
-            if (pending.source_ref) |value| attachment.source_ref = try alloc.dupe(u8, value);
-            images[index] = attachment;
-            captured += 1;
-        }
-        self.images = images;
-    }
-
-    /// Tells the session's store which captured images the host stored
-    /// before it sent them, so its events name them. `captureImagesInline`
-    /// keeps the order.
-    fn noteStoredImages(self: *const ParsedPromptInput, sink: session_sink.SessionSink) Allocator.Error!void {
-        std.debug.assert(self.images.len == self.pending_images.len);
-        for (self.images, self.pending_images) |image, pending| {
-            const name = pending.stored_name orelse continue;
-            try sink.promptImageStored(image, name);
-        }
-    }
-
     fn retainImageSnapshots(self: *ParsedPromptInput) void {
         self.retain_image_snapshots = true;
     }
 
     fn deinit(self: *ParsedPromptInput, alloc: Allocator) void {
         alloc.free(self.text);
-        if (self.input_id) |id| alloc.free(id);
-        if (self.turn_id) |id| alloc.free(id);
-        for (self.rerun_call_ids) |id| alloc.free(id);
-        if (self.rerun_call_ids.len > 0) alloc.free(self.rerun_call_ids);
         for (self.targets) |target| alloc.free(@constCast(target.path));
         if (self.targets.len > 0) alloc.free(self.targets);
         for (self.omissions) |omission| alloc.free(@constCast(omission.source));
@@ -3936,7 +3201,7 @@ const ParsedPromptInput = struct {
 };
 
 fn parsePromptInput(alloc: Allocator, params_json: []const u8) !ParsedPromptInput {
-    return parsePromptInputWithFirstImageId(alloc, params_json, 1, null);
+    return parsePromptInputWithFirstImageId(alloc, params_json, 1);
 }
 
 /// Decodes a standard ACP image block's canonical base64 `data`. Caller owns
@@ -3962,56 +3227,10 @@ fn decodePromptImageData(alloc: Allocator, data_value: std.json.Value) ![]u8 {
     return decoded;
 }
 
-/// Takes the raw image bytes a libfx host attached beside the prompt frame.
-/// Hosts without an attachment store cannot reference one. Caller owns the
-/// returned bytes.
-fn takePromptImageAttachment(
-    alloc: Allocator,
-    attachments: ?host_attachments.Store,
-    value: std.json.Value,
-) ![]u8 {
-    const store = attachments orelse return error.UnsupportedPromptImage;
-    const id = host_attachments.idFromJson(value) orelse return error.InvalidPromptImage;
-    const bytes = store.take(alloc, id, image_attachments.max_image_bytes) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.AttachmentTooLarge => error.ImageTooLarge,
-        error.AttachmentUnavailable => error.InvalidPromptImage,
-    };
-    if (bytes.len == 0) {
-        alloc.free(bytes);
-        return error.InvalidPromptImage;
-    }
-    return bytes;
-}
-
-/// At most this many calls of a resumed turn run again; a turn's response
-/// makes no more calls than its batch limit.
-const max_rerun_calls = 128;
-const max_call_id_bytes = 256;
-
-/// The call ids in `value`, a JSON array of strings, owned by the caller.
-/// Anything else, and ids that are empty or too long, are left out.
-fn ownedCallIds(alloc: Allocator, value: std.json.Value) Allocator.Error![][]u8 {
-    if (value != .array) return &.{};
-    var ids: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (ids.items) |id| alloc.free(id);
-        ids.deinit(alloc);
-    }
-    for (value.array.items) |item| {
-        if (ids.items.len == max_rerun_calls) break;
-        if (item != .string or item.string.len == 0 or item.string.len > max_call_id_bytes) continue;
-        try ids.append(alloc, try alloc.dupe(u8, item.string));
-    }
-    if (ids.items.len == 0) return &.{};
-    return ids.toOwnedSlice(alloc);
-}
-
 fn parsePromptInputWithFirstImageId(
     alloc: Allocator,
     params_json: []const u8,
     first_image_id: usize,
-    attachments: ?host_attachments.Store,
 ) !ParsedPromptInput {
     if (first_image_id == 0) return error.InvalidImageId;
     const parsed = std.json.parseFromSlice(std.json.Value, alloc, params_json, .{}) catch
@@ -4021,28 +3240,11 @@ fn parsePromptInputWithFirstImageId(
     if (parsed.value != .object) return .{ .text = try alloc.dupe(u8, "") };
 
     const continue_recovery = acp_types.fxMetaBool(parsed.value.object, "continueRecovery") orelse false;
-    const host_stopped = acp_types.fxMetaBool(parsed.value.object, "hostStopped") orelse false;
-    const resume_cancelled = continue_recovery and (acp_types.fxMetaBool(parsed.value.object, "cancelled") orelse false);
     const fresh_output = acp_types.fxMetaBool(parsed.value.object, "freshOutput") orelse false;
-    const input_id: ?[]const u8 = if (acp_types.fxMetaField(parsed.value.object, "inputId")) |value|
-        if (value == .string and libfx_steering.validInputId(value.string)) value.string else null
-    else
-        null;
-    const input_accepted = acp_types.fxMetaBool(parsed.value.object, "inputAccepted") orelse false;
-    const turn_id: ?[]const u8 = if (acp_types.fxMetaField(parsed.value.object, "turnId")) |value|
-        if (value == .string and libfx_steering.validInputId(value.string)) value.string else null
-    else
-        null;
-    const rerun_value = acp_types.fxMetaField(parsed.value.object, "rerun");
-    // A JavaScript host gives a time it can hold as a number.
-    const yield_at_ms: ?i64 = if (acp_types.fxMetaInteger(parsed.value.object, "yieldAt")) |ms|
-        if (ms > 0 and ms <= max_host_time_ms) ms else null
-    else
-        null;
 
     const prompt_arr = parsed.value.object.get("prompt") orelse
-        return .{ .text = try alloc.dupe(u8, ""), .continue_recovery = continue_recovery, .host_stopped = host_stopped, .resume_cancelled = resume_cancelled, .fresh_output = fresh_output };
-    if (prompt_arr != .array) return .{ .text = try alloc.dupe(u8, ""), .continue_recovery = continue_recovery, .host_stopped = host_stopped, .resume_cancelled = resume_cancelled, .fresh_output = fresh_output };
+        return .{ .text = try alloc.dupe(u8, ""), .continue_recovery = continue_recovery, .fresh_output = fresh_output };
+    if (prompt_arr != .array) return .{ .text = try alloc.dupe(u8, ""), .continue_recovery = continue_recovery, .fresh_output = fresh_output };
 
     var text_buf: std.ArrayList(u8) = .empty;
     defer text_buf.deinit(alloc);
@@ -4084,21 +3286,9 @@ fn parsePromptInputWithFirstImageId(
                 if (value != .string or !image_data.validSourceRef(value.string)) return error.InvalidPromptImage;
                 break :ref value.string;
             } else null;
-            const decoded = if (acp_types.fxMetaField(block.object, "attachment")) |attachment| bytes: {
-                if (block.object.get("data") != null) return error.InvalidPromptImage;
-                break :bytes try takePromptImageAttachment(alloc, attachments, attachment);
-            } else if (block.object.get("data")) |data_value|
-                try decodePromptImageData(alloc, data_value)
-            else bytes: {
-                if (source_ref_value == null or !image_data.supportedMediaType(media_type_value.string)) return error.InvalidPromptImage;
-                break :bytes try alloc.alloc(u8, 0);
-            };
+            const data_value = block.object.get("data") orelse return error.InvalidPromptImage;
+            const decoded = try decodePromptImageData(alloc, data_value);
             errdefer alloc.free(decoded);
-            // A host with an image store names the bytes it stored first.
-            const stored_name: ?session_codec.ImageName = if (acp_types.fxMetaField(block.object, "stored")) |value| name: {
-                if (value != .string or decoded.len == 0) return error.InvalidPromptImage;
-                break :name session_codec.imageName(value.string) orelse return error.InvalidPromptImage;
-            } else null;
 
             const image_id = std.math.add(usize, first_image_id, pending_images.items.len) catch
                 return error.ImageIdOverflow;
@@ -4117,7 +3307,6 @@ fn parsePromptInputWithFirstImageId(
                 .bytes = decoded,
                 .media_type = media_type,
                 .source_ref = source_ref,
-                .stored_name = stored_name,
             });
         } else if (std.mem.eql(u8, block_type.string, "resource")) {
             if (block.object.get("resource")) |resource| {
@@ -4171,16 +3360,9 @@ fn parsePromptInputWithFirstImageId(
     var result = ParsedPromptInput{
         .text = try alloc.dupe(u8, text_buf.items),
         .continue_recovery = continue_recovery,
-        .host_stopped = host_stopped,
-        .resume_cancelled = resume_cancelled,
         .fresh_output = fresh_output,
-        .input_accepted = input_accepted,
-        .yield_at_ms = yield_at_ms,
     };
     errdefer result.deinit(alloc);
-    if (input_id) |id| result.input_id = try alloc.dupe(u8, id);
-    if (turn_id) |id| result.turn_id = try alloc.dupe(u8, id);
-    if (rerun_value) |value| result.rerun_call_ids = try ownedCallIds(alloc, value);
     result.targets = try targets.toOwnedSlice(alloc);
     result.omissions = try omissions.toOwnedSlice(alloc);
     result.pending_images = try pending_images.toOwnedSlice(alloc);
@@ -4243,11 +3425,10 @@ fn localFileTargetPath(alloc: Allocator, uri_text: []const u8) Allocator.Error!?
 }
 
 /// The session's cache warmer, when the profile keeps it on. Unit tests
-/// share the real provider bundles and never ping, and a libfx host owns
-/// its sessions' lifetimes, so its kernel sends no requests of its own.
+/// share the real provider bundles and never ping.
 fn acpCacheWarmer(state: *server.ServerState, session: *server.ActiveSessionState) ?*@import("../core/agent/runtime/cache_warmer.zig").Warmer {
-    if (comptime @import("builtin").is_test or host_target.is_wasm) return null;
-    if (state.cfg.minimalKernel() or !state.cache_warming) return null;
+    if (comptime @import("builtin").is_test) return null;
+    if (!state.cache_warming) return null;
     return session.session_rt.cacheWarmer();
 }
 
@@ -4262,19 +3443,14 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
     var deps: agent_runtime.AgentRuntimeDeps = .{
         .ctx = @ptrCast(ctx),
         .observer = ctx.observer,
-        .agent_stream_provider = webModelStream(ctx, server.streamProviderFor(ctx.state, ctx.state.active_session.?.provider)),
+        .agent_stream_provider = server.streamProviderFor(ctx.state, ctx.state.active_session.?.provider),
         .report_usage = reportUsage,
-        .flush_assistant_stream_per_content_chunk = host_target.is_wasm,
         .render_assistant_text = false,
         .tool_registry = ctx.toolRegistry(),
         .context_registry = ctx.state.cfg.context_registry,
         .context_enabled = ctx.state.context_enabled,
         .finalize_turn = finalizeTurn,
         .take_steering_boundary = takeSteeringBoundary,
-        .turn_handed_off = turnHandedOff,
-        // The web core's host keeps its steering queue, so the core asks it
-        // while a reply streams whether a steer should cut it short.
-        .cooperative_transport_pulse = if (comptime host_target.is_wasm) .{ .ctx = @ptrCast(ctx), .run = pulseHostSteering } else null,
         .append_runtime_context = appendRuntimeContext,
         .append_static_context = appendStaticContext,
         .validate_tool_call_texts = validateToolCallTexts,
@@ -4296,9 +3472,8 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
         .publish_deferred_tool_completion = publishDeferredToolCompletion,
         .propagate_history_turn = propagateHistoryTurn,
         .append_turn_piece = if (session.sink.keeps(.turn_pieces)) SessionCallbacks.turnProgress else null,
-        // ACP leaves a refused or failed turn out of the history, and the host
-        // that holds the turn ends it: a libfx journal in `endJournalTurn`, and
-        // native `fx acp`'s v2 log in `dropRefusedV2Turn` and `dropFailedV2Turn`
+        // ACP leaves a refused or failed turn out of the history, and the v2
+        // log ends it in `dropRefusedV2Turn` and `dropFailedV2Turn`
         // (`tests/tla/acp/AcpStopReasons.tla` dropped_failure).
         .session_log_turns = false,
         .record_usage = if (session.sink.keeps(.usage)) SessionCallbacks.replyUsage else null,
@@ -4308,13 +3483,6 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
         .reach_workspace = if (comptime !turn_capture.supported) null else if (session.sink.keeps(.workspace_captures) and session.capture_home != null) reachWorkspace else null,
         .commit_context_compaction = .{ .commit = commitContextCompaction },
         .turn_cancel = .{ .marks = &session.turn_marks, .turn = session.prompt_turn },
-        .recovery_checkpoint = if (session.sink.keeps(.checkpoints))
-            .{
-                .set = SessionCallbacks.requestCheckpoint,
-                .clear = SessionCallbacks.checkpointCleared,
-            }
-        else
-            null,
         .propagate_grant = retainAcpGrant,
         .push_event = pushEvent,
         .push_text = pushText,
@@ -4342,7 +3510,7 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
         .record_tool_call_rejected = recordToolCallRejected,
         .record_tool_call_failed = recordToolCallFailed,
     };
-    if (ctx.state.cfg.allowsNativeTools()) deps.release_agent_terminal_lease = releaseAgentTerminalLease;
+    deps.release_agent_terminal_lease = releaseAgentTerminalLease;
     return deps;
 }
 
@@ -4357,9 +3525,7 @@ fn snapshotSessionPermissionMode(raw_ctx: *anyopaque) PermissionMode {
 /// `session/prompt` with `_meta.fx.steer` during a turn; each delivered message
 /// is replayed as a user message where it joined the turn. A cancelled ACP
 /// turn stops instead of continuing with queued steering, and the steering
-/// prompt responses report what was dropped. A libfx turn continues past a
-/// cancel only when a steer interrupted its reply; after a user cancel it
-/// takes nothing, and its end hands back what was still queued.
+/// prompt responses report what was dropped.
 fn takeSteeringBoundary(
     raw_ctx: *anyopaque,
     arena: Allocator,
@@ -4367,83 +3533,17 @@ fn takeSteeringBoundary(
     kind: worker_runtime.SteeringBoundaryKind,
 ) !worker_runtime.SteeringBoundaryResult {
     const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
-    if (kind == .release) {
-        // As on native: the turn takes nothing here, and a user cancel stays.
-        server.releaseSteeringInterrupt(ctx.state);
-        return .none;
-    }
-    const close_if_empty = kind == .finalizing;
-    if (comptime host_target.is_wasm) {
-        server.noteSteeringBoundary(ctx.state);
-        // The host closes its steering when the user cancels the turn, which
-        // wins over a steer's interrupt. A handoff ends the turn here.
-        const host_steering = js_host_steering.state();
-        if (host_steering == .open and host_steering.open.handoff) {
-            // As on native: a handoff's interrupt is spent and the turn ends.
-            server.noteHostSteeringHandoff(ctx.state);
-            if (kind != .cancelled) {
-                // The turn ends with its reply, so the interrupt stops none of its Stop hooks.
-                server.releaseSteeringInterrupt(ctx.state);
-                return .handoff;
-            }
-            _ = server.takeSteeringInterrupt(ctx.state);
-            return .interrupt;
-        }
-        // The host closed its steering for a user cancel, which the turn
-        // learns here or at a pulse: the cancel's journal mark goes before
-        // the turn's end, as the native reader writes it.
-        if (kind == .cancelled and host_steering == .closed and !ctx.closed_host_steering) {
-            hearHostUserCancel(ctx.state);
-        }
-        const steered = kind == .cancelled and host_steering != .closed and
-            server.takeSteeringInterrupt(ctx.state) != null;
-        const taken = try js_host_steering.takeAll(arena);
-        if (taken.len > 0) {
-            // As on native, an interrupt this boundary beat is spent here.
-            if (kind != .cancelled) server.releaseSteeringInterrupt(ctx.state);
-            try acceptHostSteering(ctx, taken);
-            const messages = try arena.alloc(worker_runtime.SteeringMessage, taken.len);
-            for (taken, messages) |entry, *message| {
-                message.* = .{ .text = entry.text };
-                try publishSteeringReplay(ctx, entry.text, null, entry.id);
-            }
-            return .{ .continue_turn = messages };
-        }
-        if (steered) return .{ .continue_turn = &.{} };
-        if (close_if_empty) {
-            ctx.closed_host_steering = true;
-            js_host_steering.close();
-        }
-        return if (kind == .cancelled) .interrupt else .none;
-    }
-    const kernel = ctx.state.cfg.minimalKernel();
-    if (kind == .cancelled and !kernel) return .interrupt;
-    if (kind == .cancelled) {
-        // A user cancel ends the turn, and so does a handoff's interrupt.
-        const interrupt = server.takeSteeringInterrupt(ctx.state) orelse return .interrupt;
-        if (interrupt == .handoff) return .interrupt;
-    } else if (kernel and server.steeringHandoffPending(ctx.state)) {
-        // A steer that cannot join the turn runs next: the turn ends here, and
-        // its end hands back the steering it did not take. The turn ends with
-        // its reply, so a steer's interrupt stops none of its Stop hooks.
-        server.releaseSteeringInterrupt(ctx.state);
-        return .handoff;
-    }
+    if (kind == .release) return .none;
+    if (kind == .cancelled) return .interrupt;
     // ACP keeps accepting steering until the turn has fully returned: a
     // pending subagent can continue a turn past its final boundary, and a
     // steering prompt that arrives after input closes joins the worker from
     // the connection reader, which must never wait on work that needs it.
-    const drained = try server.takeSteering(ctx.state, arena, close_if_empty and kernel);
-    // A steer's interrupt continues the turn even when the steer was
-    // withdrawn meanwhile: the cut-off request goes out again.
-    if (drained.texts.len == 0) return if (kind == .cancelled) .{ .continue_turn = &.{} } else .none;
-    try noteJournalPlacement(ctx, drained.input_ids);
-    // A steer's interrupt that a later boundary beat is spent with its steer.
-    if (kernel and kind != .cancelled) server.releaseSteeringInterrupt(ctx.state);
-    // Steering shows where it joined the turn, a libfx steer by its input id.
-    for (drained.texts, drained.request_ids, 0..) |text, request_id, index| {
-        const input_id: ?[]const u8 = if (index < drained.input_ids.len) drained.input_ids[index] else null;
-        try publishSteeringReplay(ctx, text, request_id, input_id);
+    const drained = try server.takeSteering(ctx.state, arena);
+    if (drained.texts.len == 0) return .none;
+    // Steering shows where it joined the turn.
+    for (drained.texts, drained.request_ids) |text, request_id| {
+        try publishSteeringReplay(ctx, text, request_id);
     }
     // An ACP client's steering is the user's own.
     const messages = try arena.alloc(worker_runtime.SteeringMessage, drained.texts.len);
@@ -4454,126 +3554,7 @@ fn takeSteeringBoundary(
     return .{ .continue_turn = messages };
 }
 
-/// The host closes steering when the user cancels the turn, and the
-/// `session/cancel` it also sends waits on stdin until the prompt returns.
-/// Between sends nothing else carries the cancel, so a retry wait would sit
-/// it out. A host that never opened steering never closes it this way.
-fn cancelOnHostSteeringClosed(ctx: *AcpContext) void {
-    if (!ctx.saw_host_steering_open or ctx.closed_host_steering) return;
-    const session = if (ctx.state.active_session) |*active| active else return;
-    const already_cancelled = session.cancel_flag.load(.seq_cst);
-    hearHostUserCancel(ctx.state);
-    if (already_cancelled) return;
-    debug_trace.eventf("interrupt", "cancel_requested", .{}, "source=host_steering_closed", .{});
-}
-
-/// The web core reads no ACP message while a prompt runs, so it hears the
-/// user's cancel as closed host steering and does what the native reader's
-/// `server.handleCancel` does. The cancel's journal mark goes first, so the
-/// turn's end comes after it (`server.markCancelling`). The turn's steering
-/// learns that the user cancelled, so a handoff it noted earlier does not
-/// save the turn as a handoff (`sdk/tests/test-core-steering-tools.mjs`
-/// handoffThenCancel).
-fn hearHostUserCancel(state: *server.ServerState) void {
-    const session = if (state.active_session) |*active| active else return;
-    server.markCancelling(session);
-    session.turn_cancel.store(true, .seq_cst);
-    session.cancel_flag.store(true, .seq_cst);
-    if (state.cfg.minimalKernel()) session.steering.cancelForUser(&session.cancel_flag);
-}
-
-/// The turn's model stream: on the web core, `WebModelStream` over `inner`.
-fn webModelStream(ctx: *AcpContext, inner: agent_stream_provider.Provider) agent_stream_provider.Provider {
-    if (comptime !host_target.is_wasm) return inner;
-    ctx.web_model_stream = .{ .inner = inner, .ctx = ctx };
-    return ctx.web_model_stream.provider();
-}
-
-/// The web core's model stream. Its host closes steering and aborts the open
-/// request in one step when the user cancels, so the read fails before any
-/// pulse sees the closed steering. A read that fails as cancelled while the
-/// host's steering is closed is that cancel: the turn's mark and cancel flags
-/// go before the error does, so the turn ends cancelled, not as a finished
-/// turn with an empty reply (`tests/tla/sdk/CancelMark.tla`
-/// `HearAtAbortedRead`). A cancel a pulse already took for the closed
-/// steering is taken again at no cost, as every pulse does while steering is
-/// closed: the journal keeps one mark and the flags stay set. A read that
-/// fails for another reason, or while steering is open, such as one the
-/// host's own fetch aborts, fails as before (`sdk/tests/test-journal.mjs` "a
-/// model read the host's own fetch aborts while steering is open, or a
-/// network fault, ends as before, with no cancel mark").
-const WebModelStream = struct {
-    inner: agent_stream_provider.Provider,
-    ctx: *AcpContext,
-
-    fn provider(self: *WebModelStream) agent_stream_provider.Provider {
-        var wrapped = self.inner;
-        wrapped.context = self;
-        wrapped.stream_fn = stream;
-        if (self.inner.build_request_fn != null) wrapped.build_request_fn = buildRequest;
-        return wrapped;
-    }
-
-    fn stream(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.ModelRequest) anyerror!agent_stream_provider.Result {
-        const self: *WebModelStream = @ptrCast(@alignCast(raw.?));
-        return self.inner.stream(alloc, request) catch |err| {
-            if (err == error.Cancelled and js_host_steering.state() == .closed) cancelOnHostSteeringClosed(self.ctx);
-            return err;
-        };
-    }
-
-    fn buildRequest(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.RequestData) anyerror![]u8 {
-        const self: *WebModelStream = @ptrCast(@alignCast(raw.?));
-        return self.inner.build_request_fn.?(self.inner.context, alloc, request);
-    }
-};
-
-/// The web core's cooperative pulse while a model reply streams: steering its
-/// host holds interrupts the reply under the same rule as the native kernel's.
-fn pulseHostSteering(raw_ctx: *anyopaque) anyerror!void {
-    const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
-    switch (js_host_steering.state()) {
-        .closed => cancelOnHostSteeringClosed(ctx),
-        .open => |open| {
-            ctx.saw_host_steering_open = true;
-            if (open.handoff) {
-                server.noteHostSteeringHandoff(ctx.state);
-            } else if (server.claimHostSteeringInterrupt(ctx.state, open.queued)) {
-                debug_trace.logf("acp", "host steering interrupts the streaming reply queued={d}", .{open.queued});
-            }
-        },
-    }
-}
-
-/// The next progress of a session whose store keeps where inputs go places
-/// the inputs a boundary took.
-fn noteJournalPlacement(ctx: *AcpContext, input_ids: []const ?[]u8) !void {
-    const session = if (ctx.state.active_session) |*value| value else return;
-    session.session_write_mutex.lockUncancelable(io_mod.getIo());
-    defer session.session_write_mutex.unlock(io_mod.getIo());
-    if (!session.sink.keeps(.input_placement)) return;
-    for (input_ids) |maybe_id| {
-        const id = maybe_id orelse continue;
-        try session.sink.inputsPlaced(&.{id});
-    }
-}
-
-/// The web core takes steering from the host at a boundary, so a session
-/// whose store keeps where inputs go records each input as accepted when it
-/// arrives, and the next progress places it in the same barrier.
-fn acceptHostSteering(ctx: *AcpContext, taken: []const js_host_steering.Taken) !void {
-    const session = if (ctx.state.active_session) |*value| value else return;
-    session.session_write_mutex.lockUncancelable(io_mod.getIo());
-    defer session.session_write_mutex.unlock(io_mod.getIo());
-    if (!session.sink.keeps(.input_placement)) return;
-    for (taken) |entry| {
-        const id = entry.id orelse continue;
-        _ = try session.sink.inputAccepted(entry.text, id, .steer);
-        try session.sink.inputsPlaced(&.{id});
-    }
-}
-
-fn publishSteeringReplay(ctx: *AcpContext, text: []const u8, request_id: ?jsonrpc.RequestId, input_id: ?[]const u8) !void {
+fn publishSteeringReplay(ctx: *AcpContext, text: []const u8, request_id: ?jsonrpc.RequestId) !void {
     var message_id_storage: acp_types.MessageIdBuffer = undefined;
     const message_id = acp_types.generateMessageId(&message_id_storage);
     var update: std.Io.Writer.Allocating = .init(ctx.alloc);
@@ -4581,7 +3562,7 @@ fn publishSteeringReplay(ctx: *AcpContext, text: []const u8, request_id: ?jsonrp
     try update.writer.writeAll("{\"sessionId\":");
     try jsonrpc.writeJsonStr(ctx.session_id, &update.writer);
     try update.writer.writeAll(",\"update\":");
-    try acp_types.writeSteeringUserMessageChunk(&update.writer, message_id, text, request_id, input_id);
+    try acp_types.writeSteeringUserMessageChunk(&update.writer, message_id, text, request_id);
     try update.writer.writeByte('}');
     try ctx.state.writer.writeNotification(ctx.alloc, "session/update", update.written());
 }
@@ -4722,11 +3703,6 @@ fn availableModelCapabilities(
         model,
         ctx.state.cfg.provider_set.select(ctx.routeView(session).provider).fallbackModelCapabilities(model),
     );
-}
-
-fn turnHandedOff(raw_ctx: *anyopaque, _: u64) bool {
-    const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
-    return server.steeringHandoffPending(ctx.state);
 }
 
 fn finalizeTurn(raw_ctx: *anyopaque, turn_id: u64, outcome: types.TurnPresentationOutcome, disposition: ?types.ProviderCompletionDisposition) !void {
@@ -5309,7 +4285,7 @@ fn executeToolCall(
     };
     defer elicitation_responder.deinit();
     // WASM runs no MCP servers (allow_acp_mcp is false) and no remote setup (A4), so nothing asks it.
-    if (comptime !host_target.is_wasm) tool_ctx.mcp_input_responder = elicitation_responder.responder();
+    tool_ctx.mcp_input_responder = elicitation_responder.responder();
     var question_asker: AcpQuestionAsker = .{ .responder = &elicitation_responder };
     if (questionsReachClient(ctx.state)) tool_ctx.question_asker = .{ .ctx = @ptrCast(&question_asker), .ask = AcpQuestionAsker.ask };
     tool_ctx.root_user_intent_context = request.root_user_intent_context;
@@ -5331,10 +4307,7 @@ fn executeToolCall(
     execution_request.call.mcp_tool = request.call.mcp_tool orelse try ctx.executionMcpToolName(tool_sign_in.allocator(), request.call);
     tool_ctx.advertised_dynamic_tool_names = request.advertised_dynamic_tool_names;
     tool_ctx.agent_settings = request.agent_settings;
-    const result = (if (comptime host_target.is_wasm)
-        tool_runtime.executeHostToolCallAuthorized(tool_ctx, execution_request)
-    else
-        tool_runtime.executeToolCallAuthorized(tool_ctx, execution_request)) catch |err| {
+    const result = tool_runtime.executeToolCallAuthorized(tool_ctx, execution_request) catch |err| {
         const err_text = try formatToolExecutionError(
             raw_ctx,
             request.result_allocator,
@@ -5370,34 +4343,12 @@ fn completeAuthorizedToolCallTransport(
     return completeToolCallTransport(ctx, request.call, acp_id, result);
 }
 
-/// Gives the session's store a finished call's result (`SessionSink.toolResult`):
-/// a journal keeps it, so a crash before the next checkpoint answers the call
-/// with what the model sees, its images too, instead of with "may have partly
-/// run". Nothing waits for it. A cancelled call did not finish and stays
-/// unanswered.
-fn keepToolResult(ctx: *AcpContext, call: ToolCall, result: ToolExecutionResult) void {
-    if (result.cancelled) return;
-    const session = if (ctx.state.active_session) |*value| value else return;
-    session.session_write_mutex.lockUncancelable(io_mod.getIo());
-    defer session.session_write_mutex.unlock(io_mod.getIo());
-    session.sink.toolResult(.{
-        .id = call.id,
-        .name = call.name,
-        .failed = result.status == .failure,
-        .output = result.model_output,
-        .images = if (result.tool_result_memory) |memory| memory.tool_images else &.{},
-    }) catch |err| {
-        debug_trace.logf("session", "event=libfx_journal_tool_result_dropped call={s} err={s} answered_by=next_progress", .{ call.id, @errorName(err) });
-    };
-}
-
 fn completeToolCallTransport(
     ctx: *AcpContext,
     call: ToolCall,
     acp_id: []const u8,
     result: ToolExecutionResult,
 ) ToolExecutionResult {
-    keepToolResult(ctx, call, result);
     if (result.status != .failure and file_mutation_contract.isToolName(call.name) and
         result.committed_file_handoff != null)
     {
@@ -5570,7 +4521,6 @@ fn propagateHistoryTurn(raw_ctx: *anyopaque, turn: HistoryTurn) !void {
             session,
             turn,
             ctx.current_prompt_input,
-            ctx.state.alloc,
         );
         if (std.meta.activeTag(turn) != .compacted_summary) ctx.history_committed = true;
     }
@@ -5587,45 +4537,6 @@ const SessionCallbacks = session_callbacks.SessionCallbacks(AcpContext, struct {
     pub fn sink(ctx: *AcpContext) session_sink.SessionSink {
         const session = if (ctx.state.active_session) |*value| value else return .none;
         return session.sink;
-    }
-
-    /// A call to an idempotent tool that does not write runs ahead of its
-    /// intent: a crash before the intent lands only makes the model ask
-    /// again, and running a lookup twice under a new execution id is
-    /// harmless. Every other call waits, so a call with effects is never
-    /// unrecorded, and an idempotent writer keeps the execution id its effect
-    /// is keyed on: only a stored intent reruns a call under the same id. A
-    /// call fx's registry does not hold runs nothing here, so it does not
-    /// wait. That is every call the provider ran: it is named for the
-    /// provider's search backend, such as `exa_search`, and a libfx session
-    /// registers its provider tool as `web_search` (`server.zig`
-    /// `libfx_provider_tools`).
-    pub fn intentWaits(ctx: *AcpContext, calls: []const ToolCall) bool {
-        const registry = ctx.toolRegistry();
-        for (calls) |call| {
-            const tool = registry.lookup(call.name) orelse continue;
-            if (tool.host_idempotent and tool.host_concurrent) continue;
-            return true;
-        }
-        return false;
-    }
-
-    pub fn model(ctx: *AcpContext) []const u8 {
-        const session = if (ctx.state.active_session) |*value| value else return "";
-        return session.model;
-    }
-
-    pub fn yieldRequested(ctx: *AcpContext) bool {
-        const session = if (ctx.state.active_session) |*value| value else return false;
-        return hostAskedToYield(session);
-    }
-
-    /// The turn ends here, cancelled or stopped: the libfx steers it never
-    /// placed are withdrawn while they still belong to it, before the clear
-    /// ends it.
-    pub fn turnEnding(ctx: *AcpContext) !void {
-        const session = if (ctx.state.active_session) |*value| value else return;
-        try handBackUnplacedSteersLocked(ctx.alloc, ctx.state.alloc, session);
     }
 });
 
@@ -5688,72 +4599,6 @@ fn reachWorkspace(raw_ctx: *anyopaque, dir: []const u8, tool_name: []const u8) v
     session.turn_capture.reach(context, dir, tool_name, &session.session_write_mutex);
 }
 
-/// The wire a libfx journal on this connection reaches its host by: each
-/// event as a `libfx/journal_append` notification, and a wait for the host's
-/// store as a `libfx/journal_flush` request, which the web core asks its
-/// host's import for instead.
-pub fn journalWire(state: *server.ServerState) session_sink.JournalWire {
-    return .{ .context = state, .append_fn = appendJournalEvents, .flush_fn = flushJournalWire };
-}
-
-fn appendJournalEvents(context: *anyopaque, alloc: Allocator, params_json: []const u8) !void {
-    const state: *server.ServerState = @ptrCast(@alignCast(context));
-    try state.writer.writeNotification(alloc, "libfx/journal_append", params_json);
-}
-
-fn flushJournalWire(context: *anyopaque, alloc: Allocator, session_id: []const u8) !void {
-    try flushJournal(@ptrCast(@alignCast(context)), alloc, session_id);
-}
-
-/// Waits until the host holds every journal event sent so far: through the
-/// host's own flush where it gives one (`acp_runner.Config.journal_flush`),
-/// else with a `libfx/journal_flush` request.
-fn flushJournal(state: *server.ServerState, alloc: Allocator, session_id: []const u8) !void {
-    if (state.cfg.journal_flush) |flush| return flush();
-    if (server.outboundClosedOrCancelled(state)) return error.Cancelled;
-    const outbound_id = (server.beginOutboundRequest(state, .journal) catch
-        return error.JournalFlushFailed) orelse
-        return if (server.outboundClosedOrCancelled(state))
-            error.Cancelled
-        else
-            error.JournalFlushFailed;
-    var awaiting = true;
-    errdefer if (awaiting) {
-        server.cancelOutboundRequest(state, outbound_id);
-        if (server.awaitOutboundResponse(state, outbound_id, .journal)) |owned| {
-            var abandoned = owned;
-            abandoned.deinit(state.alloc);
-        }
-    };
-    var params: std.Io.Writer.Allocating = .init(alloc);
-    defer params.deinit();
-    try params.writer.writeAll("{\"sessionId\":");
-    try jsonrpc.writeJsonStr(session_id, &params.writer);
-    try params.writer.writeByte('}');
-    state.writer.writeRequest(alloc, .{ .integer = @intCast(outbound_id) }, "libfx/journal_flush", params.written()) catch
-        return error.JournalFlushFailed;
-    var response = server.awaitOutboundResponse(state, outbound_id, .journal) orelse return error.JournalFlushFailed;
-    awaiting = false;
-    defer response.deinit(state.alloc);
-    if (response.cancelled) return error.Cancelled;
-    if (response.error_json != null or response.result_json == null) return error.JournalFlushFailed;
-}
-
-/// Records the libfx steers the ending turn accepted and never placed, as a
-/// user cancel leaves them, as withdrawn. The model never saw them, so the
-/// host may run them next. They are withdrawn before the turn's end, while
-/// they still belong to it. The caller holds `session_write_mutex`.
-/// `backing` owns the queued steering.
-fn handBackUnplacedSteersLocked(alloc: Allocator, backing: Allocator, session: *server.ActiveSessionState) !void {
-    const ids = try session.steering.takeUnplacedInputs(backing, alloc);
-    defer {
-        for (ids) |id| alloc.free(id);
-        if (ids.len > 0) alloc.free(ids);
-    }
-    for (ids) |id| try session.sink.inputWithdrawn(.{ .named = id });
-    if (ids.len > 0) debug_trace.logf("acp", "handed back unplaced libfx steers count={d}", .{ids.len});
-}
-
 fn copySessionGrants(
     alloc: Allocator,
     state: *server.ServerState,
@@ -5797,7 +4642,6 @@ fn runReportTurns(
     base: worker_runtime.QueuedPrompt,
     usage_total: *types.Usage,
 ) !?TerminalOutcome {
-    if (!state.cfg.allowsNativeTools()) return null;
     const tree = state.subagent_host orelse return null;
     const advertised_dynamic_tool_names = try alloc.alloc([]const u8, agent_config.initial_dynamic_tools.len);
     defer alloc.free(advertised_dynamic_tool_names);
@@ -5898,123 +4742,49 @@ fn runReportTurns(
             .outcome_allocator = alloc,
             .user_hooks = state.hooksRuntime(),
             .trust_required = true,
-            .libfx = state.cfg.minimalKernel(),
-        }, agent_config, job);
+            }, agent_config, job);
         usage_total.add(session.session_rt.agent.turn_usage);
         report_turn catch |err| {
-            if (yieldedTurnStop(err)) |stop| return stop;
-            endJournalTurn(alloc, state.alloc, session) catch |end_err| {
-                debug_trace.logf("session", "event=libfx_journal_turn_end_failed err={s} turn_err={s}", .{ @errorName(end_err), @errorName(err) });
-            };
             if (err == error.NonInteractivePermissionRequired) {
                 ctx.applyRefusalStopReason();
-                dropRefusedV2Turn(state, session, ctx.stop_reason);
+                dropRefusedV2Turn(session, ctx.stop_reason);
                 return null;
             }
-            if (refusesAfterContentFilter(err, ctx.content_filter_blocked, state.cfg.minimalKernel())) {
+            if (refusesAfterContentFilter(err, ctx.content_filter_blocked)) {
                 ctx.refuseAfterContentFilter();
-                dropRefusedV2Turn(state, session, ctx.stop_reason);
+                dropRefusedV2Turn(session, ctx.stop_reason);
                 return null;
             }
             if (err == error.Cancelled and session.cancel_flag.load(.seq_cst)) return null;
-            dropFailedV2Turn(state, session, err);
+            dropFailedV2Turn(session, err);
             return try promptExecutionFailure(err);
         };
-        dropRefusedV2Turn(state, session, ctx.stop_reason);
-        try endJournalTurn(alloc, state.alloc, session);
+        dropRefusedV2Turn(session, ctx.stop_reason);
     }
 }
 
 /// Drops the v2 turn that a refused prompt left open, so the session never reads
 /// it as interrupted (`tests/tla/acp/AcpStopReasons.tla` dropped_failure). Only
-/// native `fx acp` does this. A libfx host ends its own turns, as it did before.
-fn dropRefusedV2Turn(state: *server.ServerState, session: *server.ActiveSessionState, stop_reason: acp_types.StopReason) void {
-    if (stop_reason != .refused or state.cfg.minimalKernel()) return;
+/// native `fx acp` does this.
+fn dropRefusedV2Turn(session: *server.ActiveSessionState, stop_reason: acp_types.StopReason) void {
+    if (stop_reason != .refused) return;
     session.session_write_mutex.lockUncancelable(io_mod.getIo());
     defer session.session_write_mutex.unlock(io_mod.getIo());
     session.sink.dropOpenTurn("dropped_failure") catch |err| debug_trace.logf("session", "event=acp_refused_turn_drop_failed err={s}", .{@errorName(err)});
 }
 
-fn dropsFailedV2Turn(minimal_kernel: bool, err: anyerror) bool {
-    return !minimal_kernel and !agent_runtime.sessionWriteFailure(err);
+fn dropsFailedV2Turn(err: anyerror) bool {
+    return !agent_runtime.sessionWriteFailure(err);
 }
 
 /// Drops the v2 turn that a prompt ended with a JSON-RPC error left open, so the
 /// session never reads it as interrupted on reload. A failed session write is
 /// left alone: the write that failed already said so, as the orchestrator does.
-/// Native `fx acp` only, as `dropRefusedV2Turn`.
-fn dropFailedV2Turn(state: *server.ServerState, session: *server.ActiveSessionState, err: anyerror) void {
-    if (!dropsFailedV2Turn(state.cfg.minimalKernel(), err)) return;
+fn dropFailedV2Turn(session: *server.ActiveSessionState, err: anyerror) void {
+    if (!dropsFailedV2Turn(err)) return;
     session.session_write_mutex.lockUncancelable(io_mod.getIo());
     defer session.session_write_mutex.unlock(io_mod.getIo());
     session.sink.dropOpenTurn("dropped_failure") catch |drop_err| debug_trace.logf("session", "event=acp_failed_turn_drop_failed err={s}", .{@errorName(drop_err)});
-}
-
-test "a failed ACP prompt drops its open turn only on native fx acp, never over a session write failure" {
-    const Row = struct { minimal_kernel: bool, err: anyerror, drops: bool };
-    const rows = [_]Row{
-        .{ .minimal_kernel = true, .err = error.ModelError, .drops = false },
-        .{ .minimal_kernel = true, .err = error.CheckpointWriteFailed, .drops = false },
-        .{ .minimal_kernel = false, .err = error.CheckpointWriteFailed, .drops = false },
-        .{ .minimal_kernel = false, .err = error.OutOfMemory, .drops = false },
-        .{ .minimal_kernel = false, .err = error.ModelError, .drops = true },
-        .{ .minimal_kernel = false, .err = error.AccessDenied, .drops = true },
-    };
-    for (rows) |row| try std.testing.expectEqual(row.drops, dropsFailedV2Turn(row.minimal_kernel, row.err));
-}
-
-/// Ends a journaled turn in the libfx journal as it ended in the session. One
-/// that failed left no history entry, so its progress is cleared: resuming is
-/// for turns a stopped process left open. Inputs it took and never placed are
-/// settled. `session_alloc` owns the journal's state. With no journal, this
-/// ends nothing: native `fx acp` drops a refused turn in `dropRefusedV2Turn`
-/// and a failed one in `dropFailedV2Turn`.
-///
-/// The steers the turn never placed go back to the host here for a turn that
-/// ended with no commit and no clear, as a failed or refused one does. A
-/// committed turn handed them back with its commit (`persistAcpHistoryTurn`),
-/// and a cancelled one whose checkpoint the runtime cleared handed them back
-/// before the clear (`SessionCallbacks.checkpointCleared`), so a crash between
-/// the two never leaves an accepted steer on an ended turn; here none are
-/// left.
-fn endJournalTurn(alloc: Allocator, session_alloc: Allocator, session: *server.ActiveSessionState) !void {
-    session.session_write_mutex.lockUncancelable(io_mod.getIo());
-    defer session.session_write_mutex.unlock(io_mod.getIo());
-    if (!session.sink.keeps(.input_placement)) return;
-    try handBackUnplacedSteersLocked(alloc, session_alloc, session);
-    try session.sink.turnEndedUncommitted(alloc);
-}
-
-/// Ends the turn a stop left that its host cancelled, as a cancel ends a
-/// running turn: the steers it accepted and never placed, before the stop and
-/// during this resume, go back to the host as withdrawn, and it commits as
-/// interrupted. Nothing reruns and no model request goes out. `session_alloc`
-/// owns the queued steering.
-fn endCancelledResume(alloc: Allocator, session_alloc: Allocator, session: *server.ActiveSessionState) !void {
-    {
-        session.session_write_mutex.lockUncancelable(io_mod.getIo());
-        defer session.session_write_mutex.unlock(io_mod.getIo());
-        const withdrawn = try session.sink.withdrawLeftInputs();
-        if (withdrawn > 0) debug_trace.logf("acp", "handed back unplaced libfx steers count={d} reason=cancelled_resume", .{withdrawn});
-    }
-    var turn = session.sink.leftTurn().?;
-    turn.interrupted.terminal_reason = .cancelled;
-    try persistAcpHistoryTurn(alloc, session, turn, null, session_alloc);
-    session.sink.dropLeftTurn();
-    debug_trace.logf("session", "event=libfx_journal_cancelled_turn_ended session={s} sent=none", .{session.session_id});
-}
-
-/// Commits the turn whose barrier a cancel interrupted as interrupted, from
-/// the progress that barrier held, to the session and its journal. A turn
-/// with finished steps was already committed on its way out.
-fn commitCancelledJournalTurn(alloc: Allocator, session_alloc: Allocator, session: *server.ActiveSessionState, prompt_input: *ParsedPromptInput) !void {
-    var cancelled = cancelled: {
-        session.session_write_mutex.lockUncancelable(io_mod.getIo());
-        defer session.session_write_mutex.unlock(io_mod.getIo());
-        break :cancelled session.sink.takeCancelledCheckpoint() orelse return;
-    };
-    defer cancelled.deinit(session_alloc);
-    try persistAcpHistoryTurn(alloc, session, cancelled.interruptedTurn(), prompt_input, session_alloc);
 }
 
 /// The saved record a native resume continues from. A record whose resume
@@ -6054,25 +4824,20 @@ fn sessionChildCapability(session: *server.ActiveSessionState) ?*session_child_s
 /// With `FX_TEST_ACP_COMMIT_FAIL=<n>`, the first n turn commits of a saved
 /// session in the process fail as a full disk fails them
 /// (`tests/e2e/acp.test.ts`, "ACP continueRecovery whose save fails keeps the
-/// stopped turn for the next prompt"). Only tests set it, so the libfx
-/// artifacts leave it out.
+/// stopped turn for the next prompt"). Only tests set it.
 var test_commit_failures = std.atomic.Value(u32).init(0);
 
 fn testCommitFails() bool {
-    if (comptime host_target.is_wasm or @import("build_options").libfx) return false;
     const raw = io_mod.getenv("FX_TEST_ACP_COMMIT_FAIL") orelse return false;
     const limit = std.fmt.parseInt(u32, raw, 10) catch return false;
     return test_commit_failures.fetchAdd(1, .seq_cst) < limit;
 }
 
-/// `hand_back_alloc`, set when the running turn ends, owns its queued
-/// steering, which is handed back first.
 fn persistAcpHistoryTurn(
     alloc: Allocator,
     session: *server.ActiveSessionState,
     turn: HistoryTurn,
     current_prompt_input: ?*ParsedPromptInput,
-    hand_back_alloc: ?Allocator,
 ) !void {
     // The repository as the turn left it, captured before the write lock.
     // An earlier turn committed as the next prompt starts still holds its
@@ -6085,11 +4850,6 @@ fn persistAcpHistoryTurn(
     var prepared = try session.session_rt.prepareHistoryEntry(alloc, turn);
     var prepared_owned = true;
     defer if (prepared_owned) types.freeHistoryTurn(alloc, prepared);
-    // The running turn's own end hands back its unplaced libfx steers;
-    // ending an earlier turn for a new prompt does not.
-    if (session.sink.keeps(.input_placement)) {
-        if (hand_back_alloc) |backing| try handBackUnplacedSteersLocked(alloc, backing, session);
-    }
     var capture_token: ?session_adapter.Session.CaptureTurn = null;
     if (session.sink.keeps(.turns)) {
         if (testCommitFails()) return error.NoSpaceLeft;
@@ -6109,19 +4869,6 @@ fn persistAcpHistoryTurn(
     session.session_rt.commitPreparedHistoryEntry(alloc, prepared);
     prepared_owned = false;
     if (current_prompt_input) |prompt_input| prompt_input.retainImageSnapshots();
-    // A turn that only memory, a journal, or a snapshot store keeps stays
-    // within its image window.
-    try keepImageWindow(alloc, session);
-    // A wasm host's snapshot store saves the whole session again, with the turn.
-    if (session.sink.keeps(.whole_session)) try sessions.commitWasmSessionLocked(session);
-}
-
-/// Keeps a libfx session within its image window once a turn enters its
-/// history (owned by `alloc`): its images are the newest, and older ones past
-/// the window give up their bytes. A turn that fails before it is recorded
-/// drops nothing, so a reopen keeps the same images.
-fn keepImageWindow(alloc: Allocator, session: *server.ActiveSessionState) Allocator.Error!void {
-    try session.sink.historyWindowMoved(alloc, session.session_rt.agent.history.items);
 }
 
 fn commitContextCompaction(
@@ -6137,10 +4884,9 @@ fn commitContextCompaction(
     const prepared = try session_runtime.prepareCompactedHistory(ctx.alloc, session.session_rt.agent.history.items, summary, retained_from orelse .{ .turns = history_range.rawHistoryTurnCount(session.session_rt.agent.history.items) });
     var prepared_owned = true;
     defer if (prepared_owned) types.freeHistoryTurnSlice(ctx.alloc, prepared);
-    // The session log keeps the summary and the cut, and a journal the
-    // history the compaction leaves.
+    // The session log keeps the summary and the cut.
     if (session.sink.keeps(.turns)) {
-        session.sink.commitCompaction(summary, active_prefix != null, retained_from, prepared) catch |err| {
+        session.sink.commitCompaction(summary, active_prefix != null, retained_from) catch |err| {
             if (session.sink.writeMayHaveLanded(err) and active_prefix != null) {
                 if (ctx.current_prompt_input) |input| input.retainImageSnapshots();
             }
@@ -6150,24 +4896,8 @@ fn commitContextCompaction(
             if (ctx.current_prompt_input) |input| input.retainImageSnapshots();
         }
     }
-    // A wasm host's snapshot store saves the whole session again, with the
-    // history the compaction leaves.
-    if (session.sink.keeps(.whole_session)) {
-        try session.sink.wholeSessionCompacted(&session.session_rt, prepared, sessions.liveSession(session));
-        if (active_prefix != null) {
-            if (ctx.current_prompt_input) |input| input.retainImageSnapshots();
-        }
-    }
     session.session_rt.commitCompactedHistory(ctx.alloc, prepared);
     prepared_owned = false;
-}
-
-/// Whether the host asked the running turn to stop at its next safe point: a
-/// web host through its import, since the web core reads no ACP message while a
-/// prompt runs, and a native host through `libfx/yield`.
-fn hostAskedToYield(session: *const server.ActiveSessionState) bool {
-    if (comptime host_target.is_wasm) return js_host_steering.yieldRequested();
-    return session.yield_requested.load(.seq_cst);
 }
 
 /// Stores grants on the active ACP session without persisting them.
@@ -6185,15 +4915,6 @@ fn pushEvent(raw_ctx: *anyopaque, event: worker_runtime.WorkerEvent) !void {
     defer worker_runtime.freeWorkerEvent(std.heap.c_allocator, event);
     switch (event) {
         .clear_route_recovery_status => try ctx.clearModelRecoveryStatus(),
-        // A libfx steer cuts a streaming reply short, as in the fx CLI, but
-        // waits once the model streams a tool call's arguments.
-        .turn_phase_update => |update| if (ctx.state.cfg.minimalKernel()) switch (update.phase) {
-            // Working comes before the model does anything, or once no tool
-            // call of the step runs here, whatever the step.
-            .working => server.noteSteeringToolsPhaseEnded(ctx.state, update.step_id),
-            .thinking, .generating => server.noteSteeringPhase(ctx.state, update.step_id, .reply),
-            .running, .waiting_for_subagent => server.noteSteeringPhase(ctx.state, update.step_id, .tools),
-        },
         else => {},
     }
 }
@@ -6273,7 +4994,6 @@ fn pushToolLifecycle(raw_ctx: *anyopaque, event: types.ToolLifecycleEvent) !void
     switch (event) {
         .provisional => |provisional| {
             // A tool call the model announced is no reply a steer cuts short.
-            if (ctx.state.cfg.minimalKernel()) server.noteSteeringToolsPhase(ctx.state);
             const tool_name = provisional.tool_name orelse return;
             if (!tool_presentation.isProviderSearchAlias(tool_name)) return;
             var arena_state = std.heap.ArenaAllocator.init(ctx.alloc);
@@ -6286,7 +5006,6 @@ fn pushToolLifecycle(raw_ctx: *anyopaque, event: types.ToolLifecycleEvent) !void
             });
         },
         .authoritative_started => |started| {
-            if (ctx.state.cfg.minimalKernel()) server.noteSteeringTool(ctx.state, started.id.call_id, true);
             var arena_state = std.heap.ArenaAllocator.init(ctx.alloc);
             defer arena_state.deinit();
             _ = try ctx.sendToolCallPending(arena_state.allocator(), .{
@@ -6300,8 +5019,7 @@ fn pushToolLifecycle(raw_ctx: *anyopaque, event: types.ToolLifecycleEvent) !void
             });
         },
         .terminal => |terminal| {
-            if (ctx.state.cfg.minimalKernel()) server.noteSteeringTool(ctx.state, terminal.id.call_id, false);
-            try ctx.sendProviderTerminal(terminal.id.call_id, terminal.outcome, terminal.result);
+            try ctx.sendProviderTerminal(terminal.id.call_id, terminal.outcome);
         },
         // ACP sends a command's status from its own sink (`onCommandStatus`).
         .progress, .command_status, .turn_finished => {},
@@ -6350,7 +5068,6 @@ fn hookNoticeSeverity(tone: agent_runtime.HookNoticeTone) []const u8 {
 /// A hook's notice. A client that set `session.notices` gets an ACP v1 Session Notice with the tone as its
 /// severity; any other client gets the notice as agent text, as before.
 fn pushHookNotice(raw_ctx: *anyopaque, tone: agent_runtime.HookNoticeTone, text: []const u8) !void {
-    if (comptime host_target.is_wasm) return;
     const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
     if (!ctx.state.client_notices) return pushSystemNotice(raw_ctx, text);
     ctx.sendHookNotice(tone, text) catch |err| {
@@ -6367,7 +5084,6 @@ pub fn sendSettingsHookNotices(
     session_id: []const u8,
     notices: []const agent_runtime.HookNotice,
 ) void {
-    if (comptime host_target.is_wasm) return;
     if (notices.len == 0) return;
     if (!state.client_notices) {
         if (debug_trace.isScopeEnabled("hooks")) {
@@ -6388,7 +5104,6 @@ pub fn sendSettingsHookNotices(
 /// Shows the startup notes once per process, on the first session that starts, each as a warning or an info notice.
 /// A client without `session.notices` gets none: agent text outside a turn would show as a stray message.
 pub fn sendStartupNotes(state: *server.ServerState, session_id: []const u8) void {
-    if (comptime host_target.is_wasm) return;
     const notes = state.startup_notes.items;
     if (notes.len == 0) return;
     defer state.clearStartupNotes();
@@ -6436,23 +5151,12 @@ pub fn sendHeldStoreNotices(state: *server.ServerState, session_id: []const u8, 
     for (state.store_notices.items) |text| sendStoreNotice(state, session_id, text, replays_history);
 }
 
-/// ACP sends a notice as plain text, so the topic is not shown. A session
-/// notice, such as the served-model notice, reaches libfx too
-/// (`tests/tla/acp/AcpNotices.tla` LibfxOtherwisePlain).
+/// ACP sends a notice as plain text, so the topic is not shown.
 fn pushSessionNotice(raw_ctx: *anyopaque, _: []const u8, text: []const u8) !void {
     return pushInfoNotice(raw_ctx, text);
 }
 
 fn pushContextNotice(raw_ctx: *anyopaque, text: []const u8) !void {
-    const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
-    // libfx never shows what fx put in the model's context, so its kernel
-    // sends none: its text stays the model's text and the notices it shows,
-    // with no line break for a notice it would hide
-    // (`tests/tla/acp/AcpNotices.tla` LibfxShowsNoContext).
-    if (ctx.state.cfg.minimalKernel()) {
-        debug_trace.logf("acp", "kept context notice off libfx: bytes={d}", .{text.len});
-        return;
-    }
     return pushInfoNotice(raw_ctx, text);
 }
 
@@ -7208,107 +5912,6 @@ test "a native resume keeps a saved record that sends at once and drops one that
 /// Keeps a test's frames off stdout, which the test runner reads as its protocol.
 fn discardFrameForTest(_: ?*anyopaque, _: []const u8) anyerror!void {}
 
-test "a libfx steer cuts short a step that is Working, Thinking, or Generating, and waits for one that runs tools" {
-    const cases = [_]struct { types.TurnPhase, bool }{
-        .{ .working, true },
-        .{ .thinking, true },
-        .{ .generating, true },
-        .{ .running, false },
-        .{ .waiting_for_subagent, false },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("failed phase: {s}\n", .{fleet_profile.tagName(case[0])});
-        var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-        defer arena_state.deinit();
-        const alloc = arena_state.allocator();
-        var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-        defer state.deinit();
-        state.writer = jsonrpc.Writer.initCallback(null, discardFrameForTest);
-        state.cfg.minimal_kernel = true;
-        const session = &state.active_session.?;
-        session.steering.open(alloc);
-        try session.steering.enqueue(alloc, "use tabs");
-        var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-        try pushEvent(@ptrCast(&ctx), .{ .turn_phase_update = .{ .turn_id = 1, .step_id = 1, .phase = case[0] } });
-        try std.testing.expectEqual(case[1], session.cancel_flag.load(.seq_cst));
-    }
-}
-
-// From #6039's deep review (FXC-4659): a step whose failed attempt streamed a tool call stayed in the tools phase
-// through its resend, as the resend's Working came under the same step.
-test "a libfx steer waits for a step's tool call and cuts the step short once Working ends that phase in the same step" {
-    const cases = [_]struct { types.TurnPhase, bool }{
-        .{ .working, true },
-        .{ .thinking, false },
-        .{ .generating, false },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("failed phase: {s}\n", .{fleet_profile.tagName(case[0])});
-        var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-        defer arena_state.deinit();
-        const alloc = arena_state.allocator();
-        var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-        defer state.deinit();
-        state.writer = jsonrpc.Writer.initCallback(null, discardFrameForTest);
-        state.cfg.minimal_kernel = true;
-        const session = &state.active_session.?;
-        session.steering.open(alloc);
-        var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-        try pushEvent(@ptrCast(&ctx), .{ .turn_phase_update = .{ .turn_id = 1, .step_id = 1, .phase = .running } });
-        try session.steering.enqueue(alloc, "use tabs");
-        try std.testing.expect(!session.steering.claimInterrupt(&session.cancel_flag));
-        try pushEvent(@ptrCast(&ctx), .{ .turn_phase_update = .{ .turn_id = 1, .step_id = 1, .phase = case[0] } });
-        try std.testing.expectEqual(case[1], session.cancel_flag.load(.seq_cst));
-    }
-}
-
-// From #6580's deep review (FXC-4793): the end of a step's tools phase asked a libfx turn to stop for the handoff
-// that waited, and the boundary that handed the turn off kept that cancel, so it stopped the Stop hooks after it.
-test "a libfx boundary that hands the turn off spends the cancel the tools phase's end asked for" {
-    for ([_]worker_runtime.SteeringBoundaryKind{ .model, .finalizing }) |kind| {
-        errdefer std.debug.print("boundary: {s}\n", .{fleet_profile.tagName(kind)});
-        var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-        defer arena_state.deinit();
-        const alloc = arena_state.allocator();
-        var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-        defer state.deinit();
-        state.writer = jsonrpc.Writer.initCallback(null, discardFrameForTest);
-        state.cfg.minimal_kernel = true;
-        const session = &state.active_session.?;
-        session.steering.open(alloc);
-        var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-        try pushEvent(@ptrCast(&ctx), .{ .turn_phase_update = .{ .turn_id = 1, .step_id = 1, .phase = .running } });
-        try std.testing.expect(!session.steering.requestHandoff(&session.cancel_flag));
-        try pushEvent(@ptrCast(&ctx), .{ .turn_phase_update = .{ .turn_id = 1, .step_id = 1, .phase = .working } });
-        try std.testing.expect(session.cancel_flag.load(.seq_cst));
-
-        try std.testing.expectEqual(worker_runtime.SteeringBoundaryResult.handoff, try takeSteeringBoundary(@ptrCast(&ctx), alloc, 1, kind));
-        try std.testing.expect(!session.cancel_flag.load(.seq_cst));
-        try std.testing.expect(session.steering.handoffPending());
-    }
-}
-
-// The person's cancel still ends the turn: a handoff boundary leaves it.
-test "a libfx boundary that hands the turn off keeps the person's cancel" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = jsonrpc.Writer.initCallback(null, discardFrameForTest);
-    state.cfg.minimal_kernel = true;
-    const session = &state.active_session.?;
-    session.steering.open(alloc);
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-    try pushEvent(@ptrCast(&ctx), .{ .turn_phase_update = .{ .turn_id = 1, .step_id = 1, .phase = .running } });
-    _ = session.steering.requestHandoff(&session.cancel_flag);
-    try pushEvent(@ptrCast(&ctx), .{ .turn_phase_update = .{ .turn_id = 1, .step_id = 1, .phase = .working } });
-    session.steering.cancelForUser(&session.cancel_flag);
-
-    _ = try takeSteeringBoundary(@ptrCast(&ctx), alloc, 1, .model);
-    try std.testing.expect(session.cancel_flag.load(.seq_cst));
-}
-
 test "FXC-2427: an MCP identity lookup that runs out of memory fails the pending tool card" {
     var fixture: fake_server.Fixture = undefined;
     try fixture.init();
@@ -7372,48 +5975,6 @@ test "FXC-2586: pendingToolCallId reports call_unknown when the card write fails
     defer ctx.deinitPublishedToolCalls();
     const call: ToolCall = .{ .id = "call_1", .name = "read_file", .arguments_json = "{\"path\":\"a.txt\"}" };
     try std.testing.expectEqualStrings("call_unknown", try pendingToolCallId(&ctx, alloc, call));
-}
-
-test "FXC-2586: ResumeRerun passes OutOfMemory up when its card cannot be announced" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = jsonrpc.Writer.initCallback(null, discardFrameForTest);
-    // A host tool lets the rerun reach its card. The flag is already set, so
-    // the host call stops before it allocates or waits for the client.
-    var host_tool = builtin_tools.registry.lookup("read_file").?.*;
-    state.host_tools.tools = (&host_tool)[0..1];
-    defer state.host_tools.tools = &.{};
-    var cancelled = std.atomic.Value(bool).init(true);
-    const call: ToolCall = .{ .id = "call_1", .name = "read_file", .arguments_json = "{\"path\":\"a.txt\"}" };
-
-    // Each allocation in turn fails, once. A card that swallows out of memory
-    // shows up as a rerun that returns without error after the induced failure.
-    var fail_index: usize = 0;
-    while (true) : (fail_index += 1) {
-        var backing = std.heap.ArenaAllocator.init(testing_allocator.no_resize);
-        defer backing.deinit();
-        var once: testing_allocator.OneShotFailure = .{ .child = backing.allocator(), .fail_index = fail_index };
-        var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-        defer ctx.deinitPublishedToolCalls();
-        const rerun: ResumeRerun = .{
-            .ctx = &ctx,
-            .cancel_flag = &cancelled,
-            .max_result_bytes = 1024,
-            .call_ids = &.{call.id},
-        };
-        if (rerun.run(once.allocator(), call)) |_| {
-            if (once.induced) {
-                const swallowed: anyerror = error.SwallowedOutOfMemory;
-                try std.testing.expectEqual(@as(anyerror, error.OutOfMemory), swallowed);
-            }
-            break;
-        } else |err| {
-            try std.testing.expectEqual(error.OutOfMemory, err);
-        }
-    }
 }
 
 test "FXC-2427: recordToolCallFailed passes OutOfMemory up when its card cannot be announced" {
@@ -7597,7 +6158,6 @@ test "parsePromptInput accepts explicit recovery continuation metadata" {
     try std.testing.expectEqual(@as(usize, 0), result.text.len);
     try std.testing.expect(result.continue_recovery);
     try std.testing.expect(!result.fresh_output);
-    try std.testing.expectEqual(@as(usize, 0), result.rerun_call_ids.len);
 }
 
 test "parsePromptInput reads whether a resume's host holds the turn's earlier output" {
@@ -7610,51 +6170,10 @@ test "parsePromptInput reads whether a resume's host holds the turn's earlier ou
     try std.testing.expect(result.fresh_output);
 }
 
-test "parsePromptInput reads whether the host stopped a resumed turn itself, as a close" {
-    const alloc = std.testing.allocator;
-    const params =
-        "{\"sessionId\":\"s1\",\"prompt\":[],\"_meta\":{\"fx\":{\"continueRecovery\":true,\"hostStopped\":true}}}";
-    var stopped = try parsePromptInput(alloc, params);
-    defer stopped.deinit(alloc);
-    try std.testing.expect(stopped.continue_recovery);
-    try std.testing.expect(stopped.host_stopped);
-    var plain = try parsePromptInput(alloc, "{\"sessionId\":\"s1\",\"prompt\":[],\"_meta\":{\"fx\":{\"continueRecovery\":true}}}");
-    defer plain.deinit(alloc);
-    try std.testing.expect(!plain.host_stopped);
-}
-
-test "parsePromptInput reads a resume that ends its turn as cancelled, only on a resume" {
-    const alloc = std.testing.allocator;
-    var cancelled = try parsePromptInput(alloc, "{\"sessionId\":\"s1\",\"prompt\":[],\"_meta\":{\"fx\":{\"continueRecovery\":true,\"cancelled\":true}}}");
-    defer cancelled.deinit(alloc);
-    try std.testing.expect(cancelled.continue_recovery);
-    try std.testing.expect(cancelled.resume_cancelled);
-    var plain = try parsePromptInput(alloc, "{\"sessionId\":\"s1\",\"prompt\":[],\"_meta\":{\"fx\":{\"continueRecovery\":true}}}");
-    defer plain.deinit(alloc);
-    try std.testing.expect(!plain.resume_cancelled);
-    // A new prompt is never a cancelled resume.
-    var fresh = try parsePromptInput(alloc, "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"hi\"}],\"_meta\":{\"fx\":{\"cancelled\":true}}}");
-    defer fresh.deinit(alloc);
-    try std.testing.expect(!fresh.continue_recovery);
-    try std.testing.expect(!fresh.resume_cancelled);
-}
-
-test "parsePromptInput keeps the call ids a resume runs again and drops the rest" {
-    const alloc = std.testing.allocator;
-    const params =
-        "{\"sessionId\":\"s1\",\"prompt\":[],\"_meta\":{\"fx\":{\"continueRecovery\":true,\"rerun\":[\"call-1\",7,\"\",\"call-2\"]}}}";
-    var result = try parsePromptInput(alloc, params);
-    defer result.deinit(alloc);
-    try std.testing.expect(result.continue_recovery);
-    try std.testing.expectEqual(@as(usize, 2), result.rerun_call_ids.len);
-    try std.testing.expectEqualStrings("call-1", result.rerun_call_ids[0]);
-    try std.testing.expectEqualStrings("call-2", result.rerun_call_ids[1]);
-}
-
 test "parsePromptInput accepts image blocks as owned pending images" {
     const alloc = std.testing.allocator;
     const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"Only text\"},{\"type\":\"image\",\"data\":\"aGVsbG8=\",\"mimeType\":\"image/png\"}]}";
-    var parsed = try parsePromptInputWithFirstImageId(alloc, params, 7, null);
+    var parsed = try parsePromptInputWithFirstImageId(alloc, params, 7);
     defer parsed.deinit(alloc);
 
     try std.testing.expectEqualStrings("Only text\n[Image #7]", parsed.text);
@@ -7662,40 +6181,6 @@ test "parsePromptInput accepts image blocks as owned pending images" {
     try std.testing.expectEqual(@as(usize, 7), parsed.pending_images[0].id);
     try std.testing.expectEqualStrings("hello", parsed.pending_images[0].bytes);
     try std.testing.expectEqualStrings("image/png", parsed.pending_images[0].media_type);
-}
-
-test "captureImagesInline retains validated bytes on the attachment" {
-    const alloc = std.testing.allocator;
-    const png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNkAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"describe\"},{\"type\":\"image\",\"data\":\"" ++ png_b64 ++ "\",\"mimeType\":\"image/png\"}]}";
-    var parsed = try parsePromptInputWithFirstImageId(alloc, params, 4, null);
-    defer parsed.deinit(alloc);
-
-    try parsed.captureImagesInline(alloc);
-    try std.testing.expectEqual(@as(usize, 1), parsed.images.len);
-    const image = parsed.images[0];
-    try std.testing.expectEqual(@as(usize, 4), image.id);
-    try std.testing.expectEqualStrings("image/png", image.media_type);
-    try std.testing.expect(image.inline_data != null);
-    try std.testing.expect(image.snapshot_path == null);
-    var verified = try image_attachments.loadVerifiedSnapshot(alloc, image, .{});
-    defer verified.deinit(alloc);
-    const expected = try alloc.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(png_b64));
-    defer alloc.free(expected);
-    try std.base64.standard.Decoder.decode(expected, png_b64);
-    try std.testing.expectEqualStrings(expected, verified.bytes);
-
-    parsed.retainImageSnapshots();
-}
-
-test "captureImagesInline rejects a declared media type that contradicts the bytes" {
-    const alloc = std.testing.allocator;
-    const png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNkAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"data\":\"" ++ png_b64 ++ "\",\"mimeType\":\"image/jpeg\"}]}";
-    var parsed = try parsePromptInput(alloc, params);
-    defer parsed.deinit(alloc);
-    try std.testing.expectError(error.ImageSnapshotMediaTypeMismatch, parsed.captureImagesInline(alloc));
-    try std.testing.expectEqual(@as(usize, 0), parsed.images.len);
 }
 
 test "prompt image decoding uses only decoded storage" {
@@ -7736,92 +6221,6 @@ test "parsePromptInput rejects empty image data" {
     const alloc = std.testing.allocator;
     const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"data\":\"\",\"mimeType\":\"image/png\"}]}";
     try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, params));
-}
-
-const TestAttachmentStore = struct {
-    id: host_attachments.Id,
-    bytes: ?[]const u8,
-    too_large: bool = false,
-    taken: usize = 0,
-
-    fn store(self: *TestAttachmentStore) host_attachments.Store {
-        return .{ .context = self, .take_fn = take, .put_fn = put };
-    }
-
-    fn take(
-        raw: ?*anyopaque,
-        alloc: Allocator,
-        id: host_attachments.Id,
-        max_bytes: usize,
-    ) host_attachments.TakeError![]u8 {
-        const self: *TestAttachmentStore = @ptrCast(@alignCast(raw.?));
-        if (id != self.id) return error.AttachmentUnavailable;
-        const bytes = self.bytes orelse return error.AttachmentUnavailable;
-        self.bytes = null;
-        self.taken += 1;
-        if (self.too_large or bytes.len > max_bytes) return error.AttachmentTooLarge;
-        return alloc.dupe(u8, bytes);
-    }
-
-    fn put(_: ?*anyopaque, _: []const u8) host_attachments.PutError!host_attachments.Id {
-        return error.AttachmentStoreFull;
-    }
-};
-
-test "parsePromptInput takes raw image bytes from a host attachment" {
-    const alloc = std.testing.allocator;
-    const cases = [_][]const u8{
-        "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}",
-        "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:raw\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}",
-    };
-    for (cases, 0..) |params, index| {
-        var attachments = TestAttachmentStore{ .id = 3, .bytes = "\x89PNG\r\n\x1a\nraw" };
-        var parsed = try parsePromptInputWithFirstImageId(alloc, params, 2, attachments.store());
-        defer parsed.deinit(alloc);
-
-        try std.testing.expectEqualStrings("look\n[Image #2]", parsed.text);
-        try std.testing.expectEqual(@as(usize, 1), parsed.pending_images.len);
-        try std.testing.expectEqual(@as(usize, 2), parsed.pending_images[0].id);
-        try std.testing.expectEqualStrings("\x89PNG\r\n\x1a\nraw", parsed.pending_images[0].bytes);
-        try std.testing.expectEqualStrings("image/png", parsed.pending_images[0].media_type);
-        if (index == 0) {
-            try std.testing.expect(parsed.pending_images[0].source_ref == null);
-        } else {
-            try std.testing.expectEqualStrings("host:raw", parsed.pending_images[0].source_ref.?);
-        }
-        try std.testing.expectEqual(@as(usize, 1), attachments.taken);
-    }
-}
-
-test "parsePromptInput rejects unusable image attachment references" {
-    const alloc = std.testing.allocator;
-    const reference = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}";
-
-    // Standard ACP hosts have no attachment store.
-    try std.testing.expectError(error.UnsupportedPromptImage, parsePromptInput(alloc, reference));
-
-    var missing = TestAttachmentStore{ .id = 4, .bytes = "x" };
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, reference, 1, missing.store()));
-
-    var empty = TestAttachmentStore{ .id = 3, .bytes = "" };
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, reference, 1, empty.store()));
-
-    var oversized = TestAttachmentStore{ .id = 3, .bytes = "x", .too_large = true };
-    try std.testing.expectError(error.ImageTooLarge, parsePromptInputWithFirstImageId(alloc, reference, 1, oversized.store()));
-
-    const zero_id = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"_meta\":{\"fx\":{\"attachment\":0}}}]}";
-    var unused = TestAttachmentStore{ .id = 0, .bytes = "x" };
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, zero_id, 1, unused.store()));
-    try std.testing.expectEqual(@as(usize, 0), unused.taken);
-
-    const ambiguous = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\",\"data\":\"aGVsbG8=\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}";
-    var stored = TestAttachmentStore{ .id = 3, .bytes = "x" };
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, ambiguous, 1, stored.store()));
-    try std.testing.expectEqual(@as(usize, 0), stored.taken);
-
-    const invalid_ref = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"bad\\nref\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}";
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, invalid_ref, 1, stored.store()));
-    try std.testing.expectEqual(@as(usize, 0), stored.taken);
 }
 
 test "parsePromptInput preserves resource text and accepts only local absolute file targets" {
@@ -8886,38 +7285,6 @@ test "a text part that fails to send leaves how the text ends as it was" {
     try ctx.sendNoticeAsText(ctx.operationalMessageId(), "a notice");
     try pushText(@ptrCast(&ctx), .{ .assistant_source = "the reply" });
     try std.testing.expectEqualStrings("a line\n\na notice\n\nthe reply", capture.text.items);
-}
-
-test "libfx gets no context notice, and its text has no line break for one, but it gets a session notice" {
-    const alloc = std.testing.allocator;
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var capture: AgentTextCapture = .{};
-    defer capture.text.deinit(alloc);
-    state.writer = jsonrpc.Writer.initCallback(&capture, AgentTextCapture.write);
-    state.client_notices = false;
-    const notice = "[context] MCP description for \"x\" was shortened";
-    for ([_]bool{ true, false }) |libfx| {
-        state.cfg.minimal_kernel = libfx;
-        capture.text.clearRetainingCapacity();
-        var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-        try pushText(@ptrCast(&ctx), .{ .assistant_source = "a line" });
-        try pushContextNotice(@ptrCast(&ctx), notice);
-        try pushText(@ptrCast(&ctx), .{ .assistant_source = " goes on" });
-        // An ACP client without notices still reads the notice as text.
-        try std.testing.expectEqualStrings(if (libfx) "a line goes on" else "a line\n\n" ++ notice ++ "\n\n goes on", capture.text.items);
-    }
-    try std.testing.expectEqual(@as(usize, 0), capture.notices);
-
-    // A session notice is no context notice: libfx shows it as text, as
-    // before (`noteServedModel` in the agent loop).
-    state.cfg.minimal_kernel = true;
-    capture.text.clearRetainingCapacity();
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-    const served = "requested model \"local-model\", but the server answered with \"llama3\"";
-    try pushText(@ptrCast(&ctx), .{ .assistant_source = "hello there" });
-    try pushSessionNotice(@ptrCast(&ctx), "model", served);
-    try std.testing.expectEqualStrings("hello there\n\n" ++ served, capture.text.items);
 }
 
 test "a failed ACP send of turn text, a diff, or a system notice is traced on the acp topic" {
@@ -10477,7 +8844,7 @@ fn runAcpRoutedChildForTest(case: AcpRoutedChildCase) !AcpRoutedChildForTest {
     defer state.deinit();
     state.cfg.auth_mode = .local;
     if (case.libfx_host) {
-        // What a libfx host's ACP config sets (`napi_core_main.zig`, `wasm_core_main.zig`).
+        // What a host that manages every provider route sets in its ACP config.
         state.cfg.provider_auth_mode = .host_managed;
         state.cfg.credential_override = "host-gateway-key";
     }
@@ -10929,26 +9296,24 @@ test "ACP prompt answers end_turn when a turn after a refused one completes" {
 }
 
 test "ACP finalization maps each turn ending to its stop reason" {
-    // `acp` is what `fx acp` sends and `libfx` is what libfx's result carries.
     // A failed turn fx keeps in its history ends with end_turn, one it leaves
-    // out ends with refusal (refused for libfx), and a step-limit stop ends
-    // with max_turn_requests (max_model_turns for libfx).
+    // out ends with refusal, and a step-limit stop ends with
+    // max_turn_requests.
     const cases = [_]struct {
         outcome: types.TurnPresentationOutcome,
         disposition: ?types.ProviderCompletionDisposition,
         expected: acp_types.StopReason,
         acp: []const u8,
-        libfx: []const u8,
     }{
-        .{ .outcome = .completed, .disposition = .length_limited, .expected = .max_output_tokens, .acp = "max_tokens", .libfx = "max_output_tokens" },
-        .{ .outcome = .failed, .disposition = .length_limited, .expected = .max_output_tokens, .acp = "max_tokens", .libfx = "max_output_tokens" },
-        .{ .outcome = .failed, .disposition = .step_limited, .expected = .max_model_turns, .acp = "max_turn_requests", .libfx = "max_model_turns" },
-        .{ .outcome = .failed, .disposition = .kept_failure, .expected = .end_turn, .acp = "end_turn", .libfx = "end_turn" },
-        .{ .outcome = .failed, .disposition = null, .expected = .refused, .acp = "refusal", .libfx = "refused" },
-        .{ .outcome = .paused, .disposition = null, .expected = .refused, .acp = "refusal", .libfx = "refused" },
-        .{ .outcome = .completed, .disposition = null, .expected = .end_turn, .acp = "end_turn", .libfx = "end_turn" },
-        .{ .outcome = .completed, .disposition = .completed, .expected = .end_turn, .acp = "end_turn", .libfx = "end_turn" },
-        .{ .outcome = .interrupted, .disposition = null, .expected = .end_turn, .acp = "end_turn", .libfx = "end_turn" },
+        .{ .outcome = .completed, .disposition = .length_limited, .expected = .max_output_tokens, .acp = "max_tokens" },
+        .{ .outcome = .failed, .disposition = .length_limited, .expected = .max_output_tokens, .acp = "max_tokens" },
+        .{ .outcome = .failed, .disposition = .step_limited, .expected = .max_model_turns, .acp = "max_turn_requests" },
+        .{ .outcome = .failed, .disposition = .kept_failure, .expected = .end_turn, .acp = "end_turn" },
+        .{ .outcome = .failed, .disposition = null, .expected = .refused, .acp = "refusal" },
+        .{ .outcome = .paused, .disposition = null, .expected = .refused, .acp = "refusal" },
+        .{ .outcome = .completed, .disposition = null, .expected = .end_turn, .acp = "end_turn" },
+        .{ .outcome = .completed, .disposition = .completed, .expected = .end_turn, .acp = "end_turn" },
+        .{ .outcome = .interrupted, .disposition = null, .expected = .end_turn, .acp = "end_turn" },
     };
 
     for (cases) |case| {
@@ -10961,17 +9326,12 @@ test "ACP finalization maps each turn ending to its stop reason" {
         try deps.finalize_turn(deps.ctx, 8, case.outcome, case.disposition);
 
         try std.testing.expectEqual(case.expected, ctx.stop_reason);
-        for ([_]acp_types.PromptProtocol{ .acp, .libfx }) |protocol| {
-            var out: std.Io.Writer.Allocating = .init(alloc);
-            defer out.deinit();
-            try acp_types.writePromptResponse(&out.writer, ctx.stop_reason, protocol);
-            const parsed = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
-            defer parsed.deinit();
-            try std.testing.expectEqualStrings(
-                if (protocol == .acp) case.acp else case.libfx,
-                parsed.value.object.get("stopReason").?.string,
-            );
-        }
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        try acp_types.writePromptResponse(&out.writer, ctx.stop_reason);
+        const parsed = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(case.acp, parsed.value.object.get("stopReason").?.string);
     }
 }
 
@@ -11645,7 +10005,6 @@ test "ACP prompt agent config carries request options from active session" {
 test "ACP returns a tool-call write the session refuses to the runtime" {
     // As `cli_ask.zig` "fx ask returns a tool-call write the session refuses
     // to the runtime": ACP used to trace the error and return.
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -11677,94 +10036,8 @@ test "ACP returns a tool-call write the session refuses to the runtime" {
     }));
 }
 
-test "a report turn that yields stops as yielded and leaves its turn open" {
-    // A report turn needs a subagent host, which keeps its children in the
-    // session log (D22), so no journaled session runs one; the stand-in below
-    // yields as a journal's progress does.
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    // Declared before the state, so the state closes its session before the store ends.
-    var store = try session_adapter.Store.open(alloc, home);
-    defer store.deinit(alloc);
-    var state = try initTestAcpState(alloc, workspace, .auto);
-    defer state.deinit();
-    // Test runs use stdout as their protocol channel, so no notice may reach it.
-    const Silent = struct {
-        fn write(_: ?*anyopaque, _: []const u8) !void {}
-    };
-    state.writer = jsonrpc.Writer.initCallback(null, Silent.write);
-    state.active_session.?.sink = .{ .v2 = try session_adapter.Session.create(alloc, &store, home, .acp, .{
-        .preferences = .{ .model = @constCast("test-model"), .effort = .auto, .fast_mode = false },
-        .language = types.ConversationLanguage.default(),
-        .permission_state = .{},
-    }) };
-
-    server.enableSubagentHost(&state);
-    try std.testing.expect(state.subagent_host != null);
-    const subagents = state.subagent_host.?;
-    try subagents.report_sink.?.post(subagents, .{ .report = .{ .agent = "reviewer", .child_id = "child-1", .work_id = "work-1", .call_id = "call-1", .outcome = .completed, .output = "done" } });
-    try std.testing.expectEqual(@as(usize, 1), state.worker.queuedPromptCount());
-
-    // Stands in for setJournalProgress yielding at the report turn's first request save.
-    const StandIn = struct {
-        var saw_report_text = false;
-        var cleared = false;
-
-        fn set(_: *anyopaque, checkpoint: session_codec.RecoveryCheckpoint) anyerror!void {
-            if (std.mem.find(u8, checkpoint.user.text, "done") != null) saw_report_text = true;
-            return error.TurnYielded;
-        }
-        fn clear(_: *anyopaque) anyerror!void {
-            cleared = true;
-        }
-        fn capabilities(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
-            return .{ .context_window = 1_000_000, .image_input_support = .non_native };
-        }
-        fn resolveCapabilities(raw_ctx: *anyopaque, _: Allocator, model: []const u8) anyerror!model_capabilities.Capabilities {
-            return capabilities(raw_ctx, model);
-        }
-    };
-    StandIn.saw_report_text = false;
-    StandIn.cleared = false;
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-    var deps = agentRuntimeDeps(&ctx);
-    deps.recovery_checkpoint = .{ .set = StandIn.set, .clear = StandIn.clear };
-    deps.available_model_capabilities = StandIn.capabilities;
-    deps.resolve_model_capabilities = StandIn.resolveCapabilities;
-
-    const agent_config = buildAgentConfig(&state, &state.active_session.?, .{ .custom_tool_guidance = "" });
-    const base: worker_runtime.QueuedPrompt = .{
-        .author = .user,
-        .prompt = &.{},
-        .images = &.{},
-        .model = @constCast("test-model"),
-        .api_key = &.{},
-        .permission_mode = .auto,
-        .history = &.{},
-        .grants = &.{},
-    };
-    var usage_total: types.Usage = .{};
-    const stop = try runReportTurns(&state, &state.active_session.?, alloc, &ctx, &deps, agent_config, base, &usage_total);
-    try std.testing.expectEqual(@as(?TerminalOutcome, .{ .stop_reason = .yielded }), stop);
-    try std.testing.expectEqual(@as(usize, 0), state.worker.queuedPromptCount());
-    // A yielded turn carries the report, so a resume continues it with nothing lost.
-    try std.testing.expect(StandIn.saw_report_text);
-    // The yielded turn stays open for the host to resume.
-    try std.testing.expect(!StandIn.cleared);
-}
-
-test "a continued turn that fx leaves out gives its stopped turn back before a report turn or the session info reads the history" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
-    const Case = enum { report_turn, session_info };
-    for ([_]Case{ .report_turn, .session_info }) |case| {
+test "a continued turn that fx leaves out gives its stopped turn back before the session info reads the history" {
+    {
         const alloc = std.testing.allocator;
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
@@ -11801,24 +10074,7 @@ test "a continued turn that fx leaves out gives its stopped turn back before a r
         var native_taken: ?session_runtime.SessionRuntime.TakenTurn = session.session_rt.takeNewestTurn().?;
         defer if (native_taken) |taken| types.freeHistoryTurn(state.alloc, taken.turn);
 
-        if (case == .report_turn) {
-            server.enableSubagentHost(&state);
-            const subagents = state.subagent_host.?;
-            try subagents.report_sink.?.post(subagents, .{ .report = .{ .agent = "reviewer", .child_id = "child-1", .work_id = "work-1", .call_id = "call-1", .outcome = .completed, .output = "done" } });
-        }
-        // Stands in for the report turn's first request save: it reads the
-        // history the report turn starts from, then yields before any send.
         const StandIn = struct {
-            var report_saw_stopped = false;
-
-            fn set(raw_ctx: *anyopaque, _: session_codec.RecoveryCheckpoint) anyerror!void {
-                const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
-                for (ctx.state.active_session.?.session_rt.agent.history.items) |turn| {
-                    if (turn == .assistant and std.mem.eql(u8, turn.assistant.user.text, "Stopped prompt")) report_saw_stopped = true;
-                }
-                return error.TurnYielded;
-            }
-            fn clear(_: *anyopaque) anyerror!void {}
             fn capabilities(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
                 return .{ .context_window = 1_000_000, .image_input_support = .non_native };
             }
@@ -11826,10 +10082,8 @@ test "a continued turn that fx leaves out gives its stopped turn back before a r
                 return capabilities(raw_ctx, model);
             }
         };
-        StandIn.report_saw_stopped = false;
         var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
         var deps = agentRuntimeDeps(&ctx);
-        deps.recovery_checkpoint = .{ .set = StandIn.set, .clear = StandIn.clear };
         deps.available_model_capabilities = StandIn.capabilities;
         deps.resolve_model_capabilities = StandIn.resolveCapabilities;
         // The continued turn ended failed with nothing saved, as a turn fx
@@ -11851,23 +10105,15 @@ test "a continued turn that fx leaves out gives its stopped turn back before a r
         var usage_total: types.Usage = .{};
         const outcome = try endPrompt(&state, session, alloc, &ctx, &deps, agent_config, job, &usage_total, &prompt_input, &native_taken, {});
         try std.testing.expect(native_taken == null);
-        switch (case) {
-            .report_turn => {
-                try std.testing.expectEqual(TerminalOutcome{ .stop_reason = .yielded }, outcome);
-                try std.testing.expect(StandIn.report_saw_stopped);
-            },
-            .session_info => {
-                try std.testing.expectEqual(TerminalOutcome{ .stop_reason = .refused }, outcome);
-                // The title comes from the history's first prompt, the stopped turn's.
-                try std.testing.expect(std.mem.find(u8, sent.items, "\"sessionUpdate\":\"session_info_update\",\"title\":\"Stopped prompt\"") != null);
-            },
-        }
+        try std.testing.expectEqual(TerminalOutcome{ .stop_reason = .refused }, outcome);
+        // The title comes from the history's first prompt, the stopped turn's.
+        try std.testing.expect(std.mem.find(u8, sent.items, "\"sessionUpdate\":\"session_info_update\",\"title\":\"Stopped prompt\"") != null);
     }
 }
 
 // From the review of #5644: the snapshot's cancel escaped the prompt as a
 // JSON-RPC internal error, where the turn ends cancelled.
-test "a prompt cancelled before its always-loaded MCP tools load goes on with the host's tools and starts no server" {
+test "a prompt cancelled before its always-loaded MCP tools load goes on with no tools and starts no server" {
     const alloc = std.testing.allocator;
     var fixture: fake_server.Fixture = undefined;
     try fixture.init();
@@ -11889,7 +10135,7 @@ test "a prompt cancelled before its always-loaded MCP tools load goes on with th
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const tools = try initialDynamicTools(&ctx, arena);
-        try std.testing.expectEqual(state.host_tools.dynamic_tools.len, tools.len);
+        try std.testing.expectEqual(@as(usize, 0), tools.len);
 
         // The owner takes its requests in turn, so once a later one is
         // answered, a start asked for before it shows in the statuses.
@@ -12416,7 +10662,7 @@ test "B2118 T1: concurrent sendToolCallPending with same call.id and failing wri
     counter.writes = 0;
     state.writer = jsonrpc.Writer.initCallback(&counter, CountingWriter.write);
     try std.testing.expect(!ctx.hasPublishedToolCall(provider_call.id));
-    try ctx.sendProviderTerminal(provider_call.id, .{ .kind = .completed, .summary = "ok" }, "Search ok");
+    try ctx.sendProviderTerminal(provider_call.id, .{ .kind = .completed, .summary = "ok" });
     try std.testing.expectEqual(@as(usize, 0), counter.writes);
 }
 
@@ -12810,7 +11056,6 @@ test "ACP /compact failure text is the terminal app's for the same failure" {
 }
 
 test "ACP manual compaction records each summary request with provider source and receipt" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -12863,10 +11108,8 @@ test "ACP manual compaction records each summary request with provider source an
     try session.session_rt.appendAssistantHistoryTurn(alloc, "second prompt", "second answer");
 
     var msg = jsonrpc.Message{ .id = .{ .integer = 1 }, .method = "session/prompt", .params_raw = null };
-    var prompt_input = ParsedPromptInput{ .text = try alloc.dupe(u8, "/compact") };
-    defer alloc.free(prompt_input.text);
     var usage_total: types.Usage = .{};
-    const outcome = try handleManualCompact(&state, alloc, &msg, session, "code", .auto, &prompt_input, &usage_total);
+    const outcome = try handleManualCompact(&state, alloc, &msg, session, "code", .auto, &usage_total);
     try std.testing.expectEqual(TerminalOutcome{ .stop_reason = .end_turn }, outcome);
     try std.testing.expectEqual(@as(?u64, 500), usage_total.input_tokens);
     try std.testing.expectEqual(@as(?u64, 25), usage_total.output_tokens);
@@ -12896,7 +11139,6 @@ test "ACP manual compaction records each summary request with provider source an
 }
 
 test "only a prompt that sends a model request asks for one" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var state: server.ServerState = .{
         .alloc = alloc,
@@ -12956,68 +11198,6 @@ test "only a prompt that sends a model request asks for one" {
     try std.testing.expect(promptAsksModel(&state, &session, .rename_from_messages, null));
 }
 
-test "ACP isManualCompactParams matches only bare text /compact on native non-journaled sessions" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var state: server.ServerState = .{
-        .alloc = alloc,
-        .cfg = .{
-            .default_model = "m",
-            .default_agent_step_limit = 1,
-            .gateway_retry_count = 0,
-            .gateway_chat_url = "",
-            .gateway_models_path = "",
-            .gateway_provider = test_builtin_gateway.provider,
-            .provider_set = provider_set.gateway_only(test_builtin_gateway.provider_bundle),
-            .secret_store = host.unavailable_secret_store,
-            .prompt_policy = .{ .system_prompt = "" },
-            .ignored_list_entries = &.{},
-            .max_list_entries = 0,
-            .max_read_file_bytes = 0,
-            .max_read_file_lines = 0,
-            .max_read_file_line_len = 0,
-            .max_command_output_bytes = 0,
-            .max_tool_result_bytes = 1024,
-            .max_history_turns = 10,
-            .context_registry = undefined,
-            .mode_registry = undefined,
-        },
-        .writer = undefined,
-    };
-    var session: server.ActiveSessionState = .{
-        .session_id = @constCast("s1"),
-        .model = @constCast("test/model"),
-        .api_key = @constCast(""),
-        .mode = "ask",
-        .workspace_root = @constCast("/Users/example/work"),
-        .agent_step_limit = 1,
-        .turn_settings = .{ .max_tool_result_bytes = 1024 },
-        .permission_mode = .ask,
-        .permission_rules = .{},
-        .session_rt = session_runtime.SessionRuntime.init(10),
-        .cancel_flag = .init(false),
-        .pending_prompt_id = null,
-    };
-    const bare = "{\"prompt\":[{\"type\":\"text\",\"text\":\"  /compact \\n\"}]}";
-    try std.testing.expect(try isManualCompactParams(&state, &session, alloc, bare));
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact keep plan\"}]}"));
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}],\"_meta\":{\"fx\":{\"continueRecovery\":true}}}"));
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}],\"_meta\":{\"fx\":{\"freshOutput\":true}}}"));
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}],\"_meta\":{\"fx\":{\"rerun\":true}}}"));
-    // On the wire `rerun` is a list of call ids (`parsePromptInputWithFirstImageId`).
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}],\"_meta\":{\"fx\":{\"rerun\":[\"call-1\"]}}}"));
-    try std.testing.expect(try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}],\"_meta\":{\"fx\":{\"rerun\":null}}}"));
-    try std.testing.expect(try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}],\"_meta\":{\"fx\":{\"rerun\":false}}}"));
-    // JSON escapes decode to the same text, so the raw bytes need not hold `compact`.
-    try std.testing.expect(try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/\\u0063ompact\"}]}"));
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/\\u0063ompact keep plan\"}]}"));
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"},{\"type\":\"resource_link\",\"uri\":\"file:///Users/example/work/a.txt\",\"name\":\"a.txt\"}]}"));
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"AA==\"}]}"));
-
-    state.cfg.minimal_kernel = true;
-    try std.testing.expect(!try isManualCompactParams(&state, &session, alloc, bare));
-}
-
 test "a turn ends cancelled on a cancelled sign-in read, and fails on a missing one" {
     const cancelled = try turnSignInFailure(error.Cancelled, .gateway);
     try std.testing.expectEqual(acp_types.StopReason.cancelled, cancelled.stop_reason);
@@ -13070,4 +11250,44 @@ test "FXC-2262: grantsForAdmission matches inline session-grant merge for null a
     try std.testing.expectEqual(@as(usize, 1), kept_live.len);
     try std.testing.expectEqualStrings("read", kept_live[0].tool_name);
     try std.testing.expectEqualStrings("/tmp/local.txt", kept_live[0].target_path);
+}
+
+test "a failed ACP prompt drops its open turn, never over a session write failure" {
+    const Row = struct { err: anyerror, drops: bool };
+    const rows = [_]Row{
+        .{ .err = error.CheckpointWriteFailed, .drops = false },
+        .{ .err = error.OutOfMemory, .drops = false },
+        .{ .err = error.ModelError, .drops = true },
+        .{ .err = error.AccessDenied, .drops = true },
+    };
+    for (rows) |row| try std.testing.expectEqual(row.drops, dropsFailedV2Turn(row.err));
+}
+
+test "ACP isManualCompactParams matches only bare text /compact " {
+    const alloc = std.testing.allocator;
+    var session: server.ActiveSessionState = .{
+        .session_id = @constCast("s1"),
+        .model = @constCast("test/model"),
+        .api_key = @constCast(""),
+        .mode = "ask",
+        .workspace_root = @constCast("/Users/example/work"),
+        .agent_step_limit = 1,
+        .turn_settings = .{ .max_tool_result_bytes = 1024 },
+        .permission_mode = .ask,
+        .permission_rules = .{},
+        .session_rt = session_runtime.SessionRuntime.init(10),
+        .cancel_flag = .init(false),
+        .pending_prompt_id = null,
+    };
+    const bare = "{\"prompt\":[{\"type\":\"text\",\"text\":\"  /compact \\n\"}]}";
+    try std.testing.expect(try isManualCompactParams(&session, alloc, bare));
+    try std.testing.expect(!try isManualCompactParams(&session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact keep plan\"}]}"));
+    try std.testing.expect(!try isManualCompactParams(&session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}],\"_meta\":{\"fx\":{\"continueRecovery\":true}}}"));
+    try std.testing.expect(!try isManualCompactParams(&session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}],\"_meta\":{\"fx\":{\"freshOutput\":true}}}"));
+    // JSON escapes decode to the same text, so the raw bytes need not hold `compact`.
+    try std.testing.expect(try isManualCompactParams(&session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/\\u0063ompact\"}]}"));
+    try std.testing.expect(!try isManualCompactParams(&session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/\\u0063ompact keep plan\"}]}"));
+    try std.testing.expect(!try isManualCompactParams(&session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"},{\"type\":\"resource_link\",\"uri\":\"file:///Users/example/work/a.txt\",\"name\":\"a.txt\"}]}"));
+    try std.testing.expect(!try isManualCompactParams(&session, alloc, "{\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"AA==\"}]}"));
+
 }

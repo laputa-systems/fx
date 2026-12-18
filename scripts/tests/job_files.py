@@ -3,8 +3,7 @@
 The detector guards read a workflow's jobs and follow every file their steps
 name, and every file those load in turn, so a test can check that a change to
 any of them starts the check that runs the job (`test_detect_ci_need.py`,
-`test_detect_macos_need.py`), or the workflow's own trigger
-(`scripts/pgso/tests/test_stale.py`).
+`test_detect_macos_need.py`), or the workflow's own trigger.
 """
 
 from __future__ import annotations

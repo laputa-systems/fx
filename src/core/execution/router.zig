@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const host_target = @import("../hosts/target.zig");
 const command_admission = @import("../permissions/command_admission.zig");
 const command_environment = @import("command_environment.zig");
 const command_effect = @import("../shell_command/command_effect.zig");
@@ -32,7 +31,7 @@ pub fn prepareAuthorizedRoute(
     return switch (authority) {
         .direct_only => |fingerprint| blk: {
             if (!fingerprint.matches(command_ctx)) return error.CommandAdmissionChanged;
-            if (!host_target.is_wasm and command_ctx.placement != .local) break :blk try placedRoute(alloc, command_ctx, null, null);
+            if (command_ctx.placement != .local) break :blk try placedRoute(alloc, command_ctx, null, null);
             var admission = command_effect.plan(
                 alloc,
                 command_ctx.command,
@@ -55,7 +54,7 @@ pub fn prepareAuthorizedRoute(
             if (!shell.fingerprint.matches(command_ctx)) {
                 return error.CommandAuthorityContextMismatch;
             }
-            if (!host_target.is_wasm and command_ctx.placement != .local) {
+            if (command_ctx.placement != .local) {
                 break :blk try placedRoute(alloc, command_ctx, shell.source, shell.grant_epoch);
             }
             if (command_ctx.environment.requiresShellRoute()) {
@@ -114,8 +113,6 @@ fn placedRoute(
     source: ?command_admission.ShellAuthorizationSource,
     grant_epoch: ?u64,
 ) !PreparedCommandRoute {
-    // WASM hosts never place a command (A4), so no launch exists there.
-    if (comptime host_target.is_wasm) return error.SandboxUnavailable;
     const sandbox = command_ctx.sandbox orelse return error.SandboxUnavailable;
     const run_command = try launch.invocation(
         alloc,
@@ -214,7 +211,6 @@ test "router keeps direct grammar on the safer route for every shell source" {
     const sources = [_]command_admission.ShellAuthorizationSource{
         .configured_rule,
         .session_grant,
-        .js_host,
         .interactive_once,
         .interactive_always,
         .auto_mode,

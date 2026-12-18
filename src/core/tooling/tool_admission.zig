@@ -3,9 +3,6 @@ const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
-const builtin_tools_built = build_options.builtin_tools;
-const host_target = @import("../hosts/target.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const vision_contracts = @import("../agent/runtime/vision_contracts.zig");
 const command_admission = @import("../permissions/command_admission.zig");
@@ -33,10 +30,7 @@ const control_file_targets = @import("../permissions/control_file_targets.zig");
 const shell_resolver = @import("../terminal/shell_resolver.zig");
 const tool_args = @import("tool_args.zig");
 const tool_dispatch = @import("tool_dispatch.zig");
-const read_file_suggestions = if (builtin_tools_built and !host_target.is_wasm)
-    @import("read_file_suggestions.zig")
-else
-    struct {};
+const read_file_suggestions = @import("read_file_suggestions.zig");
 const tool_mcp_runtime = @import("tool_mcp_runtime.zig");
 const tool_presentation = @import("tool_presentation.zig");
 const sandbox_policy = @import("../runner/runner.zig");
@@ -59,12 +53,6 @@ const PermissionGrant = types.PermissionGrant;
 const PermissionMode = types.PermissionMode;
 const ToolPermissionDecision = types.ToolPermissionDecision;
 const WorkerRuntime = worker_runtime.WorkerRuntime;
-
-pub const HostSandboxDefault = enum {
-    none,
-    allow_sandboxed,
-    prompt,
-};
 
 const SessionPermissionStateProvider = struct {
     context: *anyopaque,
@@ -133,7 +121,6 @@ pub const Input = struct {
     /// Where a review reads a question's stored answers by handle. Null when
     /// the session has no result store.
     review_result_store: ?ReviewResultStore = null,
-    host_sandbox_default: HostSandboxDefault = .none,
     /// The sandbox policy for shell commands. Null when sandbox execution is
     /// off, and then every command runs here, as before.
     sandbox_policy: ?*const sandbox_policy.Policy = null,
@@ -209,7 +196,6 @@ pub fn callUsesCommandAuthority(
     arena: Allocator,
     call: ToolCall,
 ) !bool {
-    if (!builtin_tools_built) return false;
     const tool = registry.lookup(call.name) orelse return false;
     if (tool.executor_kind == .run_command) return true;
     const expected_action = tool.captured_command_action orelse return false;
@@ -283,7 +269,7 @@ pub fn sessionGrantToolNameForCall(
     call: ToolCall,
 ) ![]const u8 {
     const base = try permissionNameForCallWithRegistry(tool_registry, arena, call);
-    if (!builtin_tools_built or !std.mem.eql(u8, call.name, "monitor")) return base;
+    if (!std.mem.eql(u8, call.name, "monitor")) return base;
     if (!try callUsesCommandAuthority(tool_registry, arena, call)) {
         return if (try isMonitorReminderStart(arena, call)) reminderGrantToolName(arena, call) else base;
     }
@@ -553,9 +539,6 @@ fn decodeFileMutationInput(
     const kind: file_mutation_contract.Kind = switch (tool.executor_kind) {
         .write_file => .write,
         .edit_file => .edit,
-        // A host tool may reuse the reserved names; it is not the builtin
-        // mutation, so the contract steps aside instead of failing the call.
-        .host => return .not_file_mutation,
         else => return .{ .failure = try arena.dupe(
             u8,
             "unsupported file mutation tool",
@@ -669,7 +652,6 @@ fn preflightPreparedFileMutation(
     request: FileMutationPreflightRequest,
 ) !FileMutationPreflight {
     defer prepared.deinit(arena);
-    if (!builtin_tools_built) return .{ .tool_failure = "file mutation preflight is unavailable for host tools" };
 
     const expected_kind: file_mutation_contract.Kind =
         if (std.mem.eql(u8, call.name, "write_file"))
@@ -1045,7 +1027,7 @@ fn reviewRequestForCall(
                 .deletions = prepared.review.deletions,
                 .review = prepared.review,
             } };
-        } else if (builtin_tools_built and try isRunCommandCall(input, arena, call)) blk: {
+        } else if (try isRunCommandCall(input, arena, call)) blk: {
             const command = try runCommandContext(input, arena, call);
             break :blk .{ .command = .{
                 .command = command.command,
@@ -1057,7 +1039,7 @@ fn reviewRequestForCall(
                 .monitor_every = command.monitor_every,
                 .monitor_until = command.monitor_until,
             } };
-        } else if (builtin_tools_built and try isShellInputCall(input, arena, call)) blk: {
+        } else if (try isShellInputCall(input, arena, call)) blk: {
             break :blk .{ .shell_input = .{
                 .arguments_json = call.arguments_json,
                 .receiver = try shellInputReceiver(input, arena, call),
@@ -1140,7 +1122,7 @@ fn provenBindingsForAction(
     action: permission_auto_classifier.Action,
 ) !permission_auto_classifier.ProvenBindings {
     const command = switch (action) {
-        .command => |value| if (builtin_tools_built) value else return .{},
+        .command => |value| value,
         .file_mutation, .tool, .shell_input => return .{},
     };
     const expected = try directGitPushBranch(arena, command.command) orelse
@@ -1585,7 +1567,7 @@ fn automaticReviewOutcome(
     ) catch |err| {
         // Input cannot reach a session that has ended, so nothing would run
         // and there is nothing to review. Only fx's own shell input tool ends that way.
-        if (builtin_tools_built and err == error.ShellInputSessionEnded) return .{ .tool_failure = try shellInputSessionEndedText(arena, call) };
+        if (err == error.ShellInputSessionEnded) return .{ .tool_failure = try shellInputSessionEndedText(arena, call) };
         return (try permissionTargetRefusal(arena, call, err)) orelse return err;
     };
     var attempt_log: permission_auto_classifier.AttemptLog = .{};
@@ -1687,7 +1669,7 @@ fn resolveOrdinaryPermissionOutcome(
     is_dynamic_tool: bool,
     permission_mode: PermissionMode,
 ) !command_admission.PermissionOutcome {
-    const command_call = if (builtin_tools_built) try isRunCommandCall(input, arena, call) else false;
+    const command_call = try isRunCommandCall(input, arena, call);
     if (command_call) {
         const default_outcome = try defaultRunCommandPermissionOutcome(
             input,
@@ -2050,7 +2032,6 @@ pub fn instructionReadCall(arena: Allocator, path: []const u8) !ToolCall {
 
 /// The PreToolUse hook's answer for this call; `none` when no hook answered.
 fn hookPermissionOf(input: Input) permission_auto_classifier.HookPermission {
-    if (comptime host_target.is_wasm) return .none;
     return if (input.permission_review_turn) |turn| turn.hook_permission else .none;
 }
 
@@ -2061,7 +2042,6 @@ fn permissionRequestVerdictOf(
     call: ToolCall,
     label: []const u8,
 ) ?permission_auto_classifier.PermissionRequestVerdict {
-    if (comptime host_target.is_wasm) return null;
     const turn = input.permission_review_turn orelse return null;
     const hook = turn.permission_request_hook orelse return null;
     return hook.run(hook.context, arena, call, label);
@@ -2099,7 +2079,6 @@ fn readFileMissingPathRefusal(
     permission_mode: PermissionMode,
     local_grants: []const PermissionGrant,
 ) !?command_admission.PermissionOutcome {
-    if (comptime !builtin_tools_built or host_target.is_wasm) return null;
     if (input.judge_missing_path or !input.may_suggest_siblings) return null;
     if (call.mcp_permission != null or call.toolbox_lookup != null) return null;
     if (!std.mem.eql(u8, call.name, "read_file")) return null;
@@ -2158,16 +2137,8 @@ fn requestPermissionOutcomeResolved(
 ) !command_admission.PermissionOutcome {
     // An MCP tool's two names, which its rules match (`permissions.mcpRuleDecision`).
     const mcp_names: ?permissions.McpNames = if (call.mcp_permission) |permission| permissions.McpNames.of(permission, mcpCallAlias(call, permission)) else null;
-    if (file_mutation_contract.isToolName(call.name) and
-        // A host tool that reuses a reserved name executes through the host
-        // executor, not the builtin file mutation, so it follows the ordinary
-        // registered-tool permission path. A missing registry entry keeps the
-        // contract's own failure handling.
-        (input.tool_registry.lookup(call.name) == null or
-            input.tool_registry.lookup(call.name).?.executor_kind != .host))
-    {
+    if (file_mutation_contract.isToolName(call.name)) {
         // libfx builds leave fx's file edits out, so the call fails as an unregistered one does.
-        if (!builtin_tools_built) return .{ .tool_failure = "file mutation tool is not registered" };
         return requestFileMutationPermissionOutcome(
             input,
             arena,
@@ -2177,11 +2148,8 @@ fn requestPermissionOutcomeResolved(
         );
     }
     const is_mcp_tool = isAvailableDynamicTool(input, call.name);
-    const command_call = if (builtin_tools_built)
-        isRunCommandCall(input, arena, call) catch |err|
-            return (try permissionTargetRefusal(arena, call, err)) orelse return err
-    else
-        false;
+    const command_call = isRunCommandCall(input, arena, call) catch |err|
+        return (try permissionTargetRefusal(arena, call, err)) orelse return err;
     // A refusal comes before any permission step, so nothing is asked and nothing runs.
     if (command_call) {
         const refusal = commandCallRefusal(input, arena, call) catch |err|
@@ -2245,7 +2213,7 @@ fn requestPermissionOutcomeResolved(
     }
     // Detect startup-file edits before matching remembered shell approvals,
     // so a refresh asks again instead of reusing an approval from before it.
-    const shell_grant_call = builtin_tools_built and std.mem.eql(u8, permissions.permissionNameForTool(permission_name), "bash");
+    const shell_grant_call = std.mem.eql(u8, permissions.permissionNameForTool(permission_name), "bash");
     if (shell_grant_call) shell_snapshot.processOwner().checkStartupFiles();
     // A reload changes what the command means, so earlier approvals do not
     // cover it.
@@ -2407,15 +2375,6 @@ fn requestPermissionOutcomeResolved(
             vision_path_authority,
         );
     }
-    if (builtin_tools_built and input.host_sandbox_default == .allow_sandboxed and
-        try isRunCommandCall(input, arena, call))
-    {
-        return shellPermissionOutcome(
-            try runCommandContext(input, arena, call),
-            .once,
-            .js_host,
-        );
-    }
     // A hook approval replaces the reviewer and the prompt; rules and grants above keep their own label.
     if (hook_permission == .allow and !configured_ask) {
         return bindVisionPathExecutionAuthority(
@@ -2442,7 +2401,7 @@ fn requestPermissionOutcomeResolved(
     if (input.permission_prompter == null) {
         _ = noninteractivePermissionRequired(
             call,
-            if (builtin_tools_built and try isRunCommandCall(input, arena, call))
+            if (try isRunCommandCall(input, arena, call))
                 "command_requires_approval"
             else
                 "tool_requires_approval",
@@ -2804,7 +2763,6 @@ fn fileMutationStillNoop(
     outcome: *command_admission.PermissionOutcome,
 ) !bool {
     // Host tools never prepare a built-in edit, even when they use its name.
-    if (!builtin_tools_built) return false;
     const exec_auth = if (outcome.execution_authority) |*value| value else return false;
     switch (exec_auth.*) {
         .file_mutation => |*new_auth| {
@@ -3207,7 +3165,7 @@ fn permissionOutcomeForDecision(
     source: command_admission.ShellAuthorizationSource,
 ) !command_admission.PermissionOutcome {
     if (decision.isDenied()) return .{ .decision = decision };
-    if (!builtin_tools_built or !try isRunCommandCall(input, arena, call)) {
+    if (!try isRunCommandCall(input, arena, call)) {
         return ordinaryPermissionOutcome(decision);
     }
     const command_ctx = (try runCommandContextOrNull(input, arena, call)) orelse
@@ -3394,7 +3352,7 @@ fn promptPermissionOutcome(
     // and the answer's provenance both keep it, so a refresh while the question
     // is open makes the next call ask again.
     const shell_epoch = shell_snapshot.processOwner().approvalEpoch();
-    const grant_offer = if (builtin_tools_built and try isRunCommandCall(input, arena, call))
+    const grant_offer = if (try isRunCommandCall(input, arena, call))
         try exactApprovalLocalGrants(input, arena, call, &.{}, .ordinary, .{ .kind = .none, .shell_epoch = shell_epoch })
     else
         null;
@@ -3551,7 +3509,7 @@ pub fn runCommandContext(
     arena: Allocator,
     call: ToolCall,
 ) !command_admission.CommandContext {
-    if (!builtin_tools_built or !try isRunCommandCall(input, arena, call)) return error.NotRunCommand;
+    if (!try isRunCommandCall(input, arena, call)) return error.NotRunCommand;
     const args = try tool_args.parseToolArgsObject(arena, call.arguments_json);
     const command = try tool_args.requiredStringArg(args, "command");
     const execution_mode: command_admission.CommandExecutionMode =
@@ -3640,7 +3598,6 @@ pub fn placeShellCommand(
     refusal: *sandbox_policy.Refusal,
 ) sandbox_policy.PlaceError!sandbox_policy.Placed {
     // WASM hosts never load the policy (A4), so every command stays local. The early return keeps the placement code out of the WASM builds.
-    if (comptime host_target.is_wasm) return .{ .placement = .local };
     if (!native) {
         // E11: a host without native tools never sends a command away, so a remote request is refused.
         const remote = if (runner) |request| request == .remote else false;
@@ -3682,7 +3639,6 @@ pub fn shellRunRefusalTexts(
     fields: RunFields,
     native: bool,
 ) Allocator.Error!?model_context_encoding.ModelAndDisplay {
-    if (comptime host_target.is_wasm) return null;
     const active = sandbox orelse return null;
     var refusal: sandbox_policy.Refusal = .{};
     const placed = placeShellCommand(sandbox, arena, workspace_root, command, native, fields.runner, &refusal) catch |err| {
@@ -3804,7 +3760,6 @@ pub fn traceRefusal(site: []const u8, text: []const u8) void {
 /// fields make impossible away from this machine, or any run while the sandbox
 /// config is invalid or its provider cannot run.
 fn commandCallRefusal(input: Input, arena: Allocator, call: ToolCall) !?model_context_encoding.ModelAndDisplay {
-    if (comptime host_target.is_wasm) return null;
     const active = input.sandbox_policy orelse return null;
     const tool = registeredTool(input, call.name) orelse return null;
     const args = try tool_args.parseToolArgsObject(arena, call.arguments_json);
@@ -4047,7 +4002,7 @@ pub fn permissionStateKeyForCall(
     if (file_mutation_contract.isToolName(call.name)) {
         return error.PreparedFileMutationRequired;
     }
-    if (builtin_tools_built and try isRunCommandCall(input, arena, call)) {
+    if (try isRunCommandCall(input, arena, call)) {
         const command = try runCommandContext(input, arena, call);
         return commandStateKeyForContext(arena, command);
     }
@@ -4285,7 +4240,7 @@ fn interactivePermissionRequest(
     call: ToolCall,
     label_override: ?[]const u8,
 ) !permission_request.PermissionRequest {
-    if (builtin_tools_built and try isRunCommandCall(input, arena, call)) {
+    if (try isRunCommandCall(input, arena, call)) {
         const context = try runCommandContext(input, arena, call);
         if (label_override) |label| {
             return .{
@@ -4313,7 +4268,7 @@ fn interactivePermissionRequest(
             .amendment_allowed = true,
         };
     }
-    if (builtin_tools_built and label_override == null and try isMonitorReminderStart(arena, call)) {
+    if (label_override == null and try isMonitorReminderStart(arena, call)) {
         const args = try tool_args.parseToolArgsObject(arena, call.arguments_json);
         const every_raw = tool_args.nullablePlaceholderStringArg(args, "every") orelse "";
         const every = std.mem.trim(u8, every_raw, " \t\r\n");
@@ -4616,21 +4571,13 @@ fn permissionTargetsForCall(input: Input, arena: Allocator, call: ToolCall) !per
         return .{ .items = items };
     }
     const tool = registeredTool(input, call.name) orelse return error.UnsupportedTool;
-    if (builtin_tools_built and try isRunCommandCall(input, arena, call)) {
+    if (try isRunCommandCall(input, arena, call)) {
         const items = try arena.alloc(permissions.PermissionCallTarget, 1);
         errdefer arena.free(items);
         items[0] = .{
             .role = "target",
             .path = try commandPermissionTarget(input, arena, call),
         };
-        return .{ .items = items };
-    }
-    // A host tool that reuses a reserved file-mutation name has no typed
-    // mutation target; its permission target is its own name.
-    if (tool.executor_kind == .host) {
-        const items = try arena.alloc(permissions.PermissionCallTarget, 1);
-        errdefer arena.free(items);
-        items[0] = .{ .role = "target", .path = try arena.dupe(u8, call.name) };
         return .{ .items = items };
     }
     var permission_call = call;
@@ -4684,12 +4631,9 @@ pub fn permissionTargetForCall(input: Input, arena: Allocator, raw_call: ToolCal
     if (isAvailableDynamicTool(input, call.name)) return arena.dupe(u8, call.name);
     if (registeredWebSearchTarget(input, call.name)) |target_name| return arena.dupe(u8, target_name);
     const tool = registeredTool(input, call.name) orelse return error.UnsupportedTool;
-    if (builtin_tools_built and try isRunCommandCall(input, arena, call)) {
+    if (try isRunCommandCall(input, arena, call)) {
         return commandPermissionTarget(input, arena, call);
     }
-    // A host tool that reuses a reserved file-mutation name has no typed
-    // mutation target; its permission target is its own name.
-    if (tool.executor_kind == .host) return arena.dupe(u8, call.name);
     return permissions.permissionTargetForCallInScope(
         arena,
         accessScope(input),
@@ -6710,82 +6654,6 @@ test "file mutation decode accepts a registered tool under any name" {
         .not_file_mutation => return error.TestExpectedDecodedInput,
         .failure => return error.TestExpectedDecodedInput,
     }
-}
-
-test "file mutation decode steps aside for a host tool reusing a reserved name" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const HostRaw = struct {
-        json: []u8,
-    };
-    const Hooks = struct {
-        fn deinit(raw: *anyopaque, alloc: Allocator) void {
-            const input: *HostRaw = @ptrCast(@alignCast(raw));
-            alloc.free(input.json);
-            alloc.destroy(input);
-        }
-        fn decode(
-            ctx: tool_dispatch.DispatchContext,
-            arguments_json: []const u8,
-        ) tool_dispatch.DispatchError!tool_dispatch.DecodeResult {
-            const input = try ctx.allocator.create(HostRaw);
-            errdefer ctx.allocator.destroy(input);
-            input.* = .{ .json = try ctx.allocator.dupe(u8, arguments_json) };
-            return .{ .input = .{ .ptr = input, .deinit_fn = deinit } };
-        }
-        fn call(
-            _: tool_dispatch.DispatchContext,
-            _: tool_dispatch.ToolInput,
-        ) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-            return error.InvalidToolArguments;
-        }
-        fn readsOnly(_: tool_dispatch.ToolInput) bool {
-            return false;
-        }
-        fn irreversible(_: tool_dispatch.ToolInput) bool {
-            return false;
-        }
-    };
-
-    // A host tool registered under the reserved name must not enter the
-    // builtin mutation contract at all.
-    const host_tool = tool_dispatch.Tool{
-        .name = "write_file",
-        .description = "",
-        .model_schema = .{ .name = "write_file", .description = "" },
-        .model_visible = false,
-        .executor_kind = .host,
-        .activity_kind = .command,
-        .action_label = "Running",
-        .completed_action_label = "Ran",
-        .decode = Hooks.decode,
-        .call = Hooks.call,
-        .reads_only_fn = Hooks.readsOnly,
-        .irreversible_fn = Hooks.irreversible,
-    };
-    const tools = [_]tool_dispatch.Tool{host_tool};
-    const decoded = try decodeFileMutationInput(arena, .{ .tools = tools[0..] }, .{
-        .id = "host-write",
-        .name = "write_file",
-        .arguments_json = "{\"path\":\"note.txt\",\"content\":\"hi\"}",
-    });
-    try std.testing.expect(decoded == .not_file_mutation);
-
-    const prepared = try prepareFileMutationCall(arena, .{
-        .id = "host-write",
-        .name = "write_file",
-        .arguments_json = "{\"path\":\"note.txt\",\"content\":\"hi\"}",
-    }, .{ .tool_registry = .{ .tools = tools[0..] }, .workspace_root = "/tmp" });
-    try std.testing.expect(prepared == .not_file_mutation);
-
-    const exec_host = try prepareFileMutationCallForExecution(arena, .{
-        .id = "host-write",
-        .name = "write_file",
-        .arguments_json = "{\"path\":\"note.txt\",\"content\":\"hi\"}",
-    }, .{ .tool_registry = .{ .tools = tools[0..] }, .workspace_root = "/tmp" });
-    try std.testing.expect(exec_host == .not_file_mutation);
 }
 
 test "file mutation decode rejects a registered tool that is not a mutation" {
@@ -8812,12 +8680,6 @@ test "an instruction file is never readable without a built-in read_file, whatev
     try std.testing.expect(!try instructionReadAllowed(input, arena, rules_path, .ask, &.{}));
     input.permission_rules = .{};
     try std.testing.expect(!try instructionReadAllowed(input, arena, rules_path, .auto, &.{}));
-
-    // A host tool that reuses the name is not fx's read.
-    var host_read = test_builtin_tools.read_file;
-    host_read.executor_kind = .host;
-    input.tool_registry = .{ .tools = &.{host_read} };
-    try std.testing.expect(!try instructionReadAllowed(input, arena, rules_path, .auto, &.{}));
 }
 
 test "live authority preserves a non-directory read failure for tool execution" {
@@ -10577,90 +10439,6 @@ test "admission returns out of memory for a write a saved session rule denies an
     const kept = try tmp.dir.readFileAlloc(io_mod.getIo(), "workspace/existing.txt", alloc, .limited(64));
     defer alloc.free(kept);
     try std.testing.expectEqualStrings("before", kept);
-}
-
-test "js host workspace sandbox default is lowest priority and prompt disables it" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    var worker: WorkerRuntime = .{};
-    defer worker.deinit(std.testing.allocator);
-    var input = testInputWithClassifier(
-        &worker,
-        permission_auto_classifier.Classifier.disabled(),
-    );
-    input.host_sandbox_default = .allow_sandboxed;
-    const call = ToolCall{
-        .id = "browser-command",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch created.txt\"}",
-    };
-
-    const allowed = try requestPermissionOutcome(
-        input,
-        arena_state.allocator(),
-        call,
-        .auto,
-        &.{},
-    );
-    try std.testing.expectEqual(ToolPermissionDecision.once, allowed.decision);
-    try std.testing.expectEqual(
-        command_admission.ShellAuthorizationSource.js_host,
-        allowed.execution_authority.?.run_command.shell_allowed.source,
-    );
-
-    var rules = [_]types.PermissionRule{.{
-        .permission = @constCast("bash"),
-        .pattern = @constCast("touch *"),
-        .action = .deny,
-    }};
-    input.permission_rules = .{ .rules = &rules };
-    const denied = try requestPermissionOutcome(
-        input,
-        arena_state.allocator(),
-        call,
-        .auto,
-        &.{},
-    );
-    try std.testing.expectEqual(ToolPermissionDecision.policy_denied, denied.decision);
-    try std.testing.expect(denied.execution_authority == null);
-
-    rules[0].action = .ask;
-    const asked = try requestPermissionOutcome(
-        input,
-        arena_state.allocator(),
-        call,
-        .auto,
-        &.{},
-    );
-    try std.testing.expectEqual(ToolPermissionDecision.permission_required, asked.decision);
-    try std.testing.expect(asked.execution_authority == null);
-
-    rules[0].action = .allow;
-    const explicitly_allowed = try requestPermissionOutcome(
-        input,
-        arena_state.allocator(),
-        call,
-        .auto,
-        &.{},
-    );
-    try std.testing.expectEqual(ToolPermissionDecision.once, explicitly_allowed.decision);
-    try std.testing.expectEqual(
-        command_admission.ShellAuthorizationSource.configured_rule,
-        explicitly_allowed.execution_authority.?.run_command.shell_allowed.source,
-    );
-
-    input.permission_rules = .{};
-    input.host_sandbox_default = .prompt;
-    const prompted = try requestPermissionOutcome(
-        input,
-        arena_state.allocator(),
-        call,
-        .auto,
-        &.{},
-    );
-    try std.testing.expectEqual(ToolPermissionDecision.deny, prompted.decision);
-    try std.testing.expectEqual(types.ToolPermissionDenialReason.review_unavailable, prompted.denial_reason.?);
-    try std.testing.expect(prompted.execution_authority == null);
 }
 
 test "built-in structured review sends exact arguments without redundant schema" {
@@ -15297,14 +15075,6 @@ test "read_file ENOENT admission suggests permitted siblings while keeping share
         .arguments_json = "{\"pattern\":\"x\",\"path\":\"src/store.rs\"}",
     }, .auto, &.{});
     try std.testing.expectEqualStrings("Path not found: src/store.rs", grep_outcome.tool_failure.?);
-
-    // Host read_file tool gets no built-in sibling suggestion.
-    var host_read = test_builtin_tools.read_file;
-    host_read.executor_kind = .host;
-    var host_input = base_input;
-    host_input.tool_registry = .{ .tools = &.{ host_read, test_builtin_tools.glob_files } };
-    const host_outcome = try requestPermissionOutcome(host_input, arena, miss_call, .auto, &.{});
-    try std.testing.expect(host_outcome.tool_failure == null);
 
     // PreToolUse hook asking for confirmation suppresses sibling hints.
     var hook_input = base_input;

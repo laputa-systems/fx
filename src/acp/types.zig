@@ -37,12 +37,6 @@ pub fn fxMetaBool(object: std.json.ObjectMap, key: []const u8) ?bool {
     return if (value == .bool) value.bool else null;
 }
 
-/// Returns `_meta.fx.<key>` when it is a JSON integer.
-pub fn fxMetaInteger(object: std.json.ObjectMap, key: []const u8) ?i64 {
-    const value = fxMetaField(object, key) orelse return null;
-    return if (value == .integer) value.integer else null;
-}
-
 const model_recovery_update_prefix = "{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"fx\":{\"modelResponseRecovery\":";
 
 /// What a session load reports for a request an earlier fx process was
@@ -69,40 +63,16 @@ pub const StopReason = enum {
     max_model_turns,
     refused,
     cancelled,
-    /// The host gave the turn a time to stop at, and it stopped before its
-    /// next model request with the turn kept open for a later resume.
-    yielded,
 
-    pub fn jsonString(self: StopReason) []const u8 {
+    /// The stop reason as ACP v1 names it
+    /// (`tests/tla/acp/AcpStopReasons.tla` AcpStopReasonValid).
+    fn jsonString(self: StopReason) []const u8 {
         return switch (self) {
             .end_turn => "end_turn",
-            .max_output_tokens => "max_output_tokens",
-            .max_model_turns => "max_model_turns",
-            .refused => "refused",
-            .cancelled => "cancelled",
-            .yielded => "yielded",
-        };
-    }
-};
-
-/// Who reads a prompt response. ACP v1 clients get the protocol's stop
-/// reasons; libfx keeps the names its result type documents
-/// (`tests/tla/acp/AcpStopReasons.tla` AcpStopReasonValid, LibfxKeepsNames).
-pub const PromptProtocol = enum {
-    acp,
-    libfx,
-
-    pub fn of(minimal_kernel: bool) PromptProtocol {
-        return if (minimal_kernel) .libfx else .acp;
-    }
-
-    fn stopReasonString(self: PromptProtocol, reason: StopReason) []const u8 {
-        if (self == .libfx) return reason.jsonString();
-        return switch (reason) {
             .max_output_tokens => "max_tokens",
             .max_model_turns => "max_turn_requests",
             .refused => "refusal",
-            .end_turn, .cancelled, .yielded => reason.jsonString(),
+            .cancelled => "cancelled",
         };
     }
 };
@@ -440,9 +410,9 @@ pub fn writeInitializeResponse(w: *std.Io.Writer, capabilities: AgentCapabilitie
     try w.writeByte('}');
 }
 
-pub fn writePromptResponse(w: *std.Io.Writer, reason: StopReason, protocol: PromptProtocol) !void {
+pub fn writePromptResponse(w: *std.Io.Writer, reason: StopReason) !void {
     try w.writeAll("{\"stopReason\":");
-    try writeJsonStr(protocol.stopReasonString(reason), w);
+    try writeJsonStr(reason.jsonString(), w);
     try w.writeAll("}");
 }
 
@@ -458,23 +428,20 @@ pub fn writeSteeringPromptResponse(
     w: *std.Io.Writer,
     reason: StopReason,
     delivery: SteeringDelivery,
-    protocol: PromptProtocol,
 ) !void {
     try w.writeAll("{\"stopReason\":");
-    try writeJsonStr(protocol.stopReasonString(reason), w);
+    try writeJsonStr(reason.jsonString(), w);
     try w.writeAll(",\"_meta\":{\"fx\":{\"steering\":");
     try writeJsonStr(@tagName(delivery), w);
     try w.writeAll("}}}");
 }
 
-/// Replays delivered steering where the agent inserted it into the turn. A
-/// libfx steer carries the input id its host gave it.
+/// Replays delivered steering where the agent inserted it into the turn.
 pub fn writeSteeringUserMessageChunk(
     w: *std.Io.Writer,
     message_id: []const u8,
     text: []const u8,
     request_id: ?jsonrpc.RequestId,
-    input_id: ?[]const u8,
 ) !void {
     try w.writeAll("{\"sessionUpdate\":\"user_message_chunk\",\"messageId\":");
     try writeJsonStr(message_id, w);
@@ -482,72 +449,28 @@ pub fn writeSteeringUserMessageChunk(
     try writeJsonStr(text, w);
     try w.writeAll("},\"_meta\":{\"fx\":{\"steering\":{\"requestId\":");
     try jsonrpc.Writer.writeId(w, request_id);
-    if (input_id) |id| {
-        try w.writeAll(",\"inputId\":");
-        try writeJsonStr(id, w);
-    }
     try w.writeAll("}}}}");
-}
-
-test "steering replay carries a libfx input id only when it has one" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try writeSteeringUserMessageChunk(&out.writer, "m1", "use tabs", .{ .integer = 4 }, null);
-    try std.testing.expectEqualStrings(
-        "{\"sessionUpdate\":\"user_message_chunk\",\"messageId\":\"m1\",\"content\":{\"type\":\"text\",\"text\":\"use tabs\"},\"_meta\":{\"fx\":{\"steering\":{\"requestId\":4}}}}",
-        out.written(),
-    );
-    out.clearRetainingCapacity();
-    try writeSteeringUserMessageChunk(&out.writer, "m2", "be brief", null, "s1");
-    try std.testing.expectEqualStrings(
-        "{\"sessionUpdate\":\"user_message_chunk\",\"messageId\":\"m2\",\"content\":{\"type\":\"text\",\"text\":\"be brief\"},\"_meta\":{\"fx\":{\"steering\":{\"requestId\":null,\"inputId\":\"s1\"}}}}",
-        out.written(),
-    );
 }
 
 pub fn writePromptResponseWithUsage(
     w: *std.Io.Writer,
     reason: StopReason,
     usage: core_types.Usage,
-    protocol: PromptProtocol,
 ) !void {
     try w.writeAll("{\"stopReason\":");
-    try writeJsonStr(protocol.stopReasonString(reason), w);
-    switch (protocol) {
-        .acp => {
-            // ACP v1 `Usage` requires totalTokens, inputTokens, and outputTokens.
-            // Omit `usage` when either count is absent rather than emitting an
-            // invalid object.
-            if (usage.input_tokens) |input| if (usage.output_tokens) |output| {
-                const total = input +| output;
-                try w.print(",\"usage\":{{\"totalTokens\":{d},\"inputTokens\":{d},\"outputTokens\":{d}", .{ total, input, output });
-                if (usage.cache_read_tokens) |value| try w.print(",\"cachedReadTokens\":{d}", .{value});
-                if (usage.cache_write_tokens) |value| try w.print(",\"cachedWriteTokens\":{d}", .{value});
-                if (usage.reasoning_tokens) |value| try w.print(",\"thoughtTokens\":{d}", .{value});
-                try w.writeByte('}');
-            };
-            try w.writeByte('}');
-        },
-        .libfx => {
-            try w.writeAll(",\"usage\":{");
-            var first = true;
-            inline for (.{
-                .{ "inputTokens", usage.input_tokens },
-                .{ "outputTokens", usage.output_tokens },
-                .{ "cacheReadTokens", usage.cache_read_tokens },
-                .{ "cacheWriteTokens", usage.cache_write_tokens },
-                .{ "reasoningTokens", usage.reasoning_tokens },
-            }) |field| {
-                if (field[1]) |value| {
-                    if (!first) try w.writeByte(',');
-                    first = false;
-                    try writeJsonStr(field[0], w);
-                    try w.print(":{d}", .{value});
-                }
-            }
-            try w.writeAll("}}");
-        },
-    }
+    try writeJsonStr(reason.jsonString(), w);
+    // ACP v1 `Usage` requires totalTokens, inputTokens, and outputTokens.
+    // Omit `usage` when either count is absent rather than emitting an
+    // invalid object.
+    if (usage.input_tokens) |input| if (usage.output_tokens) |output| {
+        const total = input +| output;
+        try w.print(",\"usage\":{{\"totalTokens\":{d},\"inputTokens\":{d},\"outputTokens\":{d}", .{ total, input, output });
+        if (usage.cache_read_tokens) |value| try w.print(",\"cachedReadTokens\":{d}", .{value});
+        if (usage.cache_write_tokens) |value| try w.print(",\"cachedWriteTokens\":{d}", .{value});
+        if (usage.reasoning_tokens) |value| try w.print(",\"thoughtTokens\":{d}", .{value});
+        try w.writeByte('}');
+    };
+    try w.writeByte('}');
 }
 
 pub fn writeAvailableCommandsUpdate(w: *std.Io.Writer, commands_json: []const u8) !void {
@@ -640,63 +563,52 @@ test "writePromptResponse produces valid json" {
     const alloc = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
-    try writePromptResponse(&out.writer, .end_turn, .acp);
+    try writePromptResponse(&out.writer, .end_turn);
     try std.testing.expectEqualStrings("{\"stopReason\":\"end_turn\"}", out.writer.buffered());
 }
 
-test "prompt responses send ACP stop reasons and keep libfx's names" {
+test "prompt responses send ACP stop reasons" {
     const alloc = std.testing.allocator;
-    const cases = [_]struct { reason: StopReason, acp: []const u8, libfx: []const u8 }{
-        .{ .reason = .end_turn, .acp = "end_turn", .libfx = "end_turn" },
-        .{ .reason = .max_output_tokens, .acp = "max_tokens", .libfx = "max_output_tokens" },
-        .{ .reason = .max_model_turns, .acp = "max_turn_requests", .libfx = "max_model_turns" },
-        .{ .reason = .refused, .acp = "refusal", .libfx = "refused" },
-        .{ .reason = .cancelled, .acp = "cancelled", .libfx = "cancelled" },
-        .{ .reason = .yielded, .acp = "yielded", .libfx = "yielded" },
+    const cases = [_]struct { reason: StopReason, acp: []const u8 }{
+        .{ .reason = .end_turn, .acp = "end_turn" },
+        .{ .reason = .max_output_tokens, .acp = "max_tokens" },
+        .{ .reason = .max_model_turns, .acp = "max_turn_requests" },
+        .{ .reason = .refused, .acp = "refusal" },
+        .{ .reason = .cancelled, .acp = "cancelled" },
     };
     comptime std.debug.assert(cases.len == std.enums.values(StopReason).len);
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     for (cases) |case| {
-        for ([_]PromptProtocol{ .acp, .libfx }) |protocol| {
-            const expected = if (protocol == .acp) case.acp else case.libfx;
+        out.clearRetainingCapacity();
+        try writePromptResponse(&out.writer, case.reason);
+        const plain = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
+        defer plain.deinit();
+        try std.testing.expectEqualStrings(case.acp, plain.value.object.get("stopReason").?.string);
 
+        out.clearRetainingCapacity();
+        try writePromptResponseWithUsage(&out.writer, case.reason, .{ .input_tokens = 3, .output_tokens = 2 });
+        const used = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
+        defer used.deinit();
+        try std.testing.expectEqualStrings(case.acp, used.value.object.get("stopReason").?.string);
+        try std.testing.expectEqual(@as(i64, 3), used.value.object.get("usage").?.object.get("inputTokens").?.integer);
+        try std.testing.expectEqual(@as(i64, 5), used.value.object.get("usage").?.object.get("totalTokens").?.integer);
+
+        for ([_]SteeringDelivery{ .absorbed, .dropped }) |delivery| {
             out.clearRetainingCapacity();
-            try writePromptResponse(&out.writer, case.reason, protocol);
-            const plain = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
-            defer plain.deinit();
-            try std.testing.expectEqualStrings(expected, plain.value.object.get("stopReason").?.string);
-
-            out.clearRetainingCapacity();
-            try writePromptResponseWithUsage(&out.writer, case.reason, .{ .input_tokens = 3, .output_tokens = 2 }, protocol);
-            const used = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
-            defer used.deinit();
-            try std.testing.expectEqualStrings(expected, used.value.object.get("stopReason").?.string);
-            try std.testing.expectEqual(@as(i64, 3), used.value.object.get("usage").?.object.get("inputTokens").?.integer);
-            if (protocol == .acp) {
-                try std.testing.expectEqual(@as(i64, 5), used.value.object.get("usage").?.object.get("totalTokens").?.integer);
-            } else {
-                try std.testing.expect(used.value.object.get("usage").?.object.get("totalTokens") == null);
-            }
-
-            for ([_]SteeringDelivery{ .absorbed, .dropped }) |delivery| {
-                out.clearRetainingCapacity();
-                try writeSteeringPromptResponse(&out.writer, case.reason, delivery, protocol);
-                const steered = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
-                defer steered.deinit();
-                try std.testing.expectEqualStrings(expected, steered.value.object.get("stopReason").?.string);
-                try std.testing.expectEqualStrings(
-                    @tagName(delivery),
-                    steered.value.object.get("_meta").?.object.get("fx").?.object.get("steering").?.string,
-                );
-            }
+            try writeSteeringPromptResponse(&out.writer, case.reason, delivery);
+            const steered = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
+            defer steered.deinit();
+            try std.testing.expectEqualStrings(case.acp, steered.value.object.get("stopReason").?.string);
+            try std.testing.expectEqualStrings(
+                @tagName(delivery),
+                steered.value.object.get("_meta").?.object.get("fx").?.object.get("steering").?.string,
+            );
         }
     }
-    try std.testing.expectEqual(PromptProtocol.libfx, PromptProtocol.of(true));
-    try std.testing.expectEqual(PromptProtocol.acp, PromptProtocol.of(false));
 }
 
-test "writePromptResponseWithUsage sends ACP Usage fields and keeps libfx's names" {
+test "writePromptResponseWithUsage sends ACP Usage fields" {
     const alloc = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
@@ -709,33 +621,22 @@ test "writePromptResponseWithUsage sends ACP Usage fields and keeps libfx's name
         .reasoning_tokens = 15,
     };
 
-    try writePromptResponseWithUsage(&out.writer, .end_turn, full, .acp);
+    try writePromptResponseWithUsage(&out.writer, .end_turn, full);
     try std.testing.expectEqualStrings(
         "{\"stopReason\":\"end_turn\",\"usage\":{\"totalTokens\":165,\"inputTokens\":120,\"outputTokens\":45,\"cachedReadTokens\":80,\"cachedWriteTokens\":10,\"thoughtTokens\":15}}",
         out.written(),
     );
 
-    out.clearRetainingCapacity();
-    try writePromptResponseWithUsage(&out.writer, .end_turn, full, .libfx);
-    try std.testing.expectEqualStrings(
-        "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":120,\"outputTokens\":45,\"cacheReadTokens\":80,\"cacheWriteTokens\":10,\"reasoningTokens\":15}}",
-        out.written(),
-    );
-
-    // ACP omits `usage` when required counts are absent; libfx keeps `{}`.
+    // ACP omits `usage` when required counts are absent.
     for ([_]core_types.Usage{
         .{},
         .{ .input_tokens = 10 },
         .{ .output_tokens = 5 },
     }) |incomplete| {
         out.clearRetainingCapacity();
-        try writePromptResponseWithUsage(&out.writer, .cancelled, incomplete, .acp);
+        try writePromptResponseWithUsage(&out.writer, .cancelled, incomplete);
         try std.testing.expectEqualStrings("{\"stopReason\":\"cancelled\"}", out.written());
     }
-
-    out.clearRetainingCapacity();
-    try writePromptResponseWithUsage(&out.writer, .cancelled, .{}, .libfx);
-    try std.testing.expectEqualStrings("{\"stopReason\":\"cancelled\",\"usage\":{}}", out.written());
 
     // totalTokens saturates on overflow instead of wrapping.
     out.clearRetainingCapacity();
@@ -743,7 +644,6 @@ test "writePromptResponseWithUsage sends ACP Usage fields and keeps libfx's name
         &out.writer,
         .end_turn,
         .{ .input_tokens = std.math.maxInt(u64), .output_tokens = 1 },
-        .acp,
     );
     try std.testing.expectEqualStrings(
         "{\"stopReason\":\"end_turn\",\"usage\":{\"totalTokens\":18446744073709551615,\"inputTokens\":18446744073709551615,\"outputTokens\":1}}",
@@ -754,8 +654,7 @@ test "writePromptResponseWithUsage sends ACP Usage fields and keeps libfx's name
 test "StopReason jsonString values" {
     try std.testing.expectEqualStrings("end_turn", StopReason.end_turn.jsonString());
     try std.testing.expectEqualStrings("cancelled", StopReason.cancelled.jsonString());
-    try std.testing.expectEqualStrings("max_output_tokens", StopReason.max_output_tokens.jsonString());
-    try std.testing.expectEqualStrings("yielded", StopReason.yielded.jsonString());
+    try std.testing.expectEqualStrings("max_tokens", StopReason.max_output_tokens.jsonString());
 }
 
 test "ToolCallKind jsonString values" {

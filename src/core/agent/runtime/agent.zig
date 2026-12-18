@@ -5,8 +5,6 @@ const durable_model = @import("../../shared/durable_model.zig");
 const model_provider = @import("../../config/model_provider.zig");
 const agent_stream_provider = @import("../stream_provider.zig");
 const types = @import("../../shared/types.zig");
-const checkpoint_codec = @import("checkpoint.zig");
-const session_codec = @import("../../session/session_codec.zig");
 const runtime_prompt_context = @import("prompt_context.zig");
 const request_image_budget = @import("request_image_budget.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
@@ -150,48 +148,6 @@ pub const Agent = struct {
     pub fn startTurn(self: *Agent) void {
         self.fresh = false;
         self.turn_usage = .{};
-    }
-
-    /// The history and usage as checkpoint bytes, recording `meta` about the
-    /// agent that saves them. Caller owns the bytes.
-    pub fn checkpoint(self: *const Agent, alloc: Allocator, meta: checkpoint_codec.Meta) checkpoint_codec.Error![]u8 {
-        return checkpoint_codec.encode(alloc, self.history.items, self.turn_usage, meta);
-    }
-
-    /// Like `checkpoint`, but names the images a libfx host's store holds
-    /// instead of holding their bytes.
-    pub fn checkpointNamingImages(
-        self: *const Agent,
-        alloc: Allocator,
-        meta: checkpoint_codec.Meta,
-        stored: *const session_codec.StoredImages,
-    ) checkpoint_codec.Error![]u8 {
-        return checkpoint_codec.encodeNamingImages(alloc, self.history.items, self.turn_usage, meta, stored);
-    }
-
-    /// Restores `bytes` into this fresh agent. Returns what the checkpoint
-    /// recorded about the agent that saved it, owned by `alloc`
-    /// (`Meta.free`).
-    pub fn restoreCheckpoint(
-        self: *Agent,
-        alloc: Allocator,
-        bytes: []const u8,
-    ) (checkpoint_codec.Error || error{AgentNotFresh})!checkpoint_codec.Meta {
-        if (!self.fresh or self.history.items.len != 0) {
-            return error.AgentNotFresh;
-        }
-        var decoded = try checkpoint_codec.decode(alloc, bytes);
-        defer decoded.deinit(alloc);
-        var previous = self.history;
-        self.history = .fromOwnedSlice(decoded.history);
-        decoded.history = &.{};
-        for (previous.items) |turn| types.freeHistoryTurn(alloc, turn);
-        previous.deinit(alloc);
-        self.turn_usage = decoded.usage;
-        self.fresh = false;
-        const meta = decoded.meta;
-        decoded.meta = .{};
-        return meta;
     }
 
     pub fn observeUsage(self: *Agent, usage: types.Usage) void {
@@ -357,10 +313,9 @@ pub const Agent = struct {
     }
 
     /// The menu a compaction of `history` keeps with its summary (D103): this
-    /// conversation's, restored first when this process has sent none. None
-    /// in a build without the toolbox tool. Borrows the agent's bytes.
+    /// conversation's, restored first when this process has sent none. Borrows
+    /// the agent's bytes.
     pub fn compactionToolboxMenu(self: *Agent, alloc: Allocator, arena: Allocator, history: []const types.HistoryTurn) Allocator.Error!?compactor.ToolboxMenu {
-        if (comptime !toolbox.built) return null;
         try self.restoreToolboxMenu(alloc, arena, history, null);
         const text = self.toolbox_menu.get() orelse return null;
         return .{ .text = text, .entries_hash = self.toolbox_menu.entries_hash };
@@ -1545,35 +1500,4 @@ test "Agent history restore is transactional" {
     try std.testing.expectEqualStrings("new", agent.history.items[0].assistant.user.text);
     try std.testing.expect(agent.requested_compaction == null);
     try std.testing.expectEqual(@as(?usize, null), agent.requestFixedTokens("gateway", "fixture/model"));
-}
-
-test "Agent checkpoint restores only into a fresh owner" {
-    const alloc = std.testing.allocator;
-    var source: Agent = .{};
-    defer source.deinit(alloc);
-    try source.appendHistoryEntry(alloc, .{ .assistant = .{
-        .user = .{ .text = @constCast("before") },
-        .assistant = @constCast("after"),
-    } });
-    const bytes = try source.checkpoint(alloc, .{});
-    defer alloc.free(bytes);
-
-    var restored: Agent = .{};
-    defer restored.deinit(alloc);
-    (try restored.restoreCheckpoint(alloc, bytes)).free(alloc);
-    try std.testing.expectEqualStrings("before", restored.history.items[0].assistant.user.text);
-    try std.testing.expectError(error.AgentNotFresh, restored.restoreCheckpoint(alloc, bytes));
-}
-
-test "Agent checkpoint restore consumes freshness for empty history" {
-    const alloc = std.testing.allocator;
-    var source: Agent = .{};
-    defer source.deinit(alloc);
-    const bytes = try source.checkpoint(alloc, .{});
-    defer alloc.free(bytes);
-
-    var restored: Agent = .{};
-    defer restored.deinit(alloc);
-    (try restored.restoreCheckpoint(alloc, bytes)).free(alloc);
-    try std.testing.expectError(error.AgentNotFresh, restored.restoreCheckpoint(alloc, bytes));
 }

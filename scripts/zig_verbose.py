@@ -1,6 +1,5 @@
 """The one rule for reading the commands that `zig build --verbose` printed,
-which the fuzz nightly (scripts/fuzz_nightly.py) and the PGSO pipeline
-(scripts/pgso/pipeline.py and scripts/pgso/addon.py) use.
+which the fuzz nightly (scripts/fuzz_nightly.py) uses.
 
 Zig 0.17 prints each command a build runs, before it runs it, on a line that
 holds `info(verbose): ` and then the command. Under CLICOLOR_FORCE, Zig colors

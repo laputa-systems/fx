@@ -6,14 +6,13 @@
 const std = @import("std");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const experiments = @import("../config/experiments.zig");
-const build_options = @import("build_options");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const shared_theme = @import("../shared/theme.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const testing_fifo = @import("../shared/testing_fifo.zig");
-const mods_mod = if (build_options.libfx) struct {} else @import("../mods/mods.zig");
+const mods_mod = @import("../mods/mods.zig");
 
 pub const LoadError = error{ InvalidName, ThemeNotFound, InvalidTheme, OutOfMemory };
 
@@ -190,24 +189,7 @@ pub const Resolved = union(enum) {
 /// custom theme name across a session, so terminal dark/light flips read the
 /// same source and mod version even after an in-place mod update. A
 /// different name, as `/theme` picks, finds its own source again.
-pub const PinnedSource = if (build_options.libfx) struct {
-    pub fn deinit(_: *@This(), _: std.mem.Allocator) void {}
-
-    pub fn resolve(
-        _: *@This(),
-        _: std.mem.Allocator,
-        theme_alloc: std.mem.Allocator,
-        name: []const u8,
-        terminal_light: bool,
-        options: shared_theme.ParseOptions,
-    ) LoadError!Resolved {
-        return resolveStateless(theme_alloc, name, terminal_light, options);
-    }
-
-    pub fn filesStamp(_: *const @This(), _: []const u8) ?u64 {
-        return null;
-    }
-} else struct {
+pub const PinnedSource = struct {
     kind: enum { uninitialized, none, user, mod, clash } = .uninitialized,
     pin: ?mods_mod.Pin = null,
     themes_dir: ?[]u8 = null,
@@ -533,7 +515,6 @@ pub fn resolveNamedFound(alloc: std.mem.Allocator, name: []const u8, terminal_li
 }
 
 fn foundFrom(alloc: std.mem.Allocator, source: *const PinnedSource, resolved: Resolved) error{OutOfMemory}!Found {
-    if (comptime build_options.libfx) return .{ .resolved = resolved, .source = if (resolved == .theme) .shipped else .none };
     return .{
         .resolved = resolved,
         .source = switch (source.kind) {
@@ -544,16 +525,6 @@ fn foundFrom(alloc: std.mem.Allocator, source: *const PinnedSource, resolved: Re
         },
         .mod = if (source.modName()) |mod| try alloc.dupe(u8, mod) else null,
     };
-}
-
-fn resolveStateless(alloc: std.mem.Allocator, name: []const u8, terminal_light: bool, options: shared_theme.ParseOptions) LoadError!Resolved {
-    if (!validThemeName(name)) return .missing;
-    if (io_mod.homeDir()) |home| {
-        const dir_path = try profile_paths.rootPath(alloc, home, &.{"themes"});
-        defer alloc.free(dir_path);
-        if (try hasThemeFileInDir(alloc, dir_path, name)) return resolveFromDir(alloc, dir_path, name, null, terminal_light, options);
-    }
-    return resolveShipped(alloc, name, terminal_light, options);
 }
 
 /// The named theme fx ships, in the variant for the terminal's mode, when no
@@ -635,7 +606,6 @@ pub const NameCheck = union(enum) {
 /// report. Memory is from `arena`.
 pub fn checkName(arena: std.mem.Allocator, name: []const u8) LoadError!NameCheck {
     if (!validThemeName(name)) return .missing;
-    if (comptime build_options.libfx) return if (shared_theme.namedTheme(name) != null) .shipped else .missing;
     return checkNameInProfile(arena, name);
 }
 
@@ -888,7 +858,6 @@ test "siblingName maps variant suffixes for terminal-mode swaps" {
 }
 
 test "themes resolve user over mods, drop mod clashes, keep sibling in same source, and hold pin across mod updates" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -985,7 +954,6 @@ test "themes resolve user over mods, drop mod clashes, keep sibling in same sour
 }
 
 test "a pinned source finds each name's own source as /theme switches between them, and check looks in mods" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -1030,7 +998,6 @@ test "a pinned source finds each name's own source as /theme switches between th
 }
 
 test "a theme file that does not load says why, and never falls through to a theme of the same name" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1090,7 +1057,6 @@ test "a theme file that does not load says why, and never falls through to a the
 }
 
 test "a mod's theme file that links elsewhere does not load, while the person's own link does" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1111,7 +1077,6 @@ test "a mod's theme file that links elsewhere does not load, while the person's 
 }
 
 test "a broken sibling file is named, so a light terminal says which file to fix" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1131,7 +1096,6 @@ test "a broken sibling file is named, so a light terminal says which file to fix
 }
 
 test "a theme file with its own background shows in a terminal of either mode, and its type is the mode" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1161,7 +1125,6 @@ test "a theme file with its own background shows in a terminal of either mode, a
 }
 
 test "a theme file fx can't read carries the parser's first error, for every notice that names it" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1181,7 +1144,6 @@ test "a theme file fx can't read carries the parser's first error, for every not
 }
 
 test "a resolved theme says which source the loader read it from" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

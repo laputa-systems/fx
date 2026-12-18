@@ -58,7 +58,6 @@ const std = @import("std");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const collections = @import("../shared/collections.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const testing_threads = @import("../shared/testing_threads.zig");
@@ -76,10 +75,9 @@ const Allocator = std.mem.Allocator;
 const Session = session_adapter.Session;
 
 /// Whether this build can capture: it needs processes for git and threads
-/// for the indexer, which the libfx kernel and WebAssembly builds do not
-/// use. Hosts leave the start hook unset and skip the end capture when it
-/// is false.
-pub const supported = !build_options.libfx_kernel and !builtin.single_threaded and switch (builtin.target.os.tag) {
+/// for the indexer. Hosts leave the start hook unset and skip the end capture
+/// when it is false.
+pub const supported = !builtin.single_threaded and switch (builtin.target.os.tag) {
     .wasi, .freestanding => false,
     else => true,
 };

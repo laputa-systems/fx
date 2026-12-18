@@ -10,14 +10,12 @@ const draft_saver = @import("draft_saver.zig");
 const builtin = @import("builtin");
 const model_provider = @import("../config/model_provider.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
-const host_target = @import("../hosts/target.zig");
 const runtime_profile = @import("../hosts/runtime_profile.zig");
 const image_attachments = @import("../images/image_attachments.zig");
 const io_mod = @import("../shared/io.zig");
 const list_window = @import("../shared/list_window.zig");
 const session_catalog = @import("session_catalog.zig");
 const session_codec = @import("session_codec.zig");
-const js_host_session_store = @import("js_host_session_store.zig");
 const session_title_generation = @import("session_title_generation.zig");
 const session_open_test_controls = @import("session_open_test_controls.zig");
 const session_adapter = @import("session_adapter.zig");
@@ -1285,7 +1283,7 @@ pub const SessionPickerOpen = struct {
         /// a failed spawn the task is done, with the failure.
         fn launch(self: *Task) !void {
             self.done.store(false, .release);
-            if (comptime builtin.single_threaded or host_target.is_wasm) {
+            if (comptime builtin.single_threaded) {
                 self.run();
                 return;
             }
@@ -1913,50 +1911,6 @@ pub fn resumePageLimitForRows(rows: u16) usize {
     return @max(@as(usize, rows -| 7), session_store.default_resume_page_limit);
 }
 
-pub const JsHostSessionStore = struct {
-    ctx: ?*anyopaque = null,
-    // A store made with its defaults reaches no host on any target: the
-    // terminal app gives fx-term.wasm the host's own (`app_session_runtime`
-    // `initPersistence`), where code that libfx builds cannot reach it.
-    load_fn: *const fn (?*anyopaque, Allocator, []const u8) anyerror!?js_host_session_store.Loaded = loadUnavailable,
-    commit_fn: *const fn (?*anyopaque, Allocator, session_codec.DurableSessionState, ?[]const u8) anyerror![]u8 = commitUnavailable,
-    list_fn: *const fn (?*anyopaque, Allocator) anyerror![]js_host_session_store.Metadata = listUnavailable,
-
-    pub fn load(self: JsHostSessionStore, alloc: Allocator, id: []const u8) !?js_host_session_store.Loaded {
-        return self.load_fn(self.ctx, alloc, id);
-    }
-
-    pub fn commit(
-        self: JsHostSessionStore,
-        alloc: Allocator,
-        state: session_codec.DurableSessionState,
-        expected_revision: ?[]const u8,
-    ) ![]u8 {
-        return self.commit_fn(self.ctx, alloc, state, expected_revision);
-    }
-
-    pub fn list(self: JsHostSessionStore, alloc: Allocator) ![]js_host_session_store.Metadata {
-        return self.list_fn(self.ctx, alloc);
-    }
-
-    fn loadUnavailable(_: ?*anyopaque, _: Allocator, _: []const u8) !?js_host_session_store.Loaded {
-        return error.SessionStoreUnavailable;
-    }
-
-    fn commitUnavailable(
-        _: ?*anyopaque,
-        _: Allocator,
-        _: session_codec.DurableSessionState,
-        _: ?[]const u8,
-    ) ![]u8 {
-        return error.SessionStoreUnavailable;
-    }
-
-    fn listUnavailable(_: ?*anyopaque, _: Allocator) ![]js_host_session_store.Metadata {
-        return error.SessionStoreUnavailable;
-    }
-};
-
 /// How much of the in-flight turn a saved checkpoint holds: its finished tool
 /// steps, steering messages, and context notes.
 pub const SavedTurnKey = struct {
@@ -1976,39 +1930,6 @@ pub const SavedTurnKey = struct {
         return self.tool_steps == other.tool_steps and
             self.steering == other.steering and
             self.context_notes == other.context_notes;
-    }
-};
-
-const JsHostSessionOwner = struct {
-    state: session_codec.DurableSessionState,
-    revision: ?[]u8,
-    /// The in-flight turn as the stored checkpoint holds it. Null when no
-    /// checkpoint is stored; a session change starts it null.
-    saved_turn: ?SavedTurnKey = null,
-
-    pub fn deinit(self: *JsHostSessionOwner, alloc: Allocator) void {
-        self.state.deinit(alloc);
-        if (self.revision) |revision| alloc.free(revision);
-        self.* = undefined;
-    }
-
-    /// Replaces `state` and `revision` after a store commit while keeping the
-    /// original `state.id` allocation alive, so borrowed slices returned by
-    /// `activeSessionId` (such as `lifecycle.scope.session_id` held across a
-    /// multi-step turn) stay valid for the lifetime of this session owner.
-    pub fn replaceCommitted(
-        self: *JsHostSessionOwner,
-        alloc: Allocator,
-        next_state: session_codec.DurableSessionState,
-        revision: []u8,
-    ) void {
-        var next = next_state;
-        std.debug.assert(std.mem.eql(u8, self.state.id, next.id));
-        std.mem.swap([]u8, &self.state.id, &next.id);
-        if (self.revision) |old_revision| alloc.free(old_revision);
-        self.state.deinit(alloc);
-        self.state = next;
-        self.revision = revision;
     }
 };
 
@@ -2205,7 +2126,7 @@ pub const TranscriptArchiveRead = struct {
             return err;
         };
         task.* = .{ .reader = owned_reader, .request = request, .started_ns = io_mod.nanoTimestamp() };
-        if (comptime builtin.single_threaded or host_target.is_wasm) {
+        if (comptime builtin.single_threaded) {
             task.run();
         } else {
             task.future = io_mod.getIo().concurrent(Task.run, .{task}) catch |err| {
@@ -2646,7 +2567,7 @@ pub const PendingInputRestore = struct {
             return err;
         };
         task.* = .{ .session_id = queued.session_id, .reader = queued.reader };
-        if (comptime builtin.single_threaded or host_target.is_wasm) {
+        if (comptime builtin.single_threaded) {
             task.run();
         } else {
             task.future = io_mod.getIo().concurrent(Task.run, .{task}) catch |err| {
@@ -2823,8 +2744,6 @@ pub const Persistence = struct {
     /// Forks' capture copies still running or not yet reaped, off the UI
     /// thread (D98); finished at teardown.
     fork_copies: std.ArrayList(*turn_capture.ForkCopy) = .empty,
-    js_host_store: JsHostSessionStore = .{},
-    js_host_session: ?JsHostSessionOwner = null,
     process_provider_override: ?model_provider.ProviderId = null,
     process_model_override: ?[]u8 = null,
     process_effort_override: ?types.ReasoningEffort = null,
@@ -2946,7 +2865,7 @@ pub const Persistence = struct {
     /// in a static release-binary template.
     pub fn initInto(storage: *Persistence) void {
         comptime {
-            if (@typeInfo(Persistence).@"struct".field_names.len != 59) {
+            if (@typeInfo(Persistence).@"struct".field_names.len != 57) {
                 @compileError("update Persistence.initInto for the changed field set");
             }
         }
@@ -2962,8 +2881,6 @@ pub const Persistence = struct {
         storage.workspace_capture = false;
         storage.turn_capture = .{};
         storage.fork_copies = .empty;
-        storage.js_host_store = .{};
-        storage.js_host_session = null;
         storage.process_provider_override = null;
         storage.process_model_override = null;
         storage.process_effort_override = null;
@@ -3117,7 +3034,6 @@ pub const Persistence = struct {
         if (self.workspace_preferences) |*preferences| preferences.deinit(alloc);
         if (self.session_preferences) |*preferences| preferences.deinit(alloc);
         if (self.next_session_preferences) |*preferences| preferences.deinit(alloc);
-        if (self.js_host_session) |*owner| owner.deinit(alloc);
         if (self.process_model_override) |model| alloc.free(model);
         if (self.launch_choices.pair) |pair| alloc.free(pair.model);
         if (self.launch_pair_choice) |pair| alloc.free(pair.model);
@@ -3510,7 +3426,7 @@ const CloseTestHold = struct {
 };
 
 test "a Ctrl+O archive read cancelled on the input loop returns while the read still runs, and its turns never reach the newer read" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: ArchiveReadTestHome = undefined;
     try home.init(3);
     defer home.deinit();
@@ -3555,7 +3471,7 @@ test "a Ctrl+O archive read cancelled on the input loop returns while the read s
 }
 
 test "closing an agent while its Ctrl+O archive read runs returns at once, and the read and its store go once it ended" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: ArchiveReadTestHome = undefined;
     try home.init(3);
     defer home.deinit();
@@ -3596,7 +3512,7 @@ test "closing an agent while its Ctrl+O archive read runs returns at once, and t
 }
 
 test "the exit awaits a handed-off task until it ends, then frees it and its store" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: ArchiveReadTestHome = undefined;
     try home.init(3);
     defer home.deinit();
@@ -3759,7 +3675,7 @@ test "closing an agent whose pending-input restore still runs hands it off with 
 }
 
 test "cancelling a Ctrl+O archive read while it appends turns reads none of them, with tracing on" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3801,7 +3717,7 @@ test "cancelling a Ctrl+O archive read while it appends turns reads none of them
 }
 
 test "several retired Ctrl+O archive reads that ended are freed in one pass, with no wait the guard counts" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: ArchiveReadTestHome = undefined;
     try home.init(3);
     defer home.deinit();
@@ -3831,7 +3747,7 @@ test "several retired Ctrl+O archive reads that ended are freed in one pass, wit
 }
 
 test "closing an agent whose retired Ctrl+O archive read already ended makes no listed wait" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: ArchiveReadTestHome = undefined;
     try home.init(3);
     defer home.deinit();
@@ -3858,7 +3774,7 @@ test "closing an agent whose retired Ctrl+O archive read already ended makes no 
 }
 
 test "a pending-input restore that a session change retired is freed on the input loop once it ended, with no wait the guard counts" {
-    if (comptime builtin.single_threaded or host_target.is_wasm or !runtime_profile.host.durable_sessions) return error.SkipZigTest;
+    if (comptime builtin.single_threaded or !runtime_profile.host.durable_sessions) return error.SkipZigTest;
     var home: ArchiveReadTestHome = undefined;
     try home.init(1);
     defer home.deinit();
@@ -3880,7 +3796,7 @@ test "a pending-input restore that a session change retired is freed on the inpu
 }
 
 test "a cancelled Ctrl+O archive read with no newer read is never handed over once it ends" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: ArchiveReadTestHome = undefined;
     try home.init(3);
     defer home.deinit();
@@ -4459,7 +4375,7 @@ test "the theme hold ends on every path: an abandoned read at once, a failed fin
 // worker still finalized, and the theme hold read only the agents' opens, so a
 // theme change rewrote the theme the finalize read.
 test "a closed agent's finalize that still runs holds the theme from the handed-off tasks until it ends" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: OpenTestHome = undefined;
     try home.init(1);
     defer home.deinit();
@@ -4520,7 +4436,7 @@ test "a closed agent's finalize that still runs holds the theme from the handed-
 }
 
 test "a closed agent's read that still runs holds no theme" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: OpenTestHome = undefined;
     try home.init(1);
     defer home.deinit();
@@ -4704,7 +4620,7 @@ test "a pending input restore that a session switch retired is freed on the inpu
 }
 
 test "closing an agent while its session open runs returns at once, and the open goes once it ended" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: OpenTestHome = undefined;
     try home.init(1);
     defer home.deinit();
@@ -4733,7 +4649,7 @@ test "closing an agent while its session open runs returns at once, and the open
 }
 
 test "closing an agent while its pending input restore runs returns at once, and the restore goes once it ended" {
-    if (comptime !runtime_profile.host.durable_sessions or builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime !runtime_profile.host.durable_sessions or builtin.single_threaded) return error.SkipZigTest;
     var home: OpenTestHome = undefined;
     try home.init(1);
     defer home.deinit();
@@ -4763,7 +4679,7 @@ test "closing an agent while its pending input restore runs returns at once, and
 }
 
 test "closing an agent while a pending input restore that a session switch retired still runs returns at once, and the restore goes once it ended" {
-    if (comptime !runtime_profile.host.durable_sessions or builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime !runtime_profile.host.durable_sessions or builtin.single_threaded) return error.SkipZigTest;
     var home: OpenTestHome = undefined;
     try home.init(1);
     defer home.deinit();
@@ -4801,7 +4717,7 @@ fn startHeldPickerListing(load: *SessionPickerLoad, home: *OpenTestHome) !void {
 }
 
 test "closing an agent while its picker listing runs returns at once, and the listing goes once it ended" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var home: OpenTestHome = undefined;
     try home.init(1);
     defer home.deinit();
@@ -4830,7 +4746,7 @@ test "closing an agent while its picker listing runs returns at once, and the li
 }
 
 test "joining a picker listing on the input loop is reported while it runs, and not once it ended" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     const io = io_mod.getIo();
     var home: OpenTestHome = undefined;
     try home.init(1);
@@ -4897,7 +4813,7 @@ const HeldTitles = struct {
 };
 
 test "a title test that fails while its request holds still awaits the request it handed off" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     const FailsWhileHeld = struct {
         fn run() !void {
             var held: HeldTitles = .begin();
@@ -4914,7 +4830,7 @@ test "a title test that fails while its request holds still awaits the request i
 }
 
 test "closing an agent while its title request runs returns at once, and the request goes once it ended" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var held: HeldTitles = .begin();
     defer held.end();
     const titles = &held.load;
@@ -4937,7 +4853,7 @@ test "closing an agent while its title request runs returns at once, and the req
 }
 
 test "the person's own title drops a running bare /rename at once, and the request goes once it ended" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var held: HeldTitles = .begin();
     defer held.end();
     const titles = &held.load;
@@ -4960,7 +4876,7 @@ test "the person's own title drops a running bare /rename at once, and the reque
 }
 
 test "a new title request drops the running one at once, and that request goes once it ended" {
-    if (comptime builtin.single_threaded or host_target.is_wasm) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     var held: HeldTitles = .begin();
     defer held.end();
     const titles = &held.load;

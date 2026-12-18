@@ -13,7 +13,6 @@ const code_highlight_languages = @import("../agent/presentation/code_highlight_l
 const app_callbacks = @import("app_callbacks.zig");
 const runtime_profile = @import("../hosts/runtime_profile.zig");
 const host = @import("../hosts/host.zig");
-const host_target = @import("../hosts/target.zig");
 const runtime_lifecycle = @import("../agent/runtime/lifecycle.zig");
 const runtime_user_hooks = @import("../agent/runtime/user_hooks.zig");
 const app_permission_runtime = @import("app_permission_runtime.zig");
@@ -80,7 +79,6 @@ const web_search_runtime = @import("../tooling/web_search_runtime.zig");
 const types = @import("../shared/types.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
-const js_host_workspace = @import("../hosts/js_host_workspace.zig");
 
 const Allocator = std.mem.Allocator;
 const ChatMessage = types.ChatMessage;
@@ -213,25 +211,12 @@ pub fn Runtime(comptime App: type) type {
             return null;
         }
 
-        fn appHostWorkspaceInfo(app: *const App) ?*const js_host_workspace.Info {
-            if (comptime @hasDecl(App, "workspaceHostInfo")) {
-                return app.workspaceHostInfo();
-            }
-            return null;
-        }
-
         const TurnWorkspace = struct {
             root: []const u8,
             access_scope: ?workspace_access.AccessScope,
         };
 
-        /// A host workspace owns the root that tools, turns, and project
-        /// context use; otherwise the app's local workspace does.
         fn turnWorkspace(app: *const App) TurnWorkspace {
-            if (appHostWorkspaceInfo(app)) |info| return .{
-                .root = info.root(),
-                .access_scope = workspace_access.AccessScope.primaryOnly(info.root()),
-            };
             return .{ .root = app.workspace_root, .access_scope = appAccessScope(app) };
         }
 
@@ -516,7 +501,6 @@ pub fn Runtime(comptime App: type) type {
             gateway_chat_url: []const u8,
             authority: ToolAuthorityView,
         ) tool_runtime.Context {
-            const host_workspace = appHostWorkspaceInfo(app);
             const workspace = turnWorkspace(app);
             const agent_settings = agent.worker.effectiveAgentTurnSettings();
             const child_capability =
@@ -607,11 +591,6 @@ pub fn Runtime(comptime App: type) type {
                 .context_registry = app.contextRegistry(),
                 .output_chunk_ctx = @ptrCast(agent),
                 .on_output_chunk = app_callbacks.Bindings(App).onCommandOutputChunk,
-                .workspace_executor = if (comptime @hasDecl(App, "workspaceExecutor")) app.workspaceExecutor() else null,
-                .host_sandbox_default = if (host_workspace) |info| switch (info.permission) {
-                    .allow_sandboxed => .allow_sandboxed,
-                    .prompt => .prompt,
-                } else .none,
                 .permission_reviewer_provider = if (comptime @hasDecl(App, "permissionReviewerProvider")) app.permissionReviewerProvider(agent) else null,
                 .usage_sink = .{ .context = @ptrCast(agent), .record_fn = app_callbacks.Bindings(App).SessionCallbacks.replyUsage },
                 .tracker = &agent.change_tracker,
@@ -1539,7 +1518,6 @@ pub fn Runtime(comptime App: type) type {
             _ = gateway_retry_count;
             _ = gateway_chat_url;
             const permission_snapshot = app_permission_runtime.Runtime(App).livePermissionSnapshot(app, agent);
-            const host_workspace = appHostWorkspaceInfo(app);
             const workspace = turnWorkspace(app);
             // The agent's own subagents, as its turn started with them.
             const subagents: ?[]const u8 = if (comptime agents.hasAgentField(App, "session_persistence"))
@@ -1558,11 +1536,6 @@ pub fn Runtime(comptime App: type) type {
             }
             try app.contextRegistry().appendDefaultTransient(.{
                 .workspace_root = workspace.root,
-                .host_workspace = if (host_workspace) |info| .{
-                    .root = info.root(),
-                    .cwd = info.cwd(),
-                    .home = info.home(),
-                } else null,
                 .access_scope = workspace.access_scope,
                 .interactive = true,
                 .permission_mode = permission_snapshot.mode,
@@ -1889,9 +1862,7 @@ pub fn Runtime(comptime App: type) type {
             const root_mode = app_permission_runtime.Runtime(App).livePermissionSnapshot(app, agent).mode;
             var user_hooks = runtime_user_hooks.TurnHooks.init(lifecycleContext(app, agent), &deps, job.turn_id, &agent.worker.worker_cancel_requested, root_mode);
             // The manual compaction runs outside a turn, so it reads the hook files itself (no turn's refresh ran yet).
-            if (comptime !host_target.is_wasm) {
-                if (user_hooks.runtime) |rt| rt.refresh();
-            }
+            if (user_hooks.runtime) |rt| rt.refresh();
             const pre_compact = user_hooks.preCompact(arena, "manual");
             // A cancel stops the PreCompact hooks early, so their answer is not a check, and the compaction does not start.
             // This matches the quiet return on a cancelled compaction below.
@@ -1930,7 +1901,7 @@ pub fn Runtime(comptime App: type) type {
                     .cancel_flag = &agent.worker.worker_cancel_requested,
                     .trace_ctx = .{ .turn_id = job.turn_id, .chat = traceChat(app, agent) },
                     .toolbox_menu = try agent.session.agent.compactionToolboxMenu(app.alloc, arena, job.history),
-                    .toolbox_name = toolbox.call_name,
+                    .toolbox_name = toolbox.tool_name,
                     .fold_every_turn = refold != null,
                 },
             }) catch |err| {
@@ -1981,9 +1952,7 @@ pub fn Runtime(comptime App: type) type {
 
         /// The app's hooks runtime, or null when this build or host has none.
         fn userHooks(app: *App) ?*runtime_lifecycle.UserHooksRuntime {
-            if (comptime host_target.is_wasm) {
-                return null;
-            } else if (comptime @hasField(App, "user_hooks")) {
+            if (comptime @hasField(App, "user_hooks")) {
                 return if (app.user_hooks) |*rt| rt else null;
             } else {
                 return null;
@@ -2665,14 +2634,9 @@ const RefreshContextApp = struct {
     context_notices: std.ArrayList(u8) = .empty,
     context_notice_tone: ?types.NoticeTone = null,
     context_notice_visibility: ?types.NoticeVisibility = null,
-    host_info: ?js_host_workspace.Info = null,
 
     fn contextRegistry(self: *const RefreshContextApp) context_contract.Registry {
         return self.context_registry;
-    }
-
-    pub fn workspaceHostInfo(self: *const RefreshContextApp) ?*const js_host_workspace.Info {
-        return if (self.host_info) |*info| info else null;
     }
 
     fn deinit(self: *RefreshContextApp) void {
@@ -3958,62 +3922,6 @@ test "app agent runtime gathers project context for a report turn only when it h
     try std.testing.expectEqual(@as(usize, 1), refresh_gather_calls);
     const gathered = app.agent().context_snapshot.contribution orelse return error.TestExpectedEqual;
     try std.testing.expectEqualStrings("fresh:/tmp/workspace", gathered.content);
-}
-
-const TestHostWorkspace = struct {
-    pub fn workspaceAvailable() i32 {
-        return 1;
-    }
-
-    pub fn workspaceInfo(out_ptr: [*]u8, out_cap: usize) i32 {
-        const json = "{\"version\":1,\"root\":\"/workspace\",\"cwd\":\"/workspace\",\"home\":\"/home/visitor\",\"git\":false,\"ephemeral\":true,\"permission\":\"allow-sandboxed\"}";
-        if (json.len > out_cap) return -3;
-        @memcpy(out_ptr[0..json.len], json);
-        return json.len;
-    }
-};
-
-test "app agent runtime turn workspace prefers the host workspace root" {
-    const alloc = std.testing.allocator;
-    var app = RefreshContextApp{
-        .alloc = alloc,
-        .workspace_root = "/",
-        .context_enabled = true,
-        .context_registry = fresh_context_registry,
-        .main_agent = .{ .context_snapshot = .{} },
-    };
-    defer app.deinit();
-
-    const local = Runtime(RefreshContextApp).turnWorkspace(&app);
-    try std.testing.expectEqualStrings("/", local.root);
-    try std.testing.expect(local.access_scope == null);
-
-    app.host_info = try js_host_workspace.Adapter(TestHostWorkspace).loadInfo(alloc);
-    const hosted = Runtime(RefreshContextApp).turnWorkspace(&app);
-    try std.testing.expectEqualStrings("/workspace", hosted.root);
-    const scope = hosted.access_scope orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("/workspace", scope.primary_directory);
-    try std.testing.expectEqual(@as(usize, 0), scope.additional_directories.len);
-}
-
-test "app agent runtime gathers project context from the host workspace root" {
-    const alloc = std.testing.allocator;
-    refresh_gather_calls = 0;
-    var app = RefreshContextApp{
-        .alloc = alloc,
-        .workspace_root = "/",
-        .context_enabled = true,
-        .context_registry = fresh_context_registry,
-        .host_info = try js_host_workspace.Adapter(TestHostWorkspace).loadInfo(alloc),
-        .main_agent = .{ .context_snapshot = .{} },
-    };
-    defer app.deinit();
-
-    try Runtime(RefreshContextApp).refreshProjectContext(&app, (&app).agent());
-
-    try std.testing.expectEqual(@as(usize, 1), refresh_gather_calls);
-    const contribution = app.agent().context_snapshot.contribution orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("fresh:/workspace", contribution.content);
 }
 
 test "app agent runtime clears disabled project context without gathering" {

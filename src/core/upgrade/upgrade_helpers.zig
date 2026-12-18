@@ -334,7 +334,7 @@ const InterruptedReadServer = struct {
 };
 
 test "transfer interrupt wakes a blocked socket read" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var reader: InterruptedReadServer = .{};
     try reader.start();
     defer reader.deinit();
@@ -356,7 +356,7 @@ test "transfer interrupt wakes a blocked socket read" {
 }
 
 test "the interrupted read server stops when no client connects" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var reader: InterruptedReadServer = .{};
     try reader.start();
     defer reader.deinit();
@@ -367,7 +367,7 @@ test "the interrupted read server stops when no client connects" {
 }
 
 test "the interrupted read server's stop fails within its limit when no interrupt comes" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const limit_ms = 300;
     var reader: InterruptedReadServer = .{};
     try reader.start();
@@ -1067,7 +1067,7 @@ test "an upgrade transfer whose request is canceled ends as a cancel" {
 }
 
 test "upgrade check follows a redirect head that names an encoding, and refuses a final answer in one" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var version: OneAnswerServer = .{};
     try version.start("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n0.4.10\n");
@@ -1102,7 +1102,7 @@ test "upgrade check follows a redirect head that names an encoding, and refuses 
 }
 
 test "upgrade check does not follow a 304 that names a location" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var target: OneAnswerServer = .{};
     try target.start("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n0.4.10\n");
@@ -1126,7 +1126,7 @@ test "upgrade check does not follow a 304 that names a location" {
 }
 
 test "a watch stops a transfer that reads nothing after its idle timeout" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const zio = io_mod.getIo();
     var reader: InterruptedReadServer = .{};
     try reader.start();
@@ -1146,7 +1146,7 @@ test "a watch stops a transfer that reads nothing after its idle timeout" {
 }
 
 test "a watch leaves a transfer that keeps reading alone" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const zio = io_mod.getIo();
     var reader: InterruptedReadServer = .{};
     try reader.start();
@@ -1170,7 +1170,7 @@ test "a watch leaves a transfer that keeps reading alone" {
 }
 
 test "upgrade download follows a redirect and saves the archive" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const payload = try alloc.alloc(u8, 500);
     defer alloc.free(payload);
@@ -1267,7 +1267,7 @@ const Chain = struct {
 };
 
 test "upgrade check follows three redirects and refuses a fourth" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer client.deinit();
@@ -1290,7 +1290,7 @@ test "upgrade check follows three redirects and refuses a fourth" {
 }
 
 test "an upgrade check refuses a redirect that names no location, or one too long to keep" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // Nothing says where the answer moved.
     var unnamed: OneAnswerServer = .{};
@@ -1493,7 +1493,7 @@ test "a slot with nothing published stops nothing and marks nothing" {
 }
 
 test "a slot whose transfer just read something is left alone" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var reader: InterruptedReadServer = .{};
     try reader.start();
     defer reader.deinit();
@@ -1513,7 +1513,7 @@ test "a slot whose transfer just read something is left alone" {
 }
 
 test "a download canceled while it reads answers as a cancel, too" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var stalled: StalledBody = undefined;
     try stalled.start("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "first bytes");
@@ -1592,7 +1592,7 @@ const HandshakeHangup = struct {
 };
 
 test "a TLS handshake that hangs up while the user is canceling is a cancel" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var server: HandshakeHangup = .{};
     try server.start();
@@ -1690,7 +1690,7 @@ test "a cancel outranks the idle mark, whatever a read saw" {
 }
 
 test "a transfer canceled while it reads answers as a cancel, not as a short answer" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var stalled: StalledBody = undefined;
     try stalled.start("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "0.4");
@@ -1717,7 +1717,7 @@ fn fetchTextCancelable(client: *std.http.Client, alloc: Allocator, url: []const 
 }
 
 test "a chain that fails partway frees both of its slices once" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, chainPartWay, .{});
 }
 
@@ -1727,7 +1727,7 @@ fn chainPartWay(alloc: Allocator) !void {
 }
 
 test "a transfer the caller left unguarded is still stopped when it stalls" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // A close-delimited answer (no Content-Length) that sends part of its body
     // and then nothing. `fx upgrade` passes no interrupt of its own, so this is
@@ -1752,7 +1752,7 @@ test "a transfer the caller left unguarded is still stopped when it stalls" {
 }
 
 test "a download the caller left unguarded fails on a stalled body instead of saving part of it" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var stalled: StalledBody = undefined;
     try stalled.start("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "first bytes");
@@ -1775,7 +1775,7 @@ test "a download the caller left unguarded fails on a stalled body instead of sa
 }
 
 test "a slow transfer that keeps arriving is not stopped by its idle watch" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // 12 bytes every 300 ms under a 1 s idle limit: each arrival is a third of
     // the limit, so only a read that ignored the arrivals would stop it, and a
@@ -1791,7 +1791,7 @@ test "a slow transfer that keeps arriving is not stopped by its idle watch" {
 }
 
 test "a chain of slow redirects is not stopped by one idle limit" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // Two hops, each answering after 300 ms, under a 1 s idle limit: the watch
     // must count a new hop as progress, not as a stall.
@@ -1806,7 +1806,7 @@ test "a chain of slow redirects is not stopped by one idle limit" {
 }
 
 test "upgrade check takes a whole latest.txt answer" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var server: OneAnswerServer = .{};
     try server.start("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n0.4.10\n");
@@ -1820,7 +1820,7 @@ test "upgrade check takes a whole latest.txt answer" {
 }
 
 test "upgrade check refuses a latest.txt cut short inside its Content-Length" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var server: OneAnswerServer = .{};
     try server.start("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n0.4.1");
@@ -1838,7 +1838,7 @@ test "upgrade check refuses a latest.txt cut short inside its Content-Length" {
 }
 
 test "upgrade check refuses a chunked latest.txt that ends before its last chunk" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var server: OneAnswerServer = .{};
     try server.start("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\n0.4.10\r\n");
@@ -1850,7 +1850,7 @@ test "upgrade check refuses a chunked latest.txt that ends before its last chunk
 }
 
 test "upgrade check follows a redirect with the proxy rules of the redirect's own host" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // A plain-HTTP proxy that would answer for any host it is asked for.
     var proxy_server: OneAnswerServer = .{};
@@ -1888,7 +1888,7 @@ test "upgrade check follows a redirect with the proxy rules of the redirect's ow
 }
 
 test "upgrade check follows at most max_upgrade_redirects redirects" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var servers: [max_upgrade_redirects + 2]OneAnswerServer = @splat(.{});
     var answers: [servers.len]?[]u8 = @splat(null);
@@ -1934,12 +1934,12 @@ fn expectRefusedWithoutWaiting(answer: []const u8) !void {
 }
 
 test "upgrade check closes a keep-alive latest.txt whose Content-Length is too large" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     try expectRefusedWithoutWaiting("HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\n");
 }
 
 test "upgrade check closes a keep-alive latest.txt error answer without reading its body" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     try expectRefusedWithoutWaiting("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4096\r\n\r\n");
 }
 
@@ -1962,7 +1962,7 @@ test "a trimmed latest.txt version keeps untrimmed text and copies trimmed text"
 }
 
 test "FXC-2597: upgrade text, download, and checksum reads stop at each chunk edge" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const payload = try alloc.alloc(u8, 65537);
     defer alloc.free(payload);
@@ -2040,7 +2040,7 @@ test "FXC-2597: upgrade text, download, and checksum reads stop at each chunk ed
 }
 
 test "upgrade download takes a whole archive answer" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const payload = try alloc.alloc(u8, 500);
     defer alloc.free(payload);
@@ -2071,7 +2071,7 @@ test "upgrade download takes a whole archive answer" {
 }
 
 test "upgrade download refuses an archive cut short inside its Content-Length" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const payload = try alloc.alloc(u8, 500);
     defer alloc.free(payload);
@@ -2099,7 +2099,7 @@ test "upgrade download refuses an archive cut short inside its Content-Length" {
 }
 
 test "upgrade download closes a keep-alive error answer without reading its body" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const hold_ms: u32 = 3_000;
     var server: OneAnswerServer = .{ .hold_ms = hold_ms };
@@ -2128,7 +2128,7 @@ test "upgrade download closes a keep-alive error answer without reading its body
 }
 
 test "upgrade checksum fetch refuses a digest cut short inside its Content-Length" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const whole = sha256_of_x_hex ++ "  fx.tar.gz\n";
     const answer = try alloc.print("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ whole.len, whole[0..40] });
@@ -2155,7 +2155,7 @@ test "upgrade checksum fetch refuses a digest cut short inside its Content-Lengt
 }
 
 test "upgrade check asks for identity encoding only" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var server: OneAnswerServer = .{};
     try server.start("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n0.4.10\n");
@@ -2169,7 +2169,7 @@ test "upgrade check asks for identity encoding only" {
 }
 
 test "upgrade download asks for identity encoding only" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const payload = try alloc.alloc(u8, 500);
     defer alloc.free(payload);
@@ -2198,7 +2198,7 @@ test "upgrade download asks for identity encoding only" {
 }
 
 test "upgrade check refuses a latest.txt sent with Content-Encoding gzip" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var server: OneAnswerServer = .{};
     try server.start("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 7\r\nConnection: close\r\n\r\n0.4.10\n");
@@ -2216,7 +2216,7 @@ test "upgrade check refuses a latest.txt sent with Content-Encoding gzip" {
 }
 
 test "upgrade download refuses an archive sent with Content-Encoding gzip" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const payload = try alloc.alloc(u8, 500);
     defer alloc.free(payload);
@@ -2244,7 +2244,7 @@ test "upgrade download refuses an archive sent with Content-Encoding gzip" {
 }
 
 test "upgrade checksum fetch refuses a digest sent with Content-Encoding gzip" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const whole = sha256_of_x_hex ++ "  fx.tar.gz\n";
     const answer = try alloc.print("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ whole.len, whole });
@@ -2271,7 +2271,7 @@ test "upgrade checksum fetch refuses a digest sent with Content-Encoding gzip" {
 }
 
 test "a cancel while an upgrade loads its trusted roots is an upgrade cancel" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const fifo_c = struct {
         extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
     };

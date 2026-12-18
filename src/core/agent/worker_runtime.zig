@@ -33,7 +33,6 @@ const model_provider = @import("../config/model_provider.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const StartupState = @import("../config/startup_state.zig").StartupState;
 const runtime_profile = @import("../hosts/runtime_profile.zig");
-const host_target = @import("../hosts/target.zig");
 const assistant_presentation = @import("assistant_presentation.zig");
 const compaction_activity = @import("../output/compaction_activity.zig");
 const text_utils = @import("../shared/text_utils.zig");
@@ -3510,7 +3509,6 @@ pub const WorkerRuntime = struct {
     /// what the app's restart phase says. A wasm host never restarts itself,
     /// so its turns never are.
     pub fn stopsForRestart(self: *const WorkerRuntime) bool {
-        if (comptime host_target.is_wasm) return false;
         const phase = self.restart_phase orelse return false;
         return phase.waits();
     }

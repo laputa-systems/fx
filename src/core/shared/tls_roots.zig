@@ -507,7 +507,7 @@ test "an SSL_CERT_FILE that grows after fx reads its size is read only up to tha
 }
 
 test "a cancelled read of SSL_CERT_FILE ends as a cancel, not as an unusable file" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const path = try makeFifo(&tmp, "ca.pem");
@@ -521,7 +521,7 @@ test "a cancelled read of SSL_CERT_FILE ends as a cancel, not as an unusable fil
 }
 
 test "an MCP request cancelled while it reads SSL_CERT_FILE leaves no roots error" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const mcp_http = @import("../../mcp/io/http.zig");
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

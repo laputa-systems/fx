@@ -193,43 +193,6 @@ pub const ToolResult = union(enum) {
 
 pub const ModelContentKind = enum { ordinary, complete_skill };
 
-/// Arguments: context, allocator, tool name, the model's call id, arguments
-/// JSON, result limit, and cancel flag.
-pub const HostToolProviderFn = *const fn (
-    *anyopaque,
-    Allocator,
-    []const u8,
-    []const u8,
-    []const u8,
-    usize,
-    ?*std.atomic.Value(bool),
-) DispatchError!ToolResult;
-
-pub const HostToolProvider = struct {
-    context: *anyopaque,
-    call_fn: HostToolProviderFn,
-
-    pub fn call(
-        self: HostToolProvider,
-        alloc: Allocator,
-        name: []const u8,
-        call_id: []const u8,
-        arguments_json: []const u8,
-        max_result_bytes: usize,
-        cancel_flag: ?*std.atomic.Value(bool),
-    ) DispatchError!ToolResult {
-        return self.call_fn(
-            self.context,
-            alloc,
-            name,
-            call_id,
-            arguments_json,
-            max_result_bytes,
-            cancel_flag,
-        );
-    }
-};
-
 /// Result of decoding a raw JSON argument buffer into a typed input.
 pub const DecodeResult = union(enum) {
     input: ToolInput,
@@ -344,7 +307,6 @@ pub const DispatchContext = struct {
     run_command_backend: ?RunCommandBackend = null,
     subagent_provider: ?subagent_tool_provider.Provider = null,
     vision_provider: ?VisionProvider = null,
-    host_tool_provider: ?HostToolProvider = null,
     ask_question_ctx: ?*anyopaque = null,
     /// A subagent's context: `ask_user_question` sends its questions to its
     /// parent through `subagent_provider`, never to the user.
@@ -510,7 +472,6 @@ pub const ExecutorKind = enum {
     subagent,
     ask_user_question,
     vision,
-    host,
     toolbox,
     /// An MCP tool from a server, registered while it is sent or run.
     mcp_tool,
@@ -626,16 +587,6 @@ pub const Tool = struct {
     /// never reaches a call-time permission check, so advertisement is its only
     /// enforcement point and requires an already-settled allow.
     provider_executed: bool = false,
-    /// A host tool whose calls may run beside neighboring calls of other such
-    /// tools. A host tool that declares `writes`, or that is not idempotent
-    /// and does not declare `writes: false`, leaves it unset and runs alone.
-    /// Concurrency never changes a call's permission review.
-    host_concurrent: bool = false,
-    /// A host tool the host declares idempotent: running a call again has
-    /// the effect of running it once. A journaled session starts a call of
-    /// such a tool that is also concurrent without waiting for its intent to
-    /// be stored.
-    host_idempotent: bool = false,
     executor_kind: ExecutorKind = .read_file,
     activity_kind: core_types.ToolActivityKind = .read,
     requires_approval: bool = false,
@@ -907,7 +858,7 @@ pub fn toolActivityKind(registry: Registry, tool_name: []const u8) core_types.To
 /// cancels, and that finished answer is kept like an MCP call's.
 pub fn cancelMakesCommandCancelled(registry: Registry, tool_name: []const u8) bool {
     const tool = registry.lookup(tool_name) orelse return unregisteredActivityKind(tool_name) == .command;
-    return tool.activity_kind == .command and tool.executor_kind != .host;
+    return tool.activity_kind == .command;
 }
 
 /// A name the registry does not hold is an MCP server's tool when it has the

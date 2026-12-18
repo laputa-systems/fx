@@ -26,7 +26,6 @@ const model_capabilities = @import("../config/model_capabilities.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const execution_memory = @import("../agent/execution_memory.zig");
 const io_mod = @import("../shared/io.zig");
-const host_target = @import("../hosts/target.zig");
 const testing_event = @import("../shared/testing_event.zig");
 const profiles = @import("../profiles/profiles.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -1412,7 +1411,6 @@ pub const Runtime = struct {
     fn wakeIfQuietLocked(self: *Runtime) void {
         if (!self.quietLocked()) return;
         self.quiet_changed.broadcast(io_mod.getIo());
-        if (comptime host_target.is_wasm) return;
         // A write that fails finds the pipe full, which already holds a wake.
         if (self.quiet_wake) |fd| _ = std.c.write(fd, &[1]u8{0}, 1);
     }
@@ -2102,7 +2100,6 @@ pub const Runtime = struct {
     /// Its slot waits for `startHeldContinues`. Call right after
     /// `Runtime.create` and before `resumeReports`.
     pub fn continueStoppedWorks(self: *Runtime) void {
-        if (comptime host_target.is_wasm) return;
         var arena_state = std.heap.ArenaAllocator.init(self.alloc);
         defer arena_state.deinit();
         const a = arena_state.allocator();

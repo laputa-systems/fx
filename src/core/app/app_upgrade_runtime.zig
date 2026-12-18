@@ -1517,62 +1517,6 @@ test "app_upgrade_runtime still refuses while a response streams in an app that 
     try std.testing.expect(std.mem.find(u8, stream_app.notices.items, "response finishes") != null);
 }
 
-const NoUpgradeUpgrader = struct {
-    state: auto_upgrade.State = .ready,
-    restart: auto_upgrade.RestartWait = .none,
-
-    fn getState(self: *NoUpgradeUpgrader) auto_upgrade.State {
-        return self.state;
-    }
-};
-
-/// A host that never upgrades itself, such as the browser terminal. A turn
-/// can run on it, but nothing restarts the host, so it asks no turn to stop.
-const NoUpgradeHostApp = struct {
-    pub const host_profile = runtime_profile.wasm;
-
-    alloc: std.mem.Allocator,
-    main_agent: struct {} = .{},
-    upgrader: NoUpgradeUpgrader = .{},
-    notices: std.ArrayList(u8) = .empty,
-    turn_running: bool = false,
-    yield_request_count: usize = 0,
-
-    pub fn anyTurnRunning(self: *NoUpgradeHostApp) bool {
-        return self.turn_running;
-    }
-
-    pub fn requestTurnYields(self: *NoUpgradeHostApp) void {
-        self.yield_request_count += 1;
-    }
-
-    fn prepareResumeHandoffForUpgrade(_: *NoUpgradeHostApp, _: anytype) !void {}
-    fn requestUpgradeRelaunch(_: *NoUpgradeHostApp, _: []const u8) !void {}
-    fn requestResumeHandoffForUpgrade(_: *NoUpgradeHostApp, _: anytype) void {}
-
-    pub fn writeDomainNotice(self: *NoUpgradeHostApp, notice: types.SemanticNotice, _: bool) !void {
-        try self.notices.appendSlice(self.alloc, notice.body);
-    }
-
-    pub fn agent(self: *NoUpgradeHostApp) @TypeOf(&self.main_agent) {
-        return &self.main_agent;
-    }
-};
-
-test "app_upgrade_runtime on a host that never upgrades itself says so and asks no turn to stop" {
-    var app = NoUpgradeHostApp{ .alloc = std.testing.allocator };
-    defer app.notices.deinit(std.testing.allocator);
-    app.turn_running = true;
-    var deps_state = TestDepsState{};
-
-    const outcome = try Runtime(NoUpgradeHostApp).applyReadyUpgradeWithDeps(&app, (&app).agent(), deps_state.deps());
-    try std.testing.expectEqual(ApplyOutcome.not_ready, outcome);
-    try std.testing.expectEqualStrings("auto-upgrade is disabled", app.notices.items);
-    try std.testing.expectEqual(@as(usize, 0), app.yield_request_count);
-    try std.testing.expectEqual(auto_upgrade.RestartWait.none, app.upgrader.restart);
-    try std.testing.expectEqual(@as(usize, 0), deps_state.path_count);
-}
-
 test "app_upgrade_runtime asks running turns to yield and exits once they stop" {
     const alloc = std.testing.allocator;
     var app = TestApp{ .alloc = alloc };

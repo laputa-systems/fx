@@ -9,7 +9,6 @@ const debug_trace = @import("../../core/shared/debug_trace.zig");
 const net_connect = @import("../../core/shared/net_connect.zig");
 const poll_once = @import("../../core/shared/poll_once.zig");
 const signal_storm = @import("../../core/shared/testing_signal_storm.zig");
-const host_target = @import("../../core/hosts/target.zig");
 const jsonrpc = @import("../../acp/jsonrpc.zig");
 
 pub const State = enum { idle, working, blocked };
@@ -159,7 +158,6 @@ pub const Client = struct {
     }
 
     pub fn initFromEnv(self: *Client, alloc: std.mem.Allocator) void {
-        if (comptime host_target.is_wasm) return;
         const socket_path = io_mod.getenv("HERDR_SOCKET_PATH");
         const pane_id = io_mod.getenv("HERDR_PANE_ID");
         if (!shouldEnable(io_mod.getenv("FX_HERDR"), socket_path, pane_id)) {
@@ -190,7 +188,6 @@ pub const Client = struct {
     }
 
     pub fn deinit(self: *Client) void {
-        if (comptime host_target.is_wasm) return;
         const sender = self.sender orelse return;
         const alloc = self.alloc.?;
         const deadline_ms = io_mod.awakeMilliTimestamp() + close_budget_ms;
@@ -216,7 +213,6 @@ pub const Client = struct {
     }
 
     fn sendReport(self: *Client, state: State, status: ?[]const u8, only_changes: bool) void {
-        if (comptime host_target.is_wasm) return;
         if (!self.enabled) return;
         var next = self.last_report;
         if (!next.changed(state, status) and only_changes) return;
@@ -243,7 +239,6 @@ pub const Client = struct {
     }
 
     pub fn advance(self: *Client) void {
-        if (comptime host_target.is_wasm) return;
         if (self.sender) |sender| sender.advance();
     }
 
@@ -398,7 +393,6 @@ fn writeClearAuthority(w: *std.Io.Writer, id: u64, pane_id: []const u8) !void {
 }
 
 test "waiting for herdr's reply ends at its line, at a close, or at the deadline" {
-    if (comptime host_target.is_wasm) return;
     var handles: [2]std.posix.fd_t = undefined;
     if (std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &handles) != 0) return error.SocketPairFailed;
     defer _ = std.c.close(handles[0]);
@@ -423,7 +417,6 @@ test "waiting for herdr's reply ends at its line, at a close, or at the deadline
 }
 
 test "waiting for herdr's reply keeps its deadline while signals interrupt it" {
-    if (comptime host_target.is_wasm) return;
     var handles: [2]std.posix.fd_t = undefined;
     if (std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &handles) != 0) return error.SocketPairFailed;
     defer for (handles) |fd| {
@@ -443,7 +436,6 @@ test "waiting for herdr's reply keeps its deadline while signals interrupt it" {
 }
 
 test "Herdr keeps the socket across loop passes until the reply ends or expires" {
-    if (comptime host_target.is_wasm) return;
     const sender = try Sender.start(std.testing.allocator, "unused");
     defer std.testing.allocator.destroy(sender);
     defer sender.stop(0);
@@ -469,7 +461,6 @@ test "Herdr keeps the socket across loop passes until the reply ends or expires"
 }
 
 test "Herdr startup needs no background task" {
-    if (comptime host_target.is_wasm) return;
     const io = io_mod.getIo();
     var vtable = io.vtable.*;
     vtable.concurrent = std.Io.failingConcurrent;
@@ -481,7 +472,6 @@ test "Herdr startup needs no background task" {
 }
 
 test "Herdr startup fits the sender and its four reports in 2 KiB" {
-    if (comptime host_target.is_wasm) return;
     var memory: [2048]u8 = undefined;
     var bounded = std.heap.FixedBufferAllocator.init(&memory);
     const alloc = bounded.allocator();
@@ -525,7 +515,6 @@ test "a full Herdr queue preserves earlier reports and admits the latest state o
 }
 
 test "a Herdr report one byte past the line limit is dropped once and not retried on later passes" {
-    if (comptime host_target.is_wasm) return;
     const sender = try Sender.start(std.testing.allocator, "unused");
     defer std.testing.allocator.destroy(sender);
     defer sender.stop(0);

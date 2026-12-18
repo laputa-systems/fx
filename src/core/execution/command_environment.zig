@@ -1,6 +1,5 @@
 const std = @import("std");
 const fmt_rt = @import("../shared/fmt_rt.zig");
-const host_target = @import("../hosts/target.zig");
 const types = @import("../shared/types.zig");
 
 pub const Profile = enum {
@@ -125,7 +124,6 @@ pub fn placementPermissionCommandIdentity(
     destination: Destination,
     identity: []const u8,
 ) ![]u8 {
-    if (comptime host_target.is_wasm) return alloc.dupe(u8, identity);
     if (placement == .local) return alloc.dupe(u8, identity);
     var text: std.Io.Writer.Allocating = .init(alloc);
     defer text.deinit();

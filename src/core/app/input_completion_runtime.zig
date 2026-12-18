@@ -3233,35 +3233,6 @@ fn expectInlineSkillCompletionInactive(app: *InlineCompletionTestApp) !void {
     );
 }
 
-test "file picker disabled profile never claims literal input or prepares rows" {
-    const DisabledApp = struct {
-        pub const host_profile = runtime_profile.wasm;
-        main_agent: struct {} = .{},
-        input_runtime: core_input_runtime.Runtime = .{},
-        fn agent(self: anytype) @TypeOf(&self.main_agent) {
-            return &self.main_agent;
-        }
-    };
-    const rt = CompletionRuntime(DisabledApp);
-    var app: DisabledApp = .{};
-    defer app.input_runtime.deinit(std.testing.allocator);
-    try app.input_runtime.textReplacementState().replace(std.testing.allocator, "@./file");
-    rt.prepareFilePicker(&app, (&app).agent());
-    rt.reconcileFilePicker(&app, (&app).agent());
-    rt.collectFilePickerFacts(&app, (&app).agent());
-    const workspace_rt = app_workspace_runtime.Runtime(DisabledApp);
-    workspace_rt.prepareDirectoryCompletion(&app);
-    workspace_rt.reconcileDirectoryCompletion(&app, true);
-    workspace_rt.harvestDirectoryCompletion(&app, true);
-    workspace_rt.requestStop(&app);
-    try std.testing.expect(!rt.hasFileQuery(&app));
-    try std.testing.expect(!rt.filePickerOwnsSurface(&app, (&app).agent()));
-    try std.testing.expectEqual(@as(?edit_contract.InsertResult, null), try rt.submitFilePickerOnEnter(&app, (&app).agent(), 4096));
-    try std.testing.expectEqual(edit_contract.InsertResult.inactive, try rt.autocompleteFilePickerSelection(&app, (&app).agent(), 4096));
-    try std.testing.expect(!app.input_runtime.picker.draft.file_completion.active);
-    try std.testing.expectEqualStrings("@./file", app.input_runtime.edit_state.input.items);
-}
-
 test "file picker defers bare at refresh until the settled query mode" {
     const alloc = std.testing.allocator;
     const rt = CompletionRuntime(FilePickerTestApp);

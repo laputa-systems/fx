@@ -32,7 +32,6 @@ pub fn pathForPeerReexec(alloc: Allocator) ![]u8 {
 /// kept for the life of the process. Null when fx cannot name its own
 /// executable, and on WASI, which starts no programs.
 pub fn programPath() ?[]const u8 {
-    if (comptime builtin.target.os.tag == .wasi) return null;
     const io = io_mod.getIo();
     program_path.mutex.lockUncancelable(io);
     defer program_path.mutex.unlock(io);

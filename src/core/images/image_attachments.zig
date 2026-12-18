@@ -4,7 +4,6 @@ const agents = @import("../agents/agents.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const file_picker_path = @import("../input/file_picker_path.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const debug_trace = @import("../shared/debug_trace.zig");
 const display_width = @import("../shared/display_width.zig");
 const entity_spans = @import("../shared/entity_spans.zig");
@@ -30,11 +29,6 @@ pub const max_image_bytes: usize = 20 * 1024 * 1024;
 /// size is stored as a smaller copy, such as a full-resolution screenshot
 /// of a 6K display.
 pub const max_source_image_bytes: usize = 64 * 1024 * 1024;
-/// The most images, and image bytes together, one libfx prompt holds: the
-/// limits `sdk/fx-sdk.js` takes a prompt within (`maxPromptImages` and
-/// `maxPromptImagesBytes`), which the core holds a prompt to as well.
-pub const max_libfx_prompt_images: usize = 8;
-pub const max_libfx_prompt_images_bytes: usize = 6 * 1024 * 1024;
 const max_encoded_image_bytes: usize = 5 * 1024 * 1024;
 pub const image_too_large_notice = "image is larger than fx attaches: over 64 MiB, or over 20 MiB and not a PNG fx can shrink";
 pub const image_preparation_failed_notice = "Unable to prepare this image for upload. Use a smaller image.";
@@ -544,7 +538,7 @@ pub fn openVisionRegularFile(canonical_path: []const u8) !VisionRegularFile {
     };
     if (initial.kind != .file) return error.NotRegularFile;
 
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         var file = cwd.openFile(io_mod.getIo(), canonical_path, .{
             .mode = .read_only,
             .allow_directory = false,
@@ -973,9 +967,7 @@ fn fittedCopyFor(
         .refuse => return error.ImageTooLarge,
         .fit => {},
     }
-    // A libfx kernel session keeps its images in memory and never captures
-    // a file, so its builds leave the PNG decoder out.
-    const copy = if (comptime build_options.libfx_kernel) null else try writeFittedCopy(alloc, dir, source_name, image_id, source, budget);
+    const copy = try writeFittedCopy(alloc, dir, source_name, image_id, source, budget);
     if (copy) |fitted| return fitted;
     if (source.size_bytes > max_image_bytes) return error.ImageTooLarge;
     return null;
@@ -1701,7 +1693,7 @@ fn openSnapshotFileNoFollow(path: []const u8) !std.Io.File {
 
     var parent = try openDirectoryNoFollow(parent_path);
     defer parent.close(io_mod.getIo());
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return parent.openFile(io_mod.getIo(), name, .{
             .allow_directory = false,
             .follow_symlinks = false,
@@ -4451,7 +4443,7 @@ fn testCaptureFile(alloc: std.mem.Allocator, tmp: *std.testing.TmpDir, name: []c
 }
 
 test "FXC-2591: capture refuses an image path that is a FIFO, or a link to one, without waiting for a writer" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     for ([_]bool{ false, true }) |through_link| {
         var tmp = std.testing.tmpDir(.{});
@@ -4484,7 +4476,7 @@ test "FXC-2591: capture refuses an image path that is a FIFO, or a link to one, 
 }
 
 test "FXC-2612: a FIFO blob path is an unsafe snapshot path, refused without blocking" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4509,7 +4501,7 @@ test "FXC-2612: a FIFO blob path is an unsafe snapshot path, refused without blo
 }
 
 test "FXC-2591: loading an image path that is a FIFO, or a link to one, refuses at once instead of waiting for a writer" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     for ([_]bool{ false, true }) |through_link| {
         var tmp = std.testing.tmpDir(.{});
@@ -4537,7 +4529,7 @@ test "FXC-2591: loading an image path that is a FIFO, or a link to one, refuses 
 }
 
 test "a Unix socket at an image path is NotRegularFile for the Vision and snapshot opens" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const sys = std.posix.system;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -5775,7 +5767,7 @@ test "an image saved as a blob is only its handle, and readers load the blob, ev
 }
 
 test "eb03: verifySnapshotFile rejects a FIFO without blocking" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

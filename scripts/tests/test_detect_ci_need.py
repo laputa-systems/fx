@@ -18,7 +18,7 @@ from scripts.tests.workflow_text import workflow_jobs
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "detect-ci-need.sh"
 GATED_STEP = re.compile(r"needs\.ci-need\.outputs\.([a-z_]+) == 'true'")
-CHECK_OUTPUTS = frozenset({"acp", "libfx", "login_per_team", "managed_execution", "mcp", "subagent", "transcript_window"})
+CHECK_OUTPUTS = frozenset({"acp", "login_per_team", "managed_execution", "mcp", "subagent", "transcript_window"})
 # The job that runs the detector. The files it runs decide every check, so a
 # change to any of them starts every check.
 DETECTOR_JOB = "ci-need"
@@ -161,7 +161,6 @@ class DetectCiNeedTests(unittest.TestCase):
     def assert_needs(
         self,
         *,
-        libfx: bool,
         mcp: bool,
         transcript_window: bool = False,
         subagent: bool = False,
@@ -174,7 +173,6 @@ class DetectCiNeedTests(unittest.TestCase):
         self.assertEqual(0, code, text)
         self.assertEqual(
             {
-                "libfx": str(libfx).lower(),
                 "mcp": str(mcp).lower(),
                 "transcript_window": str(transcript_window).lower(),
                 "subagent": str(subagent).lower(),
@@ -191,7 +189,6 @@ class DetectCiNeedTests(unittest.TestCase):
         self,
         paths: tuple[str, ...],
         *,
-        libfx: bool,
         mcp: bool,
         transcript_window: bool = False,
         subagent: bool = False,
@@ -204,7 +201,6 @@ class DetectCiNeedTests(unittest.TestCase):
                 self.write(path, f"// {path}\n")
                 self.commit(path)
                 text = self.assert_needs(
-                    libfx=libfx,
                     mcp=mcp,
                     transcript_window=transcript_window,
                     subagent=subagent,
@@ -221,30 +217,13 @@ class DetectCiNeedTests(unittest.TestCase):
         self.write("src/ui/foo.zig", "pub fn draw() void {}\n")
         self.write("src/ui/composer.zig", "pub fn draw() void {}\n")
         self.write("src/core/agent/loop.zig", "pub fn run() void {}\n")
-        self.write("src/wasm_term_main.zig", "pub fn main() void {}\n")
+        self.write("src/core/hosts/host.zig", "pub fn run() void {}\n")
         self.write("tests/e2e/composer.test.ts", "test\n")
         self.write("tests/e2e/fixtures/fake-gateway.ts", "export {};\n")
         self.write(".github/workflows/macos.yml", "name: macOS\n")
         self.commit("head")
 
-        self.assert_needs(libfx=False, mcp=False)
-
-    def test_libfx_paths_need_only_the_libfx_check(self) -> None:
-        self.commit_each((
-            "sdk/durable.js",
-            "sdk/tests/test-durable.mjs",
-            "tests/tla/sdk/DurableSession.tla",
-            "tests/tla/drivers/drive.mjs",
-            "tests/tla/drivers/session-process.mjs",
-            "tests/tla/drivers/sdk/ui-order.ts",
-            "tests/tla/drivers/sdk/recovery-process.mjs",
-            "src/napi_core_main.zig",
-            "src/napi_fetch_state.zig",
-            "src/wasm_core_main.zig",
-            "src/core/hosts/host.zig",
-            "src/core/session_manager/api.zig",
-            "scripts/sdk-model-check.sh",
-        ), libfx=True, mcp=False)
+        self.assert_needs(mcp=False)
 
     def test_mcp_paths_need_only_the_mcp_check(self) -> None:
         self.commit_each((
@@ -259,44 +238,41 @@ class DetectCiNeedTests(unittest.TestCase):
             "tests/tla/drivers/mcp_host/sign-in.test.ts",
             "tests/e2e/fixtures/mcp-legacy-stdio.mjs",
             "tests/e2e/render-lab/tape.ts",
-        ), libfx=False, mcp=True)
+        ), mcp=True)
 
     def test_host_files_outside_the_mcp_folders_need_the_mcp_check(self) -> None:
         # The host models check these (HostSwap.tla, HostLifecycle.tla, SignIn.tla, ConfigEdit.tla).
         self.commit_each((
             "src/core/app/app_mcp_runtime.zig",
             "src/builtins/mcp.zig",
-        ), libfx=False, mcp=True)
+        ), mcp=True)
 
     def test_mcp_rules_helpers_need_only_the_mcp_check(self) -> None:
         self.commit_each((
             "tests/e2e/mcp-rules-paths.ts",
             "tests/e2e/fx-spawn.ts",
             "tests/e2e/conditional-guidance-oracle.ts",
-        ), libfx=False, mcp=True)
+        ), mcp=True)
 
     def test_modern_http_fixture_needs_the_mcp_and_subagent_checks(self) -> None:
         self.commit_each((
             "tests/e2e/fixtures/mcp-modern-http.ts",
-        ), libfx=False, mcp=True, subagent=True)
+        ), mcp=True, subagent=True)
 
-    def test_native_keychain_needs_the_libfx_and_mcp_checks(self) -> None:
+    def test_native_keychain_needs_the_mcp_checks(self) -> None:
         self.commit_each((
             "src/core/hosts/native_keychain.zig",
-        ), libfx=True, mcp=True, login_per_team=True)
+        ), mcp=True, login_per_team=True)
 
-    def test_other_host_and_mcp_fixture_files_keep_their_narrow_checks(self) -> None:
-        self.commit_each((
-            "src/core/hosts/host.zig",
-        ), libfx=True, mcp=False)
+    def test_mcp_fixture_files_keep_their_narrow_check(self) -> None:
         self.commit_each((
             "tests/e2e/fixtures/mcp-legacy-stdio.mjs",
-        ), libfx=False, mcp=True)
+        ), mcp=True)
 
-    def test_acp_sessions_file_needs_libfx_and_acp_but_not_mcp(self) -> None:
+    def test_acp_sessions_file_needs_acp_but_not_mcp(self) -> None:
         self.commit_each((
             "src/acp/sessions.zig",
-        ), libfx=True, mcp=False, acp=True)
+        ), mcp=False, acp=True)
 
     def test_files_that_only_call_into_the_mcp_host_need_no_mcp_check(self) -> None:
         self.write("src/main.zig", "pub fn main() void {}\n")
@@ -305,12 +281,11 @@ class DetectCiNeedTests(unittest.TestCase):
         self.write("src/builtins/commands.zig", "pub fn list() void {}\n")
         self.commit("head")
 
-        self.assert_needs(libfx=False, mcp=False)
+        self.assert_needs(mcp=False)
 
     def test_the_eval_helpers_need_each_check_that_loads_them(self) -> None:
         self.commit_each(
             ("tests/evals/eval-helpers.ts",),
-            libfx=False,
             mcp=True,
             transcript_window=True,
             subagent=True,
@@ -321,7 +296,6 @@ class DetectCiNeedTests(unittest.TestCase):
     def test_the_fake_gateway_needs_each_check_that_loads_it(self) -> None:
         self.commit_each(
             ("tests/e2e/tmux-helpers.ts", "tests/e2e/fixtures/held-replies.ts"),
-            libfx=False,
             mcp=True,
             transcript_window=True,
             subagent=True,
@@ -332,7 +306,6 @@ class DetectCiNeedTests(unittest.TestCase):
     def test_the_saved_session_helpers_need_the_subagent_transcript_window_and_acp_checks(self) -> None:
         self.commit_each(
             ("tests/e2e/saved-sessions.ts",),
-            libfx=False,
             mcp=False,
             transcript_window=True,
             subagent=True,
@@ -368,7 +341,7 @@ class DetectCiNeedTests(unittest.TestCase):
             "tests/tla/submit_gate/SubmitRecord.tla",
             "tests/tla/submit_gate/record-design.cfg",
             "tests/tla/submit_gate/check.sh",
-        ), libfx=False, mcp=False, subagent=True)
+        ), mcp=False, subagent=True)
 
     def test_login_per_team_paths_need_only_that_check(self) -> None:
         self.commit_each((
@@ -377,7 +350,7 @@ class DetectCiNeedTests(unittest.TestCase):
             "tests/tla/auth/LoginPerTeam.tla",
             "tests/tla/auth/LoginPerTeam-design-b.cfg",
             "tests/tla/auth/check.sh",
-        ), libfx=False, mcp=False, login_per_team=True)
+        ), mcp=False, login_per_team=True)
 
     def test_other_auth_callers_need_no_login_per_team_check(self) -> None:
         self.write("src/core/app/app_auth_runtime.zig", "pub fn run() void {}\n")
@@ -385,25 +358,25 @@ class DetectCiNeedTests(unittest.TestCase):
         self.write("tests/e2e/login-per-team.test.ts", "test\n")
         self.commit("head")
 
-        self.assert_needs(libfx=False, mcp=False, login_per_team=False)
+        self.assert_needs(mcp=False, login_per_team=False)
 
-    def test_the_session_log_reserve_needs_the_libfx_and_subagent_checks(self) -> None:
+    def test_the_session_log_reserve_needs_the_subagent_checks(self) -> None:
         self.commit_each((
             "src/core/session_manager/log.zig",
             "src/core/session_manager/storage.zig",
-        ), libfx=True, mcp=False, subagent=True)
+        ), mcp=False, subagent=True)
 
-    def test_the_session_batch_cut_back_needs_the_libfx_and_subagent_checks(self) -> None:
+    def test_the_session_batch_cut_back_needs_the_subagent_checks(self) -> None:
         self.commit_each((
             "src/core/session_manager/session.zig",
-        ), libfx=True, mcp=False, subagent=True)
+        ), mcp=False, subagent=True)
 
     def test_the_agent_views_runtime_needs_the_subagent_check(self) -> None:
         # The deep review of #6716: this file holds the view's lent cards
         # (subagent/ViewWaits.tla) and the drop notice of a session change
         # or close (submit_gate/SubmitGate.tla NoSilentDrop), which the
         # subagent jobs check and drive.
-        self.commit_each(("src/core/app/app_agents_runtime.zig",), libfx=False, mcp=False, subagent=True)
+        self.commit_each(("src/core/app/app_agents_runtime.zig",), mcp=False, subagent=True)
 
     def test_every_list_of_the_subagent_jobs_models_names_each_one(self) -> None:
         # The deep review of #6716: the submit gate model joined the jobs,
@@ -541,22 +514,22 @@ jobs:
     runs-on: ubuntu-latest
   gated:
     steps:
-      - if: needs.ci-need.outputs.libfx == 'true'
+      - if: needs.ci-need.outputs.mcp == 'true'
         run: |
-          npm ci --prefix sdk/node
+          npm ci --prefix tests/node
           tests/tla/m/check.sh
 """)
-        self.write("sdk/node/test.mjs", "export {};\n")
-        self.write("sdk/node/node_modules/pkg/index.js", "export {};\n")
-        self.write("sdk/node/.zig-cache/o/cached.js", "export {};\n")
-        self.write("sdk/node/zig-out/bin/built.js", "export {};\n")
+        self.write("tests/node/test.mjs", "export {};\n")
+        self.write("tests/node/node_modules/pkg/index.js", "export {};\n")
+        self.write("tests/node/.zig-cache/o/cached.js", "export {};\n")
+        self.write("tests/node/zig-out/bin/built.js", "export {};\n")
         self.write("tests/tla/m/check.sh", 'for driver in ../drivers/m/*/driver.ts; do bun "$driver"; done\n')
         self.write("tests/tla/drivers/m/a/driver.ts", "export {};\n")
         self.write("tests/tla/drivers/m/node_modules/driver.ts", "export {};\n")
 
         self.assertEqual(
-            {"libfx": {
-                "sdk/node/test.mjs",
+            {"mcp": {
+                "tests/node/test.mjs",
                 "tests/tla/m/check.sh",
                 "tests/tla/drivers/m/a/driver.ts",
             }},
@@ -707,18 +680,18 @@ jobs:
             "tests/tla/drivers/managed_execution/walk.ts",
             "tests/tla/drivers/managed_execution/binary.ts",
             "tests/tla/drivers/managed_execution/lab.zig",
-        ), libfx=False, mcp=False, managed_execution=True)
+        ), mcp=False, managed_execution=True)
 
     def test_other_execution_and_tool_files_need_no_managed_execution_check(self) -> None:
         self.write("src/core/execution/command_runner.zig", "pub fn run() void {}\n")
         self.write("src/tools/fs/read.zig", "pub fn read() void {}\n")
         self.commit("head")
 
-        self.assert_needs(libfx=False, mcp=False, managed_execution=False)
+        self.assert_needs(mcp=False, managed_execution=False)
 
     def test_shared_model_check_code_needs_each_check_that_loads_it(self) -> None:
         self.commit_each(
-            ("tests/tla/lib/tlc.sh",), libfx=True, mcp=True, subagent=True, managed_execution=True, acp=True,
+            ("tests/tla/lib/tlc.sh",), mcp=True, subagent=True, managed_execution=True, acp=True,
             login_per_team=True,
         )
 
@@ -728,7 +701,7 @@ jobs:
         self.write("src/core/agent/runtime/orchestrator.zig", "pub fn run() void {}\n")
         self.commit("head")
 
-        self.assert_needs(libfx=False, mcp=False, subagent=False)
+        self.assert_needs(mcp=False, subagent=False)
 
     def test_transcript_window_paths_need_only_that_check(self) -> None:
         self.commit_each((
@@ -738,7 +711,7 @@ jobs:
             "tests/tla/transcript_window/spec/TranscriptWindow.tla",
             "tests/tla/transcript_window/check.sh",
             "tests/tla/drivers/transcript_window/verify.ts",
-        ), libfx=False, mcp=False, transcript_window=True)
+        ), mcp=False, transcript_window=True)
 
     def test_acp_paths_need_only_the_acp_check(self) -> None:
         self.commit_each((
@@ -747,30 +720,29 @@ jobs:
             "tests/tla/acp/check.sh",
             "tests/tla/drivers/acp/speed/driver.ts",
             "tests/tla/drivers/acp/permission_modes/harness.ts",
-        ), libfx=False, mcp=False, acp=True)
+        ), mcp=False, acp=True)
 
-    def test_acp_code_needs_the_libfx_and_acp_checks(self) -> None:
+    def test_acp_code_needs_the_acp_checks(self) -> None:
         self.commit_each((
             "src/acp/server.zig",
-            "src/acp/libfx_steering.zig",
-        ), libfx=True, mcp=False, acp=True)
+            "src/acp/steering.zig",
+        ), mcp=False, acp=True)
 
-    def test_acp_driver_folders_do_not_need_the_libfx_check(self) -> None:
+    def test_acp_driver_folders_need_only_the_acp_check(self) -> None:
         self.write("tests/tla/drivers/acp/speed/fixtures/plan.mjs", "export {};\n")
         self.commit("nested driver")
 
-        self.assert_needs(libfx=False, mcp=False, acp=True)
+        self.assert_needs(mcp=False, acp=True)
 
     def test_the_rest_of_the_transcript_needs_no_model_check(self) -> None:
         self.write("src/ui/transcript/runtime.zig", "pub fn run() void {}\n")
         self.commit("head")
 
-        self.assert_needs(libfx=False, mcp=False, transcript_window=False)
+        self.assert_needs(mcp=False, transcript_window=False)
 
     def test_shared_driver_code_needs_each_check_that_loads_it(self) -> None:
         self.commit_each(
             ("tests/tla/drivers/lib/context.ts", "tests/tla/drivers/lib/tlc.ts"),
-            libfx=True,
             mcp=True,
             transcript_window=True,
             subagent=True,
@@ -779,7 +751,6 @@ jobs:
         )
         self.commit_each(
             ("tests/tla/drivers/graph.mjs",),
-            libfx=True,
             mcp=True,
             transcript_window=True,
             managed_execution=True,
@@ -795,36 +766,35 @@ jobs:
             "scripts/clean-git.sh",
             "scripts/download-tla2tools.sh",
             "scripts/download-verified.sh",
-        ), libfx=True, mcp=True, transcript_window=True, subagent=True, managed_execution=True, acp=True,
+        ), mcp=True, transcript_window=True, subagent=True, managed_execution=True, acp=True,
             login_per_team=True)
 
     def test_a_helper_only_the_subagent_drivers_load_needs_only_that_check(self) -> None:
-        self.commit_each(("tests/e2e/fixtures/shared-helpers.ts",), libfx=False, mcp=False, subagent=True)
+        self.commit_each(("tests/e2e/fixtures/shared-helpers.ts",), mcp=False, subagent=True)
 
-    def test_mcp_driver_folders_do_not_need_the_libfx_check(self) -> None:
+    def test_mcp_driver_folders_need_only_the_mcp_check(self) -> None:
         self.write("tests/tla/drivers/mcp/scenarios/u01-wire.mjs", "export {};\n")
         self.commit("nested driver")
 
-        self.assert_needs(libfx=False, mcp=True)
+        self.assert_needs(mcp=True)
 
-    def test_transcript_window_driver_folder_does_not_need_the_libfx_check(self) -> None:
+    def test_transcript_window_driver_folder_needs_only_its_check(self) -> None:
         self.write("tests/tla/drivers/transcript_window/fixtures/trace.mjs", "export {};\n")
         self.commit("nested driver")
 
-        self.assert_needs(libfx=False, mcp=False, transcript_window=True)
+        self.assert_needs(mcp=False, transcript_window=True)
 
     def test_deleted_and_renamed_files_need_their_checks(self) -> None:
         self.git("mv", "src/acp/server.zig", "src/server.zig")
         self.git("rm", "-q", "src/mcp/engine.zig")
         self.commit("head")
 
-        text = self.assert_needs(libfx=True, mcp=True, acp=True)
+        text = self.assert_needs(mcp=True, acp=True)
         self.assertIn("src/acp/server.zig", text)
         self.assertIn("src/mcp/engine.zig", text)
 
     def test_request_forces_every_check(self) -> None:
         text = self.assert_needs(
-            libfx=True,
             mcp=True,
             transcript_window=True,
             subagent=True,
@@ -846,21 +816,21 @@ jobs:
         self.write("src/mcp/café.zig", "pub fn cafe() void {}\n")
         self.commit("non-ascii path")
 
-        text = self.assert_needs(libfx=False, mcp=True)
+        text = self.assert_needs(mcp=True)
         self.assertIn("src/mcp/café.zig", text)
 
     def test_quoted_path_triggers_its_check(self) -> None:
         self.write('src/core/subagent/a "quoted" name.zig', "pub fn run() void {}\n")
         self.commit("quoted path")
 
-        text = self.assert_needs(libfx=False, mcp=False, subagent=True)
+        text = self.assert_needs(mcp=False, subagent=True)
         self.assertIn('src/core/subagent/a "quoted" name.zig', text)
 
     def test_newline_in_path_triggers_its_check_without_crashing(self) -> None:
         self.write("src/ui/transcript/transcript_window_x\ny.zig", "pub fn draw() void {}\n")
         self.commit("newline path")
 
-        text = self.assert_needs(libfx=False, mcp=False, transcript_window=True)
+        text = self.assert_needs(mcp=False, transcript_window=True)
         self.assertIn("src/ui/transcript/transcript_window_x\ny.zig", text)
 
     def test_git_diff_failure_exits_nonzero(self) -> None:

@@ -19,7 +19,6 @@ const debug_trace = @import("../shared/debug_trace.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
 const runtime_profile = @import("../hosts/runtime_profile.zig");
 const host_capability = @import("../hosts/host.zig");
-const host_target = @import("../hosts/target.zig");
 const diff = @import("../output/diff.zig");
 const app_lifecycle = @import("app_lifecycle.zig");
 const app_permission_runtime = @import("app_permission_runtime.zig");
@@ -47,7 +46,6 @@ const doctor_areas = @import("../cli/doctor_areas.zig");
 /// What `/fork` says when a damaged line in the session's log hides the
 /// prompts its menu would offer (D39).
 const fork_unreadable_notice = "/fork can't read this session's prompts because a line of its log is damaged. Run `" ++ doctor_areas.Area.command(.sessions) ++ "`; if it is recoverable, use `fx session recover <id>`.";
-const js_host_session_store = @import("../session/js_host_session_store.zig");
 const session_child_store = @import("../session/session_child_store.zig");
 const result_store = @import("../session/result_store.zig");
 const command_replay_store = @import("../session/command_replay_store.zig");
@@ -108,37 +106,22 @@ pub const SessionPicker = session_persistence.SessionPicker;
 const SessionPickerCatalogCache = session_persistence.SessionPickerCatalogCache;
 const SessionPickerLoad = session_persistence.SessionPickerLoad;
 const TitleGenerationLoad = session_persistence.TitleGenerationLoad;
-const JsHostSessionStore = session_persistence.JsHostSessionStore;
 const PendingCancelledCommand = session_persistence.PendingCancelledCommand;
 pub const Persistence = session_persistence.Persistence;
 pub const FolderRelaunch = session_persistence.FolderRelaunch;
 
-/// Starts an agent's `storage`, with fx-term.wasm's host snapshot store.
-/// Only the terminal app gives the host's store: a `JsHostSessionStore`
-/// made anywhere else reaches none.
 pub fn initPersistence(storage: *Persistence) void {
     Persistence.initInto(storage);
-    if (comptime host_target.is_wasm) storage.js_host_store = host_js_store;
 }
 
-/// The wasm host's snapshot store, for the terminal app's sessions.
-const host_js_store: JsHostSessionStore = .{ .load_fn = hostLoad, .commit_fn = hostCommit, .list_fn = hostList };
-
-fn hostLoad(_: ?*anyopaque, alloc: Allocator, id: []const u8) anyerror!?js_host_session_store.Loaded {
-    return js_host_session_store.load(alloc, id);
-}
-
-fn hostCommit(_: ?*anyopaque, alloc: Allocator, state: session_codec.DurableSessionState, expected_revision: ?[]const u8) anyerror![]u8 {
-    return js_host_session_store.commit(alloc, state, expected_revision);
-}
-
-fn hostList(_: ?*anyopaque, alloc: Allocator) anyerror![]js_host_session_store.Metadata {
-    return js_host_session_store.list(alloc);
-}
 pub const TranscriptArchiveBoundaries = session_persistence.TranscriptArchiveBoundaries;
+
 const optionalStringEql = session_persistence.optionalStringEql;
+
 const applySessionPickerCatalogPage = session_persistence.applySessionPickerCatalogPage;
+
 const selectionAfterLoadedPage = session_persistence.selectionAfterLoadedPage;
+
 const resumePageLimitForRows = session_persistence.resumePageLimitForRows;
 
 /// What the footer draws of `menu`.
@@ -161,7 +144,9 @@ fn copyableCount(children: []const session_adapter.Child) usize {
 }
 
 const Allocator = std.mem.Allocator;
+
 const live_session_handoff_timeout_ms: u64 = 2_000;
+
 const live_session_worker_cancel_timeout_ms: u64 = 5_000;
 
 const LiveSessionTransitionEvent = union(enum) {
@@ -477,19 +462,6 @@ const CheckpointAction = union(enum) {
         turn: session_persistence.SavedTurnKey,
     },
 };
-
-/// The checkpoint for a turn whose prompt and finished steps are `user` and
-/// `execution`, as the agent loop saves them before a model request. Owned by
-/// `alloc`; the caller calls `deinit`.
-fn turnCheckpoint(
-    alloc: Allocator,
-    user: types.UserTurn,
-    execution: types.ExecutionMemory,
-    provider: model_provider.ProviderId,
-    model: []const u8,
-) !session_codec.RecoveryCheckpoint {
-    return session_codec.unsentTurnCheckpoint(user, execution, provider, model).dupe(alloc);
-}
 
 test "resume handoff policy requires requested durable non-pristine state" {
     const cases = [_]struct {
@@ -1002,7 +974,6 @@ pub fn Runtime(comptime App: type) type {
             agent.session_persistence.launch_choices.effort = effort;
             const preferences = if (agent.session_persistence.session_preferences) |*value| value else return;
             preferences.effort = effort;
-            commitJsHostSnapshot(app, agent, "preferences", .keep);
             agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
             defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
             const v2 = agent.session_persistence.v2 orelse return;
@@ -1098,7 +1069,6 @@ pub fn Runtime(comptime App: type) type {
                 preferences.provider = pair.provider;
                 preferences.model = model;
             }
-            commitJsHostSnapshot(app, agent, "preferences", .keep);
             agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
             defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
             const v2 = agent.session_persistence.v2 orelse return;
@@ -1117,7 +1087,6 @@ pub fn Runtime(comptime App: type) type {
             const owned = app.alloc.dupe(u8, model) catch |err| return warnPreferenceSaveFailed(app, agent, err);
             app.alloc.free(preferences.model);
             preferences.model = owned;
-            commitJsHostSnapshot(app, agent, "preferences", .keep);
             agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
             defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
             const v2 = agent.session_persistence.v2 orelse return;
@@ -1335,9 +1304,6 @@ pub fn Runtime(comptime App: type) type {
             agent.total_output_tokens = 0;
             agent.total_web_search_requests = 0;
             forgetRoutedModel(agent);
-            if (comptime runtime_profile.allows(App, .js_host_sessions)) {
-                try beginFreshJsHostSession(app, agent, carried);
-            }
             defer syncTranscriptWindowSaveMode(app, agent);
             defer syncTranscriptArchiveAvailable(app, agent);
             if (comptime !runtime_profile.allows(App, .durable_sessions)) return;
@@ -1347,9 +1313,6 @@ pub fn Runtime(comptime App: type) type {
         /// The preferences `agent`'s open session has saved, or null when it
         /// has no session or they can't be read. Caller owns.
         fn savedPreferences(app: *App, agent: *AppAgent) ?session_codec.DurableSessionPreferences {
-            if (comptime runtime_profile.allows(App, .js_host_sessions)) {
-                if (jsHostSavedPreferences(app, agent)) |preferences| return preferences;
-            }
             if (comptime !runtime_profile.allows(App, .durable_sessions)) return null;
             agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
             defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
@@ -1433,38 +1396,6 @@ pub fn Runtime(comptime App: type) type {
             };
         }
 
-        /// The preferences `agent`'s JS-host session has saved, or null when
-        /// it has none or they can't be copied. Caller owns.
-        fn jsHostSavedPreferences(app: *App, agent: *AppAgent) ?session_codec.DurableSessionPreferences {
-            const owner = if (agent.session_persistence.js_host_session) |*value| value else return null;
-            return owner.state.preferences.dupe(app.alloc) catch |err| {
-                debug_trace.logf("session", "saved preferences unavailable session={s} err={s}; the new session starts from the workspace's", .{ owner.state.id, @errorName(err) });
-                return null;
-            };
-        }
-
-        /// `carried`, when given, is what the new session starts with in
-        /// place of the workspace's preferences, as in `beginFresh`.
-        fn beginFreshJsHostSession(app: *App, agent: *AppAgent, carried: ?session_codec.DurableSessionPreferences) !void {
-            const seed = carried orelse agent.session_persistence.workspace_preferences orelse
-                return error.SessionPreferencesUnavailable;
-            // Borrows the launch's model; both copies below own theirs.
-            const preferences = if (carried == null) seed.withRunChoices(agent.session_persistence.launch_choices) else seed;
-            try replacePreferences(
-                app.alloc,
-                &agent.session_persistence.session_preferences,
-                preferences,
-            );
-            var state = try freshState(app, agent, preferences);
-            errdefer state.deinit(app.alloc);
-            if (agent.session_persistence.js_host_session) |*owner| owner.deinit(app.alloc);
-            agent.session_persistence.js_host_session = .{
-                .state = state,
-                .revision = null,
-            };
-            state = undefined;
-        }
-
         pub fn clearSession(app: *App, agent: *AppAgent) !void {
             try resetSessionWithBackgroundPolicy(app, agent, .carry_forward);
         }
@@ -1501,7 +1432,7 @@ pub fn Runtime(comptime App: type) type {
             const previous_policy = agent.session_persistence.pending_live_session_policy;
             const processing = agent.worker.isProcessing();
             const decision = decideLiveSessionTransition(
-                runtime_profile.allows(App, .cooperative_agent),
+                false,
                 processing,
                 previous_policy,
                 .{ .request = background_policy },
@@ -1552,7 +1483,7 @@ pub fn Runtime(comptime App: type) type {
                 _ = app.admitPendingResizeSignal("session_handoff");
             }
             if (!shell_runtime.resizeLifecycleIdle(&app.shell)) return false;
-            if (comptime !host_target.is_wasm and @hasField(App, "terminal")) {
+            if (comptime @hasField(App, "terminal")) {
                 const actual = app.terminal.queryLayout(app.shell.layout.rows -| app.shell.layout.content_bottom) catch return false;
                 if (actual.cols != app.shell.layout.cols or actual.rows != app.shell.layout.rows) return false;
             }
@@ -1653,7 +1584,7 @@ pub fn Runtime(comptime App: type) type {
                 releaseLiveSessionTransitionHold(app, agent);
             }
             const decision = decideLiveSessionTransition(
-                runtime_profile.allows(App, .cooperative_agent),
+                false,
                 processing,
                 agent.session_persistence.pending_live_session_policy,
                 .settle,
@@ -2440,13 +2371,6 @@ pub fn Runtime(comptime App: type) type {
             agent: *AppAgent,
             notice: ResumeNotice,
         ) !GroupRestore {
-            const picks = if (app.requested_resume) |target| target == .pick else false;
-            if (comptime runtime_profile.allows(App, .js_host_sessions) and
-                !runtime_profile.allows(App, .durable_sessions))
-            {
-                try resumeRequestedJsHostSessionWithNotice(app, agent, notice);
-                return if (picks) .on_pick else .at_startup;
-            }
             var target = app.requested_resume orelse return .at_startup;
             app.requested_resume = null;
             defer target.deinit(app.alloc);
@@ -2502,135 +2426,6 @@ pub fn Runtime(comptime App: type) type {
             try app.shell.requestTerminalReset(&app.metrics);
         }
 
-        fn resumeRequestedJsHostSession(app: *App, agent: *AppAgent) !void {
-            return resumeRequestedJsHostSessionWithNotice(app, agent, .session);
-        }
-
-        fn resumeRequestedJsHostSessionWithNotice(
-            app: *App,
-            agent: *AppAgent,
-            notice: ResumeNotice,
-        ) !void {
-            var target = app.requested_resume orelse return;
-            app.requested_resume = null;
-            defer target.deinit(app.alloc);
-
-            if (target == .pick) {
-                debug_trace.logf(
-                    "session",
-                    "event=js_host_session_restore outcome=dropped reason=picker_unsupported",
-                    .{},
-                );
-                try continueWithFreshJsHostSessionForResume(app, agent);
-                try app.writeDomainNotice(.{
-                    .topic = "session",
-                    .tone = .neutral,
-                    .body = "session picker is unavailable in this host; use --resume last or a session ID",
-                }, true);
-                return;
-            }
-
-            var listed: ?[]js_host_session_store.Metadata = null;
-            defer if (listed) |entries| {
-                for (entries) |*entry| entry.deinit(app.alloc);
-                app.alloc.free(entries);
-            };
-            const session_id = switch (target) {
-                .pick => unreachable,
-                .id => |id| id,
-                .folder => return error.ResumeFolderUnresolved,
-                .remembered, .last => latest: {
-                    const entries = agent.session_persistence.js_host_store.list(app.alloc) catch |err| {
-                        traceJsHostRestoreFailure("list", null, err);
-                        try continueWithFreshJsHostSessionForResume(app, agent);
-                        return;
-                    };
-                    listed = entries;
-                    if (entries.len == 0) {
-                        debug_trace.logf(
-                            "session",
-                            "event=js_host_session_restore outcome=dropped reason=missing_record target=last",
-                            .{},
-                        );
-                        try continueWithFreshJsHostSessionForResume(app, agent);
-                        return;
-                    }
-                    var latest_index: usize = 0;
-                    for (entries[1..], 1..) |entry, index| {
-                        if (entry.updated_at_ms > entries[latest_index].updated_at_ms) {
-                            latest_index = index;
-                        }
-                    }
-                    break :latest entries[latest_index].id;
-                },
-            };
-
-            var loaded = (agent.session_persistence.js_host_store.load(app.alloc, session_id) catch |err| {
-                traceJsHostRestoreFailure(jsHostLoadFailureStage(err), session_id, err);
-                try continueWithFreshJsHostSessionForResume(app, agent);
-                return;
-            }) orelse {
-                debug_trace.logf(
-                    "session",
-                    "event=js_host_session_restore outcome=dropped reason=missing_record id={s}",
-                    .{session_id},
-                );
-                try continueWithFreshJsHostSessionForResume(app, agent);
-                return;
-            };
-            var loaded_owned = true;
-            defer if (loaded_owned) loaded.deinit(app.alloc);
-
-            // A checkpoint is a turn the page reloaded during: it stopped, and
-            // the resume sends its request again once the session is up.
-            const resend = loaded.state.recovery_checkpoint != null;
-            if (resend) {
-                appendCheckpointInterruptedTurn(app, &loaded.state) catch |err| {
-                    traceJsHostRestoreFailure("checkpoint", session_id, err);
-                    try continueWithFreshJsHostSessionForResume(app, agent);
-                    return;
-                };
-            }
-
-            var display = session_display_metadata.deriveFromHistory(
-                app.alloc,
-                loaded.state.history,
-            ) catch |err| {
-                traceJsHostRestoreFailure("display", session_id, err);
-                try continueWithFreshJsHostSessionForResume(app, agent);
-                return;
-            };
-            defer display.deinit(app.alloc);
-            const resume_model = resumeModel(app, agent, loaded.state.preferences) catch |err| {
-                traceJsHostRestoreFailure("model", session_id, err);
-                try continueWithFreshJsHostSessionForResume(app, agent);
-                return;
-            };
-            defer if (resume_model) |model| app.alloc.free(model);
-            hydrateResumedSession(app, agent, loaded.state, &display, notice, resume_model) catch |err| {
-                traceJsHostRestoreFailure("hydrate", session_id, err);
-                try continueWithFreshJsHostSessionForResume(app, agent);
-                return;
-            };
-
-            if (agent.session_persistence.js_host_session) |*owner| owner.deinit(app.alloc);
-            agent.session_persistence.js_host_session = .{
-                .state = loaded.state,
-                .revision = loaded.revision,
-            };
-            loaded_owned = false;
-            loaded = undefined;
-            if (agent.session_persistence.launch_choices.any()) commitJsHostSnapshot(app, agent, "preferences", .keep);
-            try app.commitStartupResumeReplayAnchor();
-            if (resend) {
-                // A reload here reads as a close: this host keeps no session log to count crashes in.
-                agent.session_persistence.pending_request_resume = .{
-                    .record = null,
-                    .continues = false,
-                };
-            }
-        }
-
         /// Appends the turn a reload stopped, built from the checkpoint, and
         /// clears the checkpoint, so the turn is history and its request can
         /// be sent again. The turn copies the checkpoint; the checkpoint is freed.
@@ -2651,52 +2446,6 @@ pub fn Runtime(comptime App: type) type {
             state.history = grown;
             checkpoint.deinit(app.alloc);
             state.recovery_checkpoint = null;
-        }
-
-        /// A resume this host cannot open, or a bare --resume with no picker,
-        /// falls back to a fresh session, which the launch did not name, so
-        /// the launch's first prompt waits in its composer, unsent, as when a
-        /// picker closes without opening one (D112).
-        fn continueWithFreshJsHostSessionForResume(app: *App, agent: *AppAgent) !void {
-            try continueWithFreshJsHostSession(app, agent);
-            launchPromptWaitsForPick(agent);
-        }
-
-        fn continueWithFreshJsHostSession(app: *App, agent: *AppAgent) !void {
-            agent.session.reset(app.alloc);
-            app.shell.clearTranscript(app.alloc);
-            clearDiffEntries(agent);
-            clearCachedSessionTitle(app, agent);
-            forgetRoutedModel(agent);
-            try beginFreshJsHostSession(app, agent, null);
-            try finishLiveSessionTransition(app);
-        }
-
-        fn jsHostLoadFailureStage(err: anyerror) []const u8 {
-            return switch (err) {
-                error.InvalidDurableField,
-                error.InvalidDurableBytes,
-                error.InvalidSessionFormat,
-                error.InvalidSessionId,
-                => "decode",
-                else => "load",
-            };
-        }
-
-        fn traceJsHostRestoreFailure(stage: []const u8, id: ?[]const u8, err: anyerror) void {
-            if (id) |session_id| {
-                debug_trace.logf(
-                    "session",
-                    "event=js_host_session_restore outcome=dropped stage={s} id={s} err={s}",
-                    .{ stage, session_id, @errorName(err) },
-                );
-            } else {
-                debug_trace.logf(
-                    "session",
-                    "event=js_host_session_restore outcome=dropped stage={s} err={s}",
-                    .{ stage, @errorName(err) },
-                );
-            }
         }
 
         pub fn startResumedSessionWarmup(app: *App) void {
@@ -3962,7 +3711,7 @@ pub fn Runtime(comptime App: type) type {
         /// terminal session saves whole snapshots and needs no base.
         pub fn continueStoppedTurn(app: *App, agent: *AppAgent, resumed: types.RecoveryResume, stop: continuation.Stop) !void {
             if (comptime !@hasDecl(App, "queueContinuedTurn")) return error.ContinuedTurnUnsupported;
-            if (agent.session_persistence.v2 == null and agent.session_persistence.js_host_session == null) {
+            if (agent.session_persistence.v2 == null) {
                 return error.SessionPersistenceUnavailable;
             }
             const taken = agent.session.takeNewestTurn() orelse return error.StoppedTurnMissing;
@@ -5105,7 +4854,6 @@ pub fn Runtime(comptime App: type) type {
                 }
                 if (snapshot_file_ownership) |ownership| ownership.transfer();
                 ensureCachedSessionTitle(app, agent) catch {};
-                commitJsHostSnapshot(app, agent, "history_turn", .clear);
                 return null;
             }
             // The turn's end capture was taken on its worker as the turn
@@ -5134,7 +4882,6 @@ pub fn Runtime(comptime App: type) type {
             }
             if (snapshot_file_ownership) |ownership| ownership.transfer();
             ensureCachedSessionTitle(app, agent) catch {};
-            commitJsHostSnapshot(app, agent, "history_turn", .clear);
             return null;
         }
 
@@ -5296,7 +5043,6 @@ pub fn Runtime(comptime App: type) type {
             }
 
             if (result.session_error == null) {
-                commitJsHostSnapshot(app, agent, "preferences", .keep);
             }
 
             agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
@@ -5345,7 +5091,6 @@ pub fn Runtime(comptime App: type) type {
 
         pub fn activeSessionId(agent: *AppAgent) ?[]const u8 {
             if (agent.session_persistence.v2) |v2| return v2.id();
-            if (agent.session_persistence.js_host_session) |*owner| return owner.state.id;
             return null;
         }
 
@@ -5664,7 +5409,6 @@ pub fn Runtime(comptime App: type) type {
         /// no-op because the locally derived title remains in place. The
         /// generated title is applied by `pollSessionTitleGeneration`.
         pub fn maybeStartSessionTitleGeneration(app: *App, agent: *AppAgent, prompt: []const u8) void {
-            if (comptime host_target.is_wasm) return;
             if (comptime !agents.hasAgentField(App, "session_persistence")) return;
             if (comptime !@hasField(App, "session_title_generation")) return;
             if (comptime !agents.hasAgentField(App, "session_title")) return;
@@ -5775,7 +5519,6 @@ pub fn Runtime(comptime App: type) type {
         /// automatic first title: here the person asks for one.
         pub fn startTitleRename(app: *App, agent: *AppAgent) !TitleRenameStart {
             const unavailable_here: TitleRenameStart = .{ .unavailable = "fx can't ask a model for a title here" };
-            if (comptime host_target.is_wasm) return unavailable_here;
             if (comptime !agents.hasAgentField(App, "session_persistence")) return unavailable_here;
             if (comptime !agents.hasAgentField(App, "session")) return unavailable_here;
             if (comptime !@hasField(App, "auth")) return unavailable_here;
@@ -5841,7 +5584,6 @@ pub fn Runtime(comptime App: type) type {
         /// generated first title never replaces it, or keeps the old title and
         /// says why.
         fn applyTitleRename(app: *App, agent: *AppAgent) !bool {
-            if (comptime host_target.is_wasm) return false;
             if (comptime !agents.hasAgentField(App, "session_persistence")) return false;
             if (comptime !agents.hasAgentField(App, "session_title")) return false;
             const task = agent.session_persistence.title_generation.takeCompletedRename() orelse return false;
@@ -5931,7 +5673,6 @@ pub fn Runtime(comptime App: type) type {
 
         /// Applies a finished background first-title generation.
         fn applyGeneratedTitle(app: *App, agent: *AppAgent) !bool {
-            if (comptime host_target.is_wasm) return false;
             if (comptime !agents.hasAgentField(App, "session_persistence")) return false;
             if (comptime !agents.hasAgentField(App, "session_title")) return false;
             if (comptime !agents.hasAgentField(App, "session")) return false;
@@ -8417,7 +8158,7 @@ pub fn Runtime(comptime App: type) type {
         /// Ends the writable session in the user's hooks runtime before it closes. Every close goes through
         /// this or `finalizePersistenceWithResumeHandoff`, so each session ends once.
         fn endHookedSession(app: *App, agent: *AppAgent) void {
-            if (comptime !host_target.is_wasm and @hasField(App, "user_hooks")) {
+            if (comptime @hasField(App, "user_hooks")) {
                 if (agent.session_persistence.v2) |v2| {
                     // A close while fx exits reports exit; any other close reports other.
                     const exiting = if (comptime @hasField(App, "should_exit")) app.should_exit else false;
@@ -8762,17 +8503,6 @@ pub fn Runtime(comptime App: type) type {
                 defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
                 if (agent.session_persistence.v2) |v2| {
                     try v2.commitCompaction(summary, active_prefix != null, retained_from);
-                } else if (agent.session_persistence.js_host_session) |*owner| {
-                    var next = try snapshotCurrentState(app, agent, owner.state, io_mod.milliTimestamp(), .keep);
-                    var next_owned = true;
-                    defer if (next_owned) next.deinit(app.alloc);
-                    const history = try session_runtime.snapshotOwnedContextHistory(app.alloc, prepared, 0, 0);
-                    types.freeHistoryTurnSlice(app.alloc, next.history);
-                    next.history = history;
-                    next.context_history_start = 0;
-                    const revision = try agent.session_persistence.js_host_store.commit(app.alloc, next, owner.revision);
-                    owner.replaceCommitted(app.alloc, next, revision);
-                    next_owned = false;
                 }
             }
             agent.session.commitCompactedHistory(app.alloc, prepared);
@@ -8794,90 +8524,6 @@ pub fn Runtime(comptime App: type) type {
             defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
             const v2 = agent.session_persistence.v2 orelse return error.SessionPersistenceUnavailable;
             return v2.setPermissions(permission_state);
-        }
-
-        /// Saves the turn so far as the recovery checkpoint before each model
-        /// request, so a reload during the turn can send that request again.
-        /// It saves fx's view, without the steps a compaction inside the turn
-        /// summarized: a reload rebuilds the request from it as it stands.
-        /// Does nothing without a JavaScript host session.
-        pub fn saveJsHostTurnPiece(app: *App, agent: *AppAgent, progress: agent_runtime.TurnProgress) void {
-            if (comptime !runtime_profile.allows(App, .js_host_sessions)) return;
-            const owner = if (agent.session_persistence.js_host_session) |*value| value else return;
-            const turn = session_persistence.SavedTurnKey.of(progress.execution);
-            // The after-response and final-reply saves hold nothing a reload could use that the save before the request did not.
-            if (owner.saved_turn) |saved| {
-                if (saved.eql(turn)) return;
-            }
-            var checkpoint = turnCheckpoint(
-                app.alloc,
-                progress.user,
-                progress.execution,
-                provider_runtime.providerOf(app, agent),
-                provider_runtime.modelOf(app, agent),
-            ) catch |err| {
-                debug_trace.logf("session", "event=js_host_session_commit outcome=dropped boundary=turn_piece err={s}", .{@errorName(err)});
-                return;
-            };
-            defer checkpoint.deinit(app.alloc);
-            commitJsHostSnapshot(app, agent, "turn_piece", .{ .set = .{ .checkpoint = &checkpoint, .turn = turn } });
-        }
-
-        fn commitJsHostSnapshot(app: *App, agent: *AppAgent, boundary: []const u8, checkpoint: CheckpointAction) void {
-            if (comptime !agents.hasAgentField(App, "session_persistence")) return;
-            if (comptime !runtime_profile.allows(App, .js_host_sessions)) return;
-            commitJsHostSnapshotEnabled(app, agent, boundary, checkpoint);
-        }
-
-        fn commitJsHostSnapshotEnabled(app: *App, agent: *AppAgent, boundary: []const u8, checkpoint: CheckpointAction) void {
-            agent.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
-            defer agent.session_persistence.write_mutex.unlock(io_mod.getIo());
-            const owner = if (agent.session_persistence.js_host_session) |*value|
-                value
-            else
-                return;
-            // A failed turn-end commit must not make the next turn skip its first save.
-            if (std.meta.activeTag(checkpoint) == .clear) owner.saved_turn = null;
-            var next = snapshotCurrentState(
-                app,
-                agent,
-                owner.state,
-                io_mod.milliTimestamp(),
-                checkpoint,
-            ) catch |err| {
-                debug_trace.logf(
-                    "session",
-                    "event=js_host_session_commit outcome=dropped boundary={s} id={s} err={s}",
-                    .{ boundary, owner.state.id, @errorName(err) },
-                );
-                return;
-            };
-            var next_owned = true;
-            defer if (next_owned) next.deinit(app.alloc);
-            const revision = agent.session_persistence.js_host_store.commit(
-                app.alloc,
-                next,
-                owner.revision,
-            ) catch |err| {
-                debug_trace.logf(
-                    "session",
-                    "event=js_host_session_commit outcome=dropped boundary={s} id={s} expected_revision={s} err={s}",
-                    .{
-                        boundary,
-                        owner.state.id,
-                        owner.revision orelse "",
-                        @errorName(err),
-                    },
-                );
-                return;
-            };
-
-            owner.replaceCommitted(app.alloc, next, revision);
-            switch (checkpoint) {
-                .keep, .clear => {},
-                .set => |value| owner.saved_turn = value.turn,
-            }
-            next_owned = false;
         }
 
         fn snapshotCurrentState(
@@ -10037,176 +9683,6 @@ const TestApp = struct {
     }
 };
 
-const FakeJsHostSessionStore = struct {
-    state: ?session_codec.DurableSessionState = null,
-    revision: []const u8 = "revision-1",
-    updated_at_ms: i64 = 1,
-    list_error: ?anyerror = null,
-    load_error: ?anyerror = null,
-    commit_error: ?anyerror = null,
-    load_missing: bool = false,
-    commit_count: usize = 0,
-    committed_state: ?session_codec.DurableSessionState = null,
-    expected_revision: ?[]u8 = null,
-
-    fn deinit(self: *FakeJsHostSessionStore, alloc: Allocator) void {
-        if (self.state) |*state| state.deinit(alloc);
-        if (self.committed_state) |*state| state.deinit(alloc);
-        if (self.expected_revision) |revision| alloc.free(revision);
-        self.* = .{};
-    }
-
-    fn store(self: *FakeJsHostSessionStore) JsHostSessionStore {
-        return .{
-            .ctx = self,
-            .load_fn = load,
-            .commit_fn = commit,
-            .list_fn = list,
-        };
-    }
-
-    fn load(raw: ?*anyopaque, alloc: Allocator, id: []const u8) !?js_host_session_store.Loaded {
-        const self: *FakeJsHostSessionStore = @ptrCast(@alignCast(raw.?));
-        if (self.load_error) |err| return err;
-        if (self.load_missing) return null;
-        const state = self.state orelse return null;
-        if (!std.mem.eql(u8, state.id, id)) return null;
-        var owned_state = try state.dupe(alloc);
-        errdefer owned_state.deinit(alloc);
-        return .{
-            .state = owned_state,
-            .revision = try alloc.dupe(u8, self.revision),
-        };
-    }
-
-    fn commit(
-        raw: ?*anyopaque,
-        alloc: Allocator,
-        state: session_codec.DurableSessionState,
-        expected_revision: ?[]const u8,
-    ) ![]u8 {
-        const self: *FakeJsHostSessionStore = @ptrCast(@alignCast(raw.?));
-        self.commit_count += 1;
-        if (self.commit_error) |err| return err;
-        if (self.expected_revision) |revision| alloc.free(revision);
-        self.expected_revision = if (expected_revision) |revision|
-            try alloc.dupe(u8, revision)
-        else
-            null;
-        if (self.committed_state) |*committed| committed.deinit(alloc);
-        self.committed_state = try state.dupe(alloc);
-        return alloc.dupe(u8, "revision-next");
-    }
-
-    fn list(raw: ?*anyopaque, alloc: Allocator) ![]js_host_session_store.Metadata {
-        const self: *FakeJsHostSessionStore = @ptrCast(@alignCast(raw.?));
-        if (self.list_error) |err| return err;
-        const state = self.state orelse return alloc.alloc(js_host_session_store.Metadata, 0);
-        const entries = try alloc.alloc(js_host_session_store.Metadata, 1);
-        errdefer alloc.free(entries);
-        entries[0] = .{
-            .id = try alloc.dupe(u8, state.id),
-            .updated_at_ms = self.updated_at_ms,
-        };
-        return entries;
-    }
-};
-
-fn makeJsHostTestState(
-    alloc: Allocator,
-    id: []const u8,
-    user: []const u8,
-    assistant: []const u8,
-) !session_codec.DurableSessionState {
-    const history = try alloc.alloc(types.HistoryTurn, 1);
-    errdefer alloc.free(history);
-    history[0] = try session_runtime.makeAssistantTurn(alloc, user, assistant);
-    errdefer session_runtime.freeHistoryTurn(alloc, history[0]);
-    const owned_id = try alloc.dupe(u8, id);
-    errdefer alloc.free(owned_id);
-    const origin = try alloc.dupe(u8, "/origin");
-    errdefer alloc.free(origin);
-    const workspace = try alloc.dupe(u8, "/workspace");
-    errdefer alloc.free(workspace);
-    const model = try alloc.dupe(u8, "restored/model");
-    errdefer alloc.free(model);
-    return .{
-        .id = owned_id,
-        .origin_workspace_root = origin,
-        .workspace_root = workspace,
-        .created_at_ms = 10,
-        .updated_at_ms = 20,
-        .conversation_language = session_runtime.ConversationLanguage.literal("en"),
-        .preferences = .{
-            .model = model,
-            .effort = types.ReasoningEffort.literal("high"),
-            .fast_mode = true,
-        },
-        .history = history,
-        .context_history_start = 0,
-        .total_input_tokens = 17,
-        .total_output_tokens = 23,
-    };
-}
-
-test "js-host resume restores transcript context preferences and revision" {
-    const alloc = std.testing.allocator;
-    var fake = FakeJsHostSessionStore{
-        .state = try makeJsHostTestState(
-            alloc,
-            "restored-session",
-            "remember this prompt",
-            "remembered reply",
-        ),
-        .updated_at_ms = 99,
-    };
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        (&app).agent(),
-        .gateway,
-        "startup/model",
-        .user_global,
-        "startup/model",
-        .auto,
-        false,
-        true,
-        false,
-        null,
-        null,
-        null,
-        null,
-    );
-    app.agent().session_persistence.js_host_store = fake.store();
-    app.requested_resume = .last;
-    // A routed model from the session open before the resume.
-    app.agent().routed_model.note(.{ .at_ms = 1, .provider = "gateway", .model = "restored/model", .routed_model = "openai/gpt-5" });
-
-    try Runtime(TestApp).resumeRequestedJsHostSession(&app, (&app).agent());
-
-    try std.testing.expect(app.agent().routed_model.routedFor("gateway", "restored/model") == null);
-    try std.testing.expectEqual(@as(usize, 1), app.agent().session.historyLen());
-    try std.testing.expectEqual(@as(usize, 1), app.cards.items.len);
-    try std.testing.expectEqualStrings("remember this prompt", app.cards.items[0].text);
-    try std.testing.expect(std.mem.find(u8, app.assistant_text.items, "remembered reply") != null);
-    try std.testing.expectEqualStrings("restored/model", app.selected_model.items);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), app.agent().effort);
-    try std.testing.expect(app.fast_mode);
-    try std.testing.expect(!Runtime(TestApp).fastModeModelBound(&app, (&app).agent()));
-    try std.testing.expectEqual(@as(u64, 17), app.agent().total_input_tokens);
-    try std.testing.expectEqual(@as(u64, 23), app.agent().total_output_tokens);
-    try std.testing.expectEqualStrings(
-        "restored-session",
-        app.agent().session_persistence.js_host_session.?.state.id,
-    );
-    try std.testing.expectEqualStrings(
-        "revision-1",
-        app.agent().session_persistence.js_host_session.?.revision.?,
-    );
-}
-
 test "a launch's flagged model resumes on the session's own provider, unless its --provider moves it" {
     var persistence: session_persistence.Persistence = .{};
     persistence.launch_choices = .{ .pair = .{ .provider = .gateway, .model = "flag/model" }, .fast_mode = false };
@@ -10238,100 +9714,6 @@ test "a launch's flagged --model waits for its catalog, and a --provider alone i
     try Runtime(TestApp).adoptLaunchChoices(&app, (&app).agent(), .{ .pair = .{ .provider = .gateway, .model = "flag/model" }, .pair_model_flagged = true });
     try std.testing.expect(persistence.launch_choices.pair == null);
     try std.testing.expectEqualStrings("flag/model", persistence.launch_pair_choice.?.model);
-}
-
-test "a launch's flags replace what a resumed session saved, and the session keeps them" {
-    const alloc = std.testing.allocator;
-    var fake = FakeJsHostSessionStore{
-        .state = try makeJsHostTestState(alloc, "restored-session", "remember this prompt", "remembered reply"),
-        .updated_at_ms = 99,
-    };
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    // `fx --resume --model flag/model --no-fast`, with FX_ULTRAFAST=1 in its
-    // environment.
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        (&app).agent(),
-        .gateway,
-        "startup/model",
-        .process_override,
-        "flag/model",
-        .auto,
-        false,
-        false,
-        false,
-        true,
-        null,
-        false,
-        null,
-    );
-    try Runtime(TestApp).adoptLaunchChoices(&app, (&app).agent(), .{ .pair = .{ .provider = .gateway, .model = "flag/model" }, .pair_model_flagged = true, .fast_mode = false });
-    // This app has no model catalog, so nothing can refuse the model.
-    try std.testing.expect(try Runtime(TestApp).settleLaunchPair(&app, (&app).agent()));
-    app.agent().session_persistence.js_host_store = fake.store();
-    app.requested_resume = .last;
-
-    try Runtime(TestApp).resumeRequestedJsHostSession(&app, (&app).agent());
-
-    const preferences = app.agent().session_persistence.session_preferences.?;
-    try std.testing.expectEqualStrings("flag/model", preferences.model);
-    try std.testing.expect(!preferences.fast_mode);
-    // The session's own effort stays, and Ultrafast from the environment is
-    // this launch's only.
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), preferences.effort);
-    try std.testing.expect(!preferences.ultrafast_mode);
-    // The test app's profile turns the host's commits off; the snapshot it
-    // would commit holds the choices.
-    Runtime(TestApp).commitJsHostSnapshotEnabled(&app, (&app).agent(), "preferences", .keep);
-    const saved = fake.committed_state.?.preferences;
-    try std.testing.expectEqualStrings("flag/model", saved.model);
-    try std.testing.expect(!saved.fast_mode and !saved.ultrafast_mode);
-    try std.testing.expectEqualStrings("flag/model", app.selected_model.items);
-    try std.testing.expect(!app.fast_mode);
-}
-
-test "a new session keeps the launch's flags, and its --effort only once a turn accepts it" {
-    const alloc = std.testing.allocator;
-    var fake = FakeJsHostSessionStore{};
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    const agent = (&app).agent();
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        agent,
-        .gateway,
-        "startup/model",
-        .user_global,
-        "startup/model",
-        .auto,
-        false,
-        false,
-        false,
-        null,
-        .literal("low"),
-        null,
-        null,
-    );
-    try Runtime(TestApp).adoptLaunchChoices(&app, agent, .{ .effort = .literal("low"), .ultrafast_mode = true });
-    agent.session_persistence.js_host_store = fake.store();
-    try Runtime(TestApp).beginFreshJsHostSession(&app, agent, null);
-
-    const persistence = &agent.session_persistence;
-    try std.testing.expect(persistence.session_preferences.?.ultrafast_mode);
-    try std.testing.expectEqual(types.ReasoningEffort.auto, persistence.session_preferences.?.effort);
-    try std.testing.expectEqual(types.ReasoningEffort.auto, persistence.workspace_preferences.?.effort);
-    try std.testing.expect(persistence.launch_effort_choice.?.eql(.literal("low")));
-
-    Runtime(TestApp).saveLaunchEffort(&app, agent, .literal("low"));
-    try std.testing.expectEqual(types.ReasoningEffort.literal("low"), persistence.session_preferences.?.effort);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("low"), persistence.launch_choices.effort.?);
-    Runtime(TestApp).commitJsHostSnapshotEnabled(&app, agent, "preferences", .keep);
-    const saved = fake.committed_state.?.preferences;
-    try std.testing.expectEqual(types.ReasoningEffort.literal("low"), saved.effort);
-    try std.testing.expect(saved.ultrafast_mode);
 }
 
 /// Opens a v2 session in `workspace` for `agent`, whose newest history turn
@@ -10548,382 +9930,6 @@ test "a yielded turn still resumes with no notice" {
     try std.testing.expectEqual(@as(usize, 1), app.continued_count);
     try std.testing.expectEqual(continuation.Stop.yielded, app.continued_kind.?);
     try std.testing.expectEqual(@as(usize, 0), app.continued.?.execution.steering.len);
-}
-
-test "a libfx terminal session continues the turn its reload stopped" {
-    const alloc = std.testing.allocator;
-    var fake = FakeJsHostSessionStore{
-        .state = try makeJsHostTestState(
-            alloc,
-            "reloaded-session",
-            "remember this prompt",
-            "remembered reply",
-        ),
-        .updated_at_ms = 99,
-    };
-    defer fake.deinit(alloc);
-    if (fake.state) |*state| {
-        state.recovery_checkpoint = try session_codec.unsentTurnCheckpoint(
-            .{ .text = @constCast("reloaded work") },
-            .{},
-            .gateway,
-            "test/model",
-        ).dupe(alloc);
-    }
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        (&app).agent(),
-        .gateway,
-        "startup/model",
-        .user_global,
-        "startup/model",
-        .auto,
-        false,
-        true,
-        false,
-        null,
-        null,
-        null,
-        null,
-    );
-    (&app).agent().session_persistence.js_host_store = fake.store();
-    app.requested_resume = .last;
-
-    try Runtime(TestApp).resumeRequestedJsHostSession(&app, (&app).agent());
-    Runtime(TestApp).startPendingResume(&app, (&app).agent());
-
-    try std.testing.expectEqual(@as(usize, 1), app.continued_count);
-    try std.testing.expectEqual(continuation.Stop.interrupted, app.continued_kind.?);
-    const checkpoint = app.continued.?;
-    try std.testing.expectEqualStrings("reloaded work", checkpoint.user.text);
-    const steering = checkpoint.execution.steering;
-    try std.testing.expectEqual(@as(usize, 1), steering.len);
-    try std.testing.expectEqualStrings(continuation.resume_notice, steering[0].text);
-}
-
-test "js-host compaction store failure preserves live history and revision" {
-    const alloc = std.testing.allocator;
-    var fake: FakeJsHostSessionStore = .{
-        .state = try makeJsHostTestState(alloc, "saved-session", "old request", "old reply"),
-        .commit_error = error.SessionRevisionConflict,
-    };
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    try configureTestPreferences(&app);
-    app.agent().session_persistence.js_host_store = fake.store();
-    app.requested_resume = .last;
-    try Runtime(TestApp).resumeRequestedJsHostSession(&app, (&app).agent());
-    const summary: types.CompactedSummaryHistoryTurn = .{
-        .summary = @constCast("<context_handoff>new summary</context_handoff>"),
-        .removed_turn_count = 1,
-        .compaction_count = 1,
-    };
-    try std.testing.expectError(error.SessionRevisionConflict, Runtime(TestApp).commitContextCompaction(&app, (&app).agent(), summary, null, null));
-    try std.testing.expectEqualStrings("old reply", app.agent().session.agent.history.items[0].assistant.assistant);
-    try std.testing.expectEqualStrings("revision-1", app.agent().session_persistence.js_host_session.?.revision.?);
-    try std.testing.expect(fake.committed_state == null);
-    fake.commit_error = null;
-    try Runtime(TestApp).commitContextCompaction(&app, (&app).agent(), summary, null, null);
-    try std.testing.expectEqual(@as(usize, 1), app.agent().session.historyLen());
-    try std.testing.expect(app.agent().session.agent.history.items[0] == .compacted_summary);
-    try std.testing.expectEqualStrings("revision-next", app.agent().session_persistence.js_host_session.?.revision.?);
-    try std.testing.expectEqualStrings("revision-1", fake.expected_revision.?);
-    try std.testing.expectEqualStrings(summary.summary, fake.committed_state.?.history[0].compacted_summary.summary);
-}
-
-test "js-host resume store failures and missing records fall back to fresh sessions" {
-    const alloc = std.testing.allocator;
-    const cases = [_]enum { list_failure, load_missing, corrupt_payload }{
-        .list_failure,
-        .load_missing,
-        .corrupt_payload,
-    };
-    for (cases) |case| {
-        var fake = FakeJsHostSessionStore{
-            .state = try makeJsHostTestState(alloc, "unusable-session", "old prompt", "old reply"),
-        };
-        defer fake.deinit(alloc);
-        switch (case) {
-            .list_failure => fake.list_error = error.SessionStoreUnavailable,
-            .load_missing => fake.load_missing = true,
-            .corrupt_payload => fake.load_error = error.InvalidSessionFormat,
-        }
-        var app = try TestApp.init(alloc, "/workspace");
-        defer app.deinit();
-        try Runtime(TestApp).configureStartupPreferences(
-            &app,
-            (&app).agent(),
-            .gateway,
-            "fresh/model",
-            .user_global,
-            "fresh/model",
-            .auto,
-            false,
-            true,
-            false,
-            null,
-            null,
-            null,
-            null,
-        );
-        app.agent().session_persistence.js_host_store = fake.store();
-        app.requested_resume = .last;
-        app.agent().routed_model.note(.{ .at_ms = 1, .provider = "gateway", .model = "fresh/model", .routed_model = "openai/gpt-5" });
-
-        try Runtime(TestApp).resumeRequestedJsHostSession(&app, (&app).agent());
-
-        try std.testing.expect(app.agent().routed_model.routedFor("gateway", "fresh/model") == null);
-        const owner = app.agent().session_persistence.js_host_session orelse
-            return error.TestExpectedFreshJsHostSession;
-        try std.testing.expect(!std.mem.eql(u8, "unusable-session", owner.state.id));
-        try std.testing.expectEqual(@as(usize, 0), owner.state.history.len);
-        try std.testing.expect(owner.revision == null);
-        try std.testing.expect(std.mem.find(u8, app.transcript.items, "Run /help for commands") != null);
-    }
-}
-
-test "js-host picker request stays unsupported and starts fresh" {
-    const alloc = std.testing.allocator;
-    var fake = FakeJsHostSessionStore{};
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        (&app).agent(),
-        .gateway,
-        "fresh/model",
-        .user_global,
-        "fresh/model",
-        .auto,
-        false,
-        true,
-        false,
-        null,
-        null,
-        null,
-        null,
-    );
-    app.agent().session_persistence.js_host_store = fake.store();
-    app.requested_resume = .pick;
-
-    try Runtime(TestApp).resumeRequestedJsHostSession(&app, (&app).agent());
-
-    try std.testing.expect(app.agent().session_persistence.js_host_session != null);
-    try std.testing.expectEqual(@as(usize, 1), app.notices.items.len);
-    try std.testing.expect(std.mem.find(u8, app.notices.items[0], "picker is unavailable") != null);
-}
-
-test "js-host completed and interrupted turns propagate revisions preserve owner on conflict and reset fresh" {
-    const alloc = std.testing.allocator;
-    var fake = FakeJsHostSessionStore{};
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        (&app).agent(),
-        .gateway,
-        "fresh/model",
-        .user_global,
-        "fresh/model",
-        .auto,
-        false,
-        true,
-        false,
-        null,
-        null,
-        null,
-        null,
-    );
-    app.agent().session_persistence.js_host_store = fake.store();
-    try Runtime(TestApp).beginFreshJsHostSession(&app, (&app).agent(), null);
-
-    const first_turn = try session_runtime.makeAssistantTurn(alloc, "first prompt", "first reply");
-    defer session_runtime.freeHistoryTurn(alloc, first_turn);
-    try Runtime(TestApp).appendHistoryTurn(&app, (&app).agent(), first_turn);
-    Runtime(TestApp).commitJsHostSnapshotEnabled(&app, (&app).agent(), "history_turn", .clear);
-    try std.testing.expectEqual(@as(usize, 1), fake.commit_count);
-    try std.testing.expect(fake.expected_revision == null);
-    try std.testing.expectEqual(@as(usize, 1), fake.committed_state.?.history.len);
-    try std.testing.expectEqualStrings(
-        "revision-next",
-        app.agent().session_persistence.js_host_session.?.revision.?,
-    );
-
-    fake.commit_error = error.SessionRevisionConflict;
-    const second_turn: types.HistoryTurn = .{ .interrupted = .{
-        .user = .{ .text = @constCast("second prompt") },
-        .assistant = @constCast("partial reply"),
-    } };
-    try Runtime(TestApp).appendHistoryTurn(&app, (&app).agent(), second_turn);
-    Runtime(TestApp).commitJsHostSnapshotEnabled(&app, (&app).agent(), "history_turn", .clear);
-    try std.testing.expectEqual(@as(usize, 2), fake.commit_count);
-    try std.testing.expectEqual(@as(usize, 2), app.agent().session.historyLen());
-    try std.testing.expectEqual(@as(usize, 1), app.agent().session_persistence.js_host_session.?.state.history.len);
-    try std.testing.expectEqualStrings(
-        "revision-next",
-        app.agent().session_persistence.js_host_session.?.revision.?,
-    );
-
-    const previous_id = try alloc.dupe(u8, app.agent().session_persistence.js_host_session.?.state.id);
-    defer alloc.free(previous_id);
-    app.agent().session.reset(alloc);
-    try Runtime(TestApp).beginFreshJsHostSession(&app, (&app).agent(), null);
-    try std.testing.expect(!std.mem.eql(
-        u8,
-        previous_id,
-        app.agent().session_persistence.js_host_session.?.state.id,
-    ));
-    try std.testing.expect(app.agent().session_persistence.js_host_session.?.revision == null);
-    try std.testing.expectEqual(@as(usize, 0), app.agent().session_persistence.js_host_session.?.state.history.len);
-}
-
-test "js-host /new starts with what the closing session saved, not the workspace's preferences" {
-    const alloc = std.testing.allocator;
-    var fake = FakeJsHostSessionStore{};
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        (&app).agent(),
-        .gateway,
-        "fresh/model",
-        .user_global,
-        "fresh/model",
-        .auto,
-        false,
-        true,
-        false,
-        null,
-        null,
-        null,
-        null,
-    );
-    app.agent().session_persistence.js_host_store = fake.store();
-    try Runtime(TestApp).beginFreshJsHostSession(&app, (&app).agent(), null);
-
-    // As a resumed session would, this one saved a model and effort of its own.
-    const owner = &app.agent().session_persistence.js_host_session.?;
-    alloc.free(owner.state.preferences.model);
-    owner.state.preferences.model = try alloc.dupe(u8, "resumed/model");
-    owner.state.preferences.effort = types.ReasoningEffort.literal("high");
-    const previous_id = try alloc.dupe(u8, owner.state.id);
-    defer alloc.free(previous_id);
-
-    // `beginFresh` takes these on a JS host; this native test app calls the
-    // JS-host steps directly, as the tests above do.
-    var carried = Runtime(TestApp).jsHostSavedPreferences(&app, (&app).agent());
-    defer if (carried) |*value| value.deinit(alloc);
-    try std.testing.expectEqualStrings("resumed/model", carried.?.model);
-    app.agent().session.reset(alloc);
-    try Runtime(TestApp).beginFreshJsHostSession(&app, (&app).agent(), carried);
-
-    const fresh = &app.agent().session_persistence.js_host_session.?.state;
-    try std.testing.expect(!std.mem.eql(u8, previous_id, fresh.id));
-    try std.testing.expectEqualStrings("resumed/model", fresh.preferences.model);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), fresh.preferences.effort);
-    try std.testing.expectEqualStrings("resumed/model", app.agent().session_persistence.session_preferences.?.model);
-}
-
-test "js-host snapshot commits keep activeSessionId memory stable across a turn" {
-    const alloc = std.testing.allocator;
-    var fake = FakeJsHostSessionStore{};
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, "/workspace");
-    defer app.deinit();
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        (&app).agent(),
-        .gateway,
-        "test/model",
-        .user_global,
-        "test/model",
-        .auto,
-        false,
-        true,
-        false,
-        null,
-        null,
-        null,
-        null,
-    );
-    app.agent().session_persistence.js_host_store = fake.store();
-    try Runtime(TestApp).beginFreshJsHostSession(&app, (&app).agent(), null);
-
-    // Borrowed at turn start by `lifecycleContext` and held across mid-turn commits.
-    const borrowed = Runtime(TestApp).activeSessionId((&app).agent()).?;
-    const expected = try alloc.dupe(u8, borrowed);
-    defer alloc.free(expected);
-
-    Runtime(TestApp).commitJsHostSnapshotEnabled(&app, (&app).agent(), "turn_piece", .keep);
-    const after_snapshot = Runtime(TestApp).activeSessionId((&app).agent()).?;
-    try std.testing.expectEqual(borrowed.ptr, after_snapshot.ptr);
-    try std.testing.expectEqualStrings(expected, borrowed);
-
-    try Runtime(TestApp).commitContextCompaction(
-        &app,
-        (&app).agent(),
-        .{ .summary = @constCast("summary"), .removed_turn_count = 0, .compaction_count = 1 },
-        null,
-        null,
-    );
-    const after_compaction = Runtime(TestApp).activeSessionId((&app).agent()).?;
-    try std.testing.expectEqual(borrowed.ptr, after_compaction.ptr);
-    try std.testing.expectEqualStrings(expected, borrowed);
-}
-
-test "js-host preference changes snapshot the updated session preferences" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var fake = FakeJsHostSessionStore{};
-    defer fake.deinit(alloc);
-    var app = try TestApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try Runtime(TestApp).configureStartupPreferences(
-        &app,
-        (&app).agent(),
-        .gateway,
-        "fresh/model",
-        .user_global,
-        "fresh/model",
-        .auto,
-        false,
-        true,
-        false,
-        null,
-        null,
-        null,
-        null,
-    );
-    app.agent().session_persistence.js_host_store = fake.store();
-    try Runtime(TestApp).beginFreshJsHostSession(&app, (&app).agent(), null);
-
-    var result = Runtime(TestApp).commitRuntimePreferences(&app, (&app).agent(), .{
-        .model = "browser/model",
-        .effort = types.ReasoningEffort.literal("high"),
-        .fast_mode = true,
-    });
-    defer result.deinit(alloc);
-    Runtime(TestApp).commitJsHostSnapshotEnabled(&app, (&app).agent(), "preferences", .keep);
-
-    try std.testing.expect(result.session_error == null);
-    try std.testing.expectEqual(@as(usize, 1), fake.commit_count);
-    try std.testing.expectEqualStrings("browser/model", fake.committed_state.?.preferences.model);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), fake.committed_state.?.preferences.effort);
-    try std.testing.expect(fake.committed_state.?.preferences.fast_mode);
 }
 
 test "a preference commit whose model is the agent's own saved model saves it to settings too" {
@@ -20609,43 +19615,6 @@ test "a prompts notice that cannot be written traces every group, the ones that 
     try std.testing.expect(std.mem.find(u8, trace, "unstarted prompt notice dropped kind=semantic_notice size=1 prompts=1 back_queued=0 here_queued=2 gone_queued=3 unsaved_queued=0 unconfirmed=0 subagent_unconfirmed=0 subagent_queued=0 queued=0 err=InjectedNoticeFailure") != null);
 }
 
-/// Queues a prompt the session log keeps and one it does not, runs the switch's cancellation, which clears the
-/// queue, then ends the switch as it opened a session or as it failed, and checks its one notice.
-fn expectSwitchQueuedNotice(comptime profile: runtime_profile.Profile, expected: []const u8) !void {
-    const App = QueuedNoticeApp(profile);
-    const alloc = std.heap.c_allocator;
-    var app: App = .{};
-    defer app.pacer.deinit(app.alloc);
-    defer app.agent().worker.deinit(alloc);
-    defer {
-        for (app.notices.items) |body| std.testing.allocator.free(body);
-        app.notices.deinit(std.testing.allocator);
-    }
-    for ([_]?u64{ 7, null }, 0..) |input_id, index| {
-        try app.agent().worker.admitInteractivePrompt(alloc, .{
-            .turn_id = 10 + index,
-            .input_id = input_id,
-            .author = .user,
-            .prompt = try alloc.dupe(u8, "queued"),
-            .images = &.{},
-            .model = try alloc.dupe(u8, "test-model"),
-            .api_key = try alloc.dupe(u8, "test-key"),
-            .permission_mode = .auto,
-            .history = try alloc.alloc(types.HistoryTurn, 0),
-            .grants = try alloc.alloc(types.PermissionGrant, 0),
-        });
-    }
-
-    Runtime(App).beginLiveSessionCancellation(&app, app.agent());
-    try std.testing.expectEqual(@as(usize, 0), app.agent().worker.queuedPromptCount());
-    Runtime(App).noteSwitchDroppedPrompts(&app, app.agent());
-
-    try std.testing.expectEqual(@as(usize, 1), app.notices.items.len);
-    try std.testing.expectEqualStrings(expected, app.notices.items[0]);
-    try std.testing.expectEqual(@as(usize, 0), app.agent().session_persistence.switch_kept_queued_prompts);
-    try std.testing.expectEqual(@as(usize, 0), app.agent().session_persistence.switch_unsaved_queued_prompts);
-}
-
 /// A steer the person typed, as the worker queues it for the running turn; `input_id` when the session log keeps it.
 fn strandedSteerPrompt(alloc: Allocator, input_id: ?u64) !worker_runtime.QueuedPrompt {
     return .{
@@ -20757,25 +19726,10 @@ test "a switch that fails before it left the session leaves the steering in its 
     try expectStrandedSteeringSwitchEnd(runtime_profile.native, null, .failed_in_place, null);
 }
 
-test "on a host with no saved sessions, a switch that fails after it cleared the conversation names the steering it stranded" {
-    // As fx-term.wasm, where a fresh session's start can fail after the clear (`beginFreshJsHostSession`).
-    try expectStrandedSteeringSwitchEnd(runtime_profile.wasm, null, .failed_after_wipe, "1 queued prompt was not sent. It was not saved, so it cannot come back. 1 prompt may not have reached the model. It was not saved, so it cannot come back.");
-}
-
-test "on a host with no saved sessions, a switch that fails before it cleared the conversation leaves the steering there" {
-    try expectStrandedSteeringSwitchEnd(runtime_profile.wasm, null, .failed_in_place, null);
-}
-
 test "a switch names the steering an unsaved session's cancelled turn left, and leaves none for the next session" {
     try expectSwitchStrandedSteeringNotice(null, "1 queued prompt was not sent. It was not saved, so it cannot come back. 1 prompt may not have reached the model. It was not saved, so it cannot come back.");
     // The saved session keeps both in its cancelled turn, which comes back with it, as at the exit.
     try expectSwitchStrandedSteeringNotice(7, null);
-}
-
-test "a switch promises back only the queued prompts its session log keeps, and on a host with no saved sessions none" {
-    try expectSwitchQueuedNotice(runtime_profile.native, "1 queued prompt was not sent. It comes back when you reopen the session you left. 1 more queued prompt was not sent. It was not saved, so it cannot come back.");
-    // As fx-term.wasm, which keeps no session.
-    try expectSwitchQueuedNotice(runtime_profile.wasm, "2 queued prompts were not sent. They were not saved, so they cannot come back.");
 }
 
 /// Opens a real session for `app`, records two accepted inputs, queues them in the root agent's worker as the
