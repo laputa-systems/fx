@@ -133,7 +133,7 @@ Paths in this table are relative to `src/`.
 | Providers | `gateway/` owns transport and provider differences. Ask `CapabilityResolver.answered()` in `core/gateway/gateway_provider.zig` about catalog state. Apply `GatewayRouting` in `core/config/model_capabilities.zig` rather than setting request routing by hand. |
 | MCP | `mcp/` is the engine, dependent only on `std` and itself. Inject services through `mcp/host.zig`. `core/mcp_host/` connects it to fx. Shared types, config, schema checks, search, and naming belong in `core/mcp/`. |
 | Hooks and pure helpers | `hooks/` receives services through `host.zig` and uses `core/regex/` for matching. Keep regex matching allocation-free and `core/images/image_fit/` independent of the host. `core/mods/store.zig`, `pins.zig`, and `manifest.zig` build independently of the app. |
-| ACP and SDK | `acp/` owns the JSON-RPC server. `wasm_core_main.zig` and `napi_core_main.zig` must not import `ui/` or `core/app/`, even indirectly. `wasm_term_main.zig` is the terminal app. Put shared engine code under `core/`, outside `core/app/`. |
+| ACP | `acp/` owns the JSON-RPC server. Put shared engine code under `core/`, outside `core/app/`. |
 
 ### Process and network lifetime
 
