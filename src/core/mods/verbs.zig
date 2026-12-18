@@ -340,7 +340,7 @@ test "a batch update writes a mod's stderr line before the next mod's result lin
     // beta changes only its version, so its result line goes to stdout after alpha's stderr line.
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "alpha/mod.json",
-        .data = "{\"name\":\"alpha\",\"version\":\"1.1.0\",\"description\":\"Alpha\",\"providers\":{\"alpha\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}}",
+        .data = "{\"name\":\"alpha\",\"version\":\"1.1.0\",\"description\":\"Alpha\",\"providers\":{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}}",
     });
     try tmp.dir.writeFile(io_mod.getIo(), .{ .sub_path = "beta/mod.json", .data = "{\"name\":\"beta\",\"version\":\"2.0.0\",\"description\":\"Beta\"}" });
 
@@ -1874,8 +1874,8 @@ test "mods verbs exercise cli and shell add preview, list, show, on/off, update,
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "src/mod.json",
         .data = "{\"name\":\"glm\",\"version\":\"1.0.0\",\"description\":\"Coding plan\",\"providers\":{" ++
-            "\"glm\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/auth\",\"--ok\"]},\"headers\":{\"X-Team\":{\"env\":\"GLM_TEAM\"}}}," ++
-            "\"glm-key\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"GLM_API_KEY\"}}}}",
+            "\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/auth\",\"--ok\"]},\"headers\":{\"X-Team\":{\"env\":\"GLM_TEAM\"}}}," ++
+            "\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"GLM_API_KEY\"}}}}",
     });
 
     var out: std.ArrayList(u8) = .empty;
@@ -2244,7 +2244,7 @@ test "mods update confirmation paths cover no-tty, tty yes/no, --yes, batch skip
 
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "alpha/mod.json",
-        .data = "{\"name\":\"alpha\",\"version\":\"1.0.0\",\"providers\":{\"p\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://a.example/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/a\"]}}}}",
+        .data = "{\"name\":\"alpha\",\"version\":\"1.0.0\",\"providers\":{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/a\"]}}}}",
     });
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "beta/mod.json",
@@ -2263,7 +2263,7 @@ test "mods update confirmation paths cover no-tty, tty yes/no, --yes, batch skip
     // Change alpha's command and bump beta's version only.
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "alpha/mod.json",
-        .data = "{\"name\":\"alpha\",\"version\":\"2.0.0\",\"providers\":{\"p\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://a.example/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/b\"]}}}}",
+        .data = "{\"name\":\"alpha\",\"version\":\"2.0.0\",\"providers\":{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/b\"]}}}}",
     });
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "beta/mod.json",
@@ -2316,7 +2316,7 @@ test "mods update confirmation paths cover no-tty, tty yes/no, --yes, batch skip
     // 6. CLI `--yes` skips prompt even when command changes again.
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "alpha/mod.json",
-        .data = "{\"name\":\"alpha\",\"version\":\"3.0.0\",\"providers\":{\"p\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://a.example/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/c\"]}}}}",
+        .data = "{\"name\":\"alpha\",\"version\":\"3.0.0\",\"providers\":{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/c\"]}}}}",
     });
     out.clearRetainingCapacity();
     err.clearRetainingCapacity();
