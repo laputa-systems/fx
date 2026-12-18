@@ -445,14 +445,17 @@ pub fn resolveForProvider(
         defer registry.deinit(alloc);
         const bound = try provider.bind(registry);
         const definition = registry.get(bound.label()).?;
-        return switch (definition.auth) {
-            .none => .{ .credential = .{ .token = try alloc.dupe(u8, ""), .source = .configured } },
-            .bearer => |env| .{ .credential = try loadEnvCredential(alloc, env, .configured) },
+        var held: ?Credential = switch (definition.auth) {
+            .none => .{ .token = try alloc.dupe(u8, ""), .source = .configured },
+            .bearer => |env| try loadEnvCredential(alloc, env, .configured),
             .bearer_file => return error.InvalidAuth,
             // Startup never runs the helper (RULES.md R2.2); the transport asks
             // `command_auth` at request time.
-            .command => .{ .credential = .{ .token = try alloc.dupe(u8, ""), .source = .configured } },
+            .command => .{ .token = try alloc.dupe(u8, ""), .source = .configured },
         };
+        errdefer if (held) |*credential| credential.deinit(alloc);
+        if (held) |*credential| credential.account_id = try alloc.dupe(u8, definition.id);
+        return .{ .credential = held };
     }
     return .{ .failure = .{ .source = .configured, .err = error.FleetProviderUnavailable } };
 }

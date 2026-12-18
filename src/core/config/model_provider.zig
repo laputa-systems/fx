@@ -106,9 +106,7 @@ pub const ProviderId = union(enum) {
     /// A name from a flag or settings that has no definition is unknown; a
     /// saved session's bound name whose definition is gone was removed.
     pub fn bind(self: ProviderId, registry: configured_provider.Registry) (error{ UnknownConfiguredProvider, ConfiguredProviderChanged, ConfiguredProviderRemoved } || fleet_profile.AdmissionError)!ProviderId {
-        if (self != .configured) {
-            return error.FleetProviderUnavailable;
-        }
+        if (!self.admitted()) return error.FleetProviderUnavailable;
         const definition = registry.get(self.label()) orelse {
             return if (self.configured.binding != null) error.ConfiguredProviderRemoved else error.UnknownConfiguredProvider;
         };
@@ -120,6 +118,12 @@ pub const ProviderId = union(enum) {
         var bound = self;
         bound.configured.binding = binding;
         return bound;
+    }
+
+    /// Whether the name is one of the connections this build profile admits.
+    /// Any other name, saved or typed, is not a connection of this build.
+    pub fn admitted(self: ProviderId) bool {
+        return self == .configured and fleet_profile.approvedConfiguredId(self.label());
     }
 
     pub fn same_authority(self: ProviderId, other: ProviderId) bool {
@@ -228,16 +232,42 @@ test "a host that manages provider routes manages every route but Gateway" {
     try std.testing.expect(!hostManagesRoute(.gateway, false));
 }
 
-pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSource) bool {
+/// Whether `source` is the kind of credential `provider` takes. It does not
+/// say whose key it is: use `authorizesCredential` before a credential is held
+/// or sent.
+pub fn servesSource(provider: ProviderId, source: ?types.CredentialSource) bool {
     const selected = source orelse return false;
     return provider == .configured and selected == .configured;
 }
 
+/// A configured connection's credential names the connection it was resolved
+/// for as its account (`credentials.resolveForProvider`), so a key read for one
+/// connection never authorizes another.
+pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSource, account_id: ?[]const u8) bool {
+    const selected = source orelse return false;
+    if (provider != .configured or selected != .configured) return false;
+    const resolved_for = account_id orelse return false;
+    return std.mem.eql(u8, resolved_for, provider.label());
+}
+
 test "a configured provider authorizes only its own credential origin" {
     const configured = parse("opencode-go").?;
-    try std.testing.expect(authorizesCredential(configured, .configured));
-    try std.testing.expect(!authorizesCredential(configured, .host_managed));
-    try std.testing.expect(!authorizesCredential(configured, null));
+    try std.testing.expect(authorizesCredential(configured, .configured, "opencode-go"));
+    try std.testing.expect(!authorizesCredential(configured, .host_managed, "opencode-go"));
+    try std.testing.expect(!authorizesCredential(configured, null, "opencode-go"));
+    try std.testing.expect(!authorizesCredential(configured, .configured, null));
+}
+
+test "a key resolved for one connection never authorizes another" {
+    const opencode_go = parse("opencode-go").?;
+    const openrouter = parse("openrouter").?;
+    const omlx = parse("omlx").?;
+    try std.testing.expect(authorizesCredential(openrouter, .configured, "openrouter"));
+    try std.testing.expect(!authorizesCredential(openrouter, .configured, "opencode-go"));
+    try std.testing.expect(!authorizesCredential(opencode_go, .configured, "openrouter"));
+    try std.testing.expect(!authorizesCredential(omlx, .configured, "openrouter"));
+    try std.testing.expect(!authorizesCredential(openrouter, .configured, "OpenRouter"));
+    try std.testing.expect(!authorizesCredential(openrouter, .configured, ""));
 }
 
 test "configured provider identity serializes its binding and rejects rebinding" {
@@ -261,8 +291,8 @@ test "configured provider identity serializes its binding and rejects rebinding"
     defer empty.deinit(alloc);
     try std.testing.expectError(error.ConfiguredProviderRemoved, bound.bind(empty));
     try std.testing.expectError(error.UnknownConfiguredProvider, unbound.bind(empty));
-    try std.testing.expect(!authorizesCredential(.gateway, .configured));
-    try std.testing.expect(!authorizesCredential(bound, .host_managed));
+    try std.testing.expect(!authorizesCredential(.gateway, .configured, null));
+    try std.testing.expect(!authorizesCredential(bound, .host_managed, null));
 }
 
 test "provider equality compares names and name keys stay name-only" {
@@ -303,25 +333,26 @@ test "fleet profile binds only approved configured connections and refuses saved
         const saved = try parse_saved(.{ .string = id });
         const bound = try saved.bind(registry);
         try std.testing.expectEqualStrings(id, bound.label());
-        try std.testing.expect(authorizesCredential(bound, .configured));
+        try std.testing.expect(authorizesCredential(bound, .configured, id));
     }
     const hex_binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |id| {
         const saved = try parse_saved(.{ .string = id });
         try std.testing.expect(saved == .configured);
-        try std.testing.expectError(error.UnknownConfiguredProvider, saved.bind(registry));
+        try std.testing.expect(!saved.admitted());
+        try std.testing.expectError(error.FleetProviderUnavailable, saved.bind(registry));
         const saved_json = try alloc.print("{{\"name\":\"{s}\",\"binding\":\"{s}\"}}", .{ id, hex_binding });
         defer alloc.free(saved_json);
         var parsed = try std.json.parseFromSlice(ProviderId, alloc, saved_json, .{});
         defer parsed.deinit();
         try std.testing.expect(parsed.value == .configured);
         try std.testing.expectEqualStrings(id, parsed.value.label());
-        try std.testing.expectError(error.ConfiguredProviderRemoved, parsed.value.bind(registry));
+        try std.testing.expectError(error.FleetProviderUnavailable, parsed.value.bind(registry));
     }
-    try std.testing.expect(!authorizesCredential(.gateway, .ai_gateway_api_key));
-    try std.testing.expect(!authorizesCredential(.codex, .chatgpt_subscription));
-    try std.testing.expect(!authorizesCredential(.grok, .grok_subscription));
-    try std.testing.expect(!authorizesCredential(.google, .gemini_api_key));
+    try std.testing.expect(!authorizesCredential(.gateway, .ai_gateway_api_key, null));
+    try std.testing.expect(!authorizesCredential(.codex, .chatgpt_subscription, null));
+    try std.testing.expect(!authorizesCredential(.grok, .grok_subscription, null));
+    try std.testing.expect(!authorizesCredential(.google, .gemini_api_key, null));
     const configured = parse("openrouter").?;
-    try std.testing.expect(!authorizesCredential(configured, .host_managed));
+    try std.testing.expect(!authorizesCredential(configured, .host_managed, null));
 }

@@ -66,7 +66,7 @@ fn reviewGatewayWithStream(
     // AI Gateway gets only a sign-in it takes, even from a caller that
     // skips `Classifier.withProvider` (R4.8). The Jev route below can send
     // the same sign-in through AI Gateway, so the check comes first.
-    if (permission_auto_classifier.refusedSignIn(.gateway, input.credential_source)) |refused| return refused;
+    if (permission_auto_classifier.refusedSignIn(.gateway, input.credential_source, input.account_id)) |refused| return refused;
     // The review_model setting (or FX_REVIEW_MODEL) overrides the reviewer
     // model. typesafeai/jev selects the TypeSafe System One reviewer; any
     // other value stays on this gateway chat path with that model id. Every

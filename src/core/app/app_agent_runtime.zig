@@ -2046,7 +2046,7 @@ pub fn Runtime(comptime App: type) type {
             var credential: ?credentials.Credential = null;
             errdefer if (credential) |*value| value.deinit(alloc);
             if (admission.provider == .configured or
-                !model_provider.authorizesCredential(admission.provider, base_context.credential_source))
+                !model_provider.servesSource(admission.provider, base_context.credential_source))
             {
                 // A child run's cancel ends its refresh before the refresh sends.
                 // The own-turn path has no cancel in reach, so it keeps the raw transport.
@@ -4090,6 +4090,7 @@ test "manual compaction worker call commits a checkpoint without a continuation"
         .api_key = try alloc.dupe(u8, "api-key"),
         .provider = model_provider.parse("omlx").?,
         .credential_source = .configured,
+        .account_id = try alloc.dupe(u8, "omlx"),
         .history = try alloc.alloc(types.HistoryTurn, 2),
     };
     defer worker_runtime.freeContextCompactionTask(alloc, job);
@@ -4245,6 +4246,7 @@ test "a manual compaction summarizes the one turn fx's summary kept with reasoni
         .model = try alloc.dupe(u8, "test-model"),
         .api_key = try alloc.dupe(u8, "api-key"),
         .credential_source = .configured,
+        .account_id = try alloc.dupe(u8, "omlx"),
         .history = try alloc.alloc(types.HistoryTurn, 2),
     };
     defer worker_runtime.freeContextCompactionTask(alloc, job);

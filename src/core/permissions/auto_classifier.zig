@@ -1309,7 +1309,7 @@ test "a completed review records its usage with provider source and receipt" {
             .pending_assistant = .{ .role = .assistant },
             .target_call_id = "call_review",
             .origin = .root,
-            .credential = .{ .direct = .{ .source = .configured } },
+            .credential = .{ .direct = .{ .source = .configured, .account_id = "omlx" } },
         },
         .targets = &.{},
         .action = .{ .tool = .{ .tool_name = "read_file", .arguments_json = "{}" } },
@@ -2024,7 +2024,7 @@ pub const Classifier = struct {
     /// unavailable before any request (R4.2, R4.8).
     pub fn withProvider(owner: model_provider.ProviderId, reviewer: Provider, provider_input: ProviderInput) Classifier {
         return .{
-            .provider = if (model_provider.authorizesCredential(owner, provider_input.credential_source))
+            .provider = if (model_provider.authorizesCredential(owner, provider_input.credential_source, provider_input.account_id))
                 reviewer
             else
                 sign_in_not_for_provider_reviewer,
@@ -2085,8 +2085,8 @@ pub const Classifier = struct {
 /// not take: unavailable, which never approves (R4.2), and sent nowhere
 /// (R4.8). Null when `owner` takes `source`. A reviewer calls this before
 /// any request, so a caller that skips `Classifier.withProvider` is held too.
-pub fn refusedSignIn(owner: model_provider.ProviderId, source: ?types.CredentialSource) ?ParseOutcome {
-    if (model_provider.authorizesCredential(owner, source)) return null;
+pub fn refusedSignIn(owner: model_provider.ProviderId, source: ?types.CredentialSource, account_id: ?[]const u8) ?ParseOutcome {
+    if (model_provider.authorizesCredential(owner, source, account_id)) return null;
     return refuseSignIn(source);
 }
 
@@ -3075,6 +3075,7 @@ test "automatic reviewer classifier routes through the registered provider" {
     }, .{
         .credential = "test-key",
         .credential_source = .configured,
+        .account_id = "omlx",
         .tenant = "team_1",
         .endpoint = "https://example.test/chat",
     });
@@ -3133,8 +3134,8 @@ test "a classifier never hands its reviewer a sign-in the reviewer's provider do
     defer registry.deinit(alloc);
     const keyless = try model_provider.parse("omlx").?.bind(registry);
     const accepted = [_]struct { owner: model_provider.ProviderId, input: ProviderInput }{
-        .{ .owner = keyless, .input = .{ .credential_source = .configured } },
-        .{ .owner = keyless, .input = .{ .credential = "tok_test_123", .credential_source = .configured } },
+        .{ .owner = keyless, .input = .{ .credential_source = .configured, .account_id = "omlx" } },
+        .{ .owner = keyless, .input = .{ .credential = "tok_test_123", .credential_source = .configured, .account_id = "omlx" } },
     };
     for (accepted, 1..) |case, expected_calls| {
         const outcome = try Classifier.withProvider(case.owner, reviewer.provider(), case.input).review(alloc, signInTestRequest());
@@ -7262,10 +7263,12 @@ test "command environment evidence keeps its lines on fuzzed shells" {
 
 
 test "fleet profile refuses every built-in reviewer owner and admits a configured owner" {
-    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.gateway, .ai_gateway_api_key).?);
-    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.codex, .chatgpt_subscription).?);
-    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.grok, .grok_subscription).?);
-    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.google, .gemini_api_key).?);
+    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.gateway, .ai_gateway_api_key, null).?);
+    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.codex, .chatgpt_subscription, null).?);
+    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.grok, .grok_subscription, null).?);
+    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.google, .gemini_api_key, null).?);
     const configured = model_provider.parse("openrouter").?;
-    try std.testing.expect(refusedSignIn(configured, .configured) == null);
+    try std.testing.expect(refusedSignIn(configured, .configured, "openrouter") == null);
+    try std.testing.expect(refusedSignIn(configured, .configured, "opencode-go") != null);
+    try std.testing.expect(refusedSignIn(configured, .configured, null) != null);
 }

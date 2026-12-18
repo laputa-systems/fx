@@ -553,7 +553,7 @@ fn credentialMatchesProvider(
     source: ?types.CredentialSource,
     provider: model_provider.ProviderId,
 ) bool {
-    return model_provider.authorizesCredential(provider, source);
+    return model_provider.servesSource(provider, source);
 }
 
 pub fn missingCredentialMessage(provider: model_provider.ProviderId) []const u8 {
@@ -737,12 +737,14 @@ fn liveCredentialFits(state: *ServerState, provider: model_provider.ProviderId) 
             .source = active.credential_source,
             .token = active.api_key,
             .refresh_after_ms = active.credential_refresh_after_ms,
+            .account_id = active.account_id,
         }, provider, now_ms)) return true;
     }
     return credentialFits(.{
         .source = state.credential_source,
         .token = state.api_key,
         .refresh_after_ms = state.credential_refresh_after_ms,
+        .account_id = state.account_id,
     }, provider, now_ms);
 }
 
@@ -767,7 +769,7 @@ fn makeCredentialForRoute(
         provider,
         if (provider == .gateway)
             state.gateway_source_preference
-        else if (model_provider.authorizesCredential(provider, in_use_source))
+        else if (model_provider.servesSource(provider, in_use_source))
             in_use_source
         else
             null,
@@ -2929,7 +2931,7 @@ fn handleInitialize(state: *ServerState, alloc: Allocator, msg: *jsonrpc.Message
         const found: ?*credentials.Credential = if (startup_credential_is_final)
             &startup_credential.?
         else routed: {
-            const preferred = if (model_provider.authorizesCredential(state.provider, startup.credential_source_preference))
+            const preferred = if (model_provider.servesSource(state.provider, startup.credential_source_preference))
                 startup.credential_source_preference
             else
                 null;
@@ -3813,8 +3815,11 @@ fn handleSetConfigOption(state: *ServerState, alloc: Allocator, msg: *jsonrpc.Me
                 .code = ErrorCode.invalid_params,
                 .message = "Invalid provider",
             });
-        const target = parsed_provider.bind(state.configured_providers) catch
-            return state.writer.writeError(alloc, msg.id, .{ .code = ErrorCode.invalid_params, .message = "Unknown or changed configured provider" });
+        const target = parsed_provider.bind(state.configured_providers) catch |err|
+            return state.writer.writeError(alloc, msg.id, .{
+                .code = ErrorCode.invalid_params,
+                .message = config_runtime.modelNotSelectedMessage(err) orelse "Unknown or changed configured provider",
+            });
         const session = if (state.active_session) |*active| active else return state.writer.writeError(alloc, msg.id, .{
             .code = ErrorCode.invalid_request,
             .message = "No active session",
@@ -3842,7 +3847,7 @@ fn handleSetConfigOption(state: *ServerState, alloc: Allocator, msg: *jsonrpc.Me
                     return state.writer.writeError(alloc, msg.id, missingSignInError(target));
             };
             defer if (staged_credential) |*credential| credential.deinit(alloc);
-            if (staged_credential) |credential| if (!model_provider.authorizesCredential(target, credential.source)) {
+            if (staged_credential) |credential| if (!model_provider.authorizesCredential(target, credential.source, credential.account_id)) {
                 return state.writer.writeError(alloc, msg.id, .{
                     .code = ErrorCode.invalid_request,
                     .message = "Credential cannot authorize the selected provider",
@@ -6684,7 +6689,7 @@ test "ACP setConfigOption provider refuses a retired provider before any change"
         defer alloc.free(params);
         var msg = jsonrpc.Message{ .id = .{ .integer = 7 }, .method = "session/set_config_option", .params_raw = params };
         try handleSetConfigOption(&state, alloc, &msg);
-        try std.testing.expect(std.mem.find(u8, capture.buf.items, "Unknown or changed configured provider") != null);
+        try std.testing.expect(std.mem.find(u8, capture.buf.items, "this build profile admits only configured") != null);
         try std.testing.expect(state.active_session.?.provider.eql(try test_providers.omlxBound()));
         try std.testing.expectEqualStrings("test-model", state.active_session.?.model);
     }

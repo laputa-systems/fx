@@ -2647,13 +2647,13 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         ctx.model_catalog_access = .host_managed;
     } else {
         const startup_credential_is_final = if (startup.credential) |credential|
-            startup.provider.same_authority(ctx.provider) and model_provider.authorizesCredential(ctx.provider, credential.source)
+            startup.provider.same_authority(ctx.provider) and model_provider.authorizesCredential(ctx.provider, credential.source, credential.account_id)
         else
             false;
         const credential: *const credentials.Credential = if (startup_credential_is_final)
             &startup.credential.?
         else routed: {
-            const preferred_source = if (model_provider.authorizesCredential(ctx.provider, startup.credential_source_preference))
+            const preferred_source = if (model_provider.servesSource(ctx.provider, startup.credential_source_preference))
                 startup.credential_source_preference
             else
                 null;
@@ -6786,6 +6786,7 @@ fn testPresentKeyStartup(alloc: Allocator, _: oauth_transport.Provider, _: host.
     state.credential = .{
         .token = try alloc.dupe(u8, ""),
         .source = .configured,
+        .account_id = try alloc.dupe(u8, "omlx"),
     };
     state.selected_model = try alloc.dupe(u8, default_model);
     state.context_enabled = true;
@@ -7513,6 +7514,7 @@ test "fx ask never hands a safety review a sign-in the reviewer's provider does 
     );
     try std.testing.expectEqual(@as(usize, 0), Reviewer.calls);
     ctx.credential_source = .configured;
+    ctx.account_id = "omlx";
     try std.testing.expect(try ctx.admissionAutoClassifier().review(alloc, request) == .evidence_incomplete);
     try std.testing.expectEqual(@as(usize, 1), Reviewer.calls);
 }
@@ -7696,7 +7698,7 @@ test "parse options accepts a per-run provider and the last one wins" {
 
     var retired = try parseOptionsWithStdin(alloc, &.{ "--provider", "codex", "hello" }, .tty);
     defer retired.deinit(alloc);
-    try std.testing.expectError(error.UnknownConfiguredProvider, retired.agent.provider.?.bind(.{ .definitions = &test_definitions }));
+    try std.testing.expectError(error.FleetProviderUnavailable, retired.agent.provider.?.bind(.{ .definitions = &test_definitions }));
 
     var defaulted = try parseOptionsWithStdin(alloc, &.{"hello"}, .tty);
     defer defaulted.deinit(alloc);
@@ -8470,6 +8472,7 @@ test "fx ask automatic review observes worker cancellation" {
     // The connection's own credential, so the review reaches its reviewer.
     ctx.provider = testProvider();
     ctx.credential_source = .configured;
+    ctx.account_id = "omlx";
     ctx.worker.worker_cancel_requested.store(true, .seq_cst);
 
     const call: ToolCall = .{

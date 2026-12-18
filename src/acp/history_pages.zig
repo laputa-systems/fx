@@ -1267,7 +1267,7 @@ test "a page cut from a stopped turn stays as the load saw it when a later turn 
     const id = blk: {
         var model = "m".*;
         const s = try Session.create(testing.allocator, &state.sessions_v2.?, workspace, .acp, .{
-            .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+            .preferences = .{ .provider = try test_providers.omlxBound(), .model = &model, .effort = .auto, .fast_mode = false },
             .language = language,
             .permission_state = .{},
         });
@@ -1425,7 +1425,7 @@ test "a paged load posts the owed reports a whole load posts, and they change no
     const id = blk: {
         var model = "m".*;
         const s = try Session.create(testing.allocator, &state.sessions_v2.?, workspace, .acp, .{
-            .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+            .preferences = .{ .provider = try test_providers.omlxBound(), .model = &model, .effort = .auto, .fast_mode = false },
             .language = language,
             .permission_state = .{},
         });
@@ -1501,7 +1501,7 @@ test "a paged load of a chat an older fx snapshotted reads its whole log twice t
     const id = blk: {
         var model = "m".*;
         const s = try Session.create(testing.allocator, &state.sessions_v2.?, workspace, .acp, .{
-            .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+            .preferences = .{ .provider = try test_providers.omlxBound(), .model = &model, .effort = .auto, .fast_mode = false },
             .language = language,
             .permission_state = .{},
         });

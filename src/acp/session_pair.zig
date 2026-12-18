@@ -84,7 +84,7 @@ pub const Choice = struct {
 pub fn choose(in: Inputs) config_runtime.ModelSelectionError!Choice {
     const run_provider: ?ProviderId = if (in.run_provider) |value| value.id else null;
     const provider = run_provider orelse if (in.saved) |pair| pair.provider else in.initialize_provider;
-    if (provider != .configured) return error.FleetProviderUnavailable;
+    if (!provider.admitted()) return error.FleetProviderUnavailable;
     const model = try chooseModel(in, provider, run_provider);
     if (in.saved != null) return .{ .provider = provider, .model = model, .seed_model = null, .flag_provider_model = null };
     const flag_provider: ?ProviderId = if (in.run_provider) |value| (if (value.origin == .flag) value.id else null) else null;
@@ -233,6 +233,12 @@ fn omlx() ProviderId {
     return model_provider.parse("omlx").?;
 }
 
+fn decoded(comptime json: []const u8) ProviderId {
+    const parsed = std.json.parseFromSlice(ProviderId, testing.allocator, json, .{}) catch unreachable;
+    defer parsed.deinit();
+    return parsed.value;
+}
+
 fn remote() ProviderId {
     return model_provider.parse("openrouter").?;
 }
@@ -266,9 +272,11 @@ test "the session pair rule, row by row" {
         .{ .name = "R2 --provider names a connection the workspace has no model for", .initialize_provider = omlx(), .run_provider = .{ .id = remote(), .origin = .flag }, .expect = .{ .refused = error.ConfiguredModelNotSelected } },
         .{ .name = "X4 a saved no model with none for its provider", .initialize_provider = omlx(), .saved = .{ .provider = local(), .model = no_model }, .expect = .{ .refused = error.ConfiguredModelNotSelected } },
         // A retired provider is refused whoever names it, before anything runs.
-        .{ .name = "X5 a saved session on a retired provider", .initialize_provider = omlx(), .saved = .{ .provider = .gateway, .model = "saved-model" }, .expect = .{ .refused = error.FleetProviderUnavailable } },
-        .{ .name = "X6 --provider names a retired provider", .initialize_provider = omlx(), .run_provider = .{ .id = .codex, .origin = .flag }, .models = &.{.{ omlx(), "w-omlx" }}, .expect = .{ .refused = error.FleetProviderUnavailable } },
-        .{ .name = "X7 initialize's provider is a retired one", .initialize_provider = .grok, .expect = .{ .refused = error.FleetProviderUnavailable } },
+        .{ .name = "X5 a saved session on a retired provider", .initialize_provider = omlx(), .saved = .{ .provider = decoded("\"gateway\""), .model = "saved-model" }, .expect = .{ .refused = error.FleetProviderUnavailable } },
+        .{ .name = "X5b a saved bound session on a retired provider", .initialize_provider = omlx(), .saved = .{ .provider = decoded("{\"name\":\"gateway\",\"binding\":\"0000000000000000000000000000000000000000000000000000000000000000\"}"), .model = "saved-model" }, .expect = .{ .refused = error.FleetProviderUnavailable } },
+        .{ .name = "X6 --provider names a retired provider", .initialize_provider = omlx(), .run_provider = .{ .id = decoded("\"codex\""), .origin = .flag }, .models = &.{.{ omlx(), "w-omlx" }}, .expect = .{ .refused = error.FleetProviderUnavailable } },
+        .{ .name = "X7 initialize's provider is a retired one", .initialize_provider = decoded("\"grok\""), .expect = .{ .refused = error.FleetProviderUnavailable } },
+        .{ .name = "X8 a saved session on an unapproved connection", .initialize_provider = omlx(), .saved = .{ .provider = decoded("\"local\""), .model = "saved-model" }, .expect = .{ .refused = error.FleetProviderUnavailable } },
         // Speed flags: each sets the speed of every new session.
         speedRow("S1 --no-fast, launch workspace", .no_fast, .launch, standard),
         speedRow("S2 --no-fast, other workspace's own model", .no_fast, .other, standard),

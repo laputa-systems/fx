@@ -199,6 +199,8 @@ fn commandConnection(definition: *const definitions.Definition) command_auth.Con
 /// credential fails on that and not on what the body would have held.
 pub fn tokenOf(definition: *const definitions.Definition, request: streams.ModelRequest) !?[]const u8 {
     if (request.credential.credentialSource() != .configured) return error.ConfiguredProviderCredentialRequired;
+    const resolved_for = request.credential.accountId() orelse return error.ConfiguredProviderCredentialMismatch;
+    if (!std.mem.eql(u8, resolved_for, definition.id)) return error.ConfiguredProviderCredentialMismatch;
     const token = request.credential.secret();
     if (token) |value| {
         if (value.len > max_secret_bytes) return error.InvalidConfiguredProviderCredential;
@@ -872,7 +874,7 @@ fn sendTestRequestWith(
     var admission = TestAdmission{};
     var ctx: u8 = 0;
     const request: streams.ModelRequest = .{
-        .credential = .{ .direct = .{ .secret_bytes = key, .source = .configured } },
+        .credential = .{ .direct = .{ .secret_bytes = key, .source = .configured, .account_id = definition.id } },
         .model = "m",
         .retry_count = 1,
         .messages = &.{},
@@ -889,6 +891,43 @@ fn sendTestRequestWith(
     const res = try send(alloc, definition, request, "{}", consume);
     try std.testing.expectEqual(@as(usize, 1), admission.calls);
     return res;
+}
+
+test "a key resolved for one connection is refused by every other before anything is sent" {
+    const alloc = std.testing.allocator;
+    var registry = try definitions.Registry.parse_json(alloc,
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"bearer","env":"GO_KEY"}},
+        \\ "openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"bearer","env":"ROUTER_KEY"}}}
+    );
+    defer registry.deinit(alloc);
+    const opencode_go = registry.get("opencode-go").?;
+    const openrouter = registry.get("openrouter").?;
+    var cancel = std.atomic.Value(bool).init(false);
+    var delivery = streams.DeliveryCertainty.init();
+    var evidence = streams.AttemptEvidence{};
+    var admission = TestAdmission{};
+    var ctx: u8 = 0;
+    var request: streams.ModelRequest = .{
+        .credential = .{ .direct = .{ .secret_bytes = "go-key", .source = .configured, .account_id = "opencode-go" } },
+        .model = "m",
+        .retry_count = 1,
+        .messages = &.{},
+        .tool_choice = .none,
+        .provider_options = .{},
+        .trace_ctx = .{},
+        .content_capture_limit = 1024,
+        .delivery = &delivery,
+        .attempt_evidence = &evidence,
+        .admission = .{ .context = &admission, .admit_fn = TestAdmission.admit },
+        .events = .{ .context = &ctx, .emit_fn = ignoreTestEvent },
+        .cancel_flag = &cancel,
+    };
+    try std.testing.expectEqualStrings("go-key", (try tokenOf(opencode_go, request)).?);
+    try std.testing.expectError(error.ConfiguredProviderCredentialMismatch, tokenOf(openrouter, request));
+    try std.testing.expectError(error.ConfiguredProviderCredentialMismatch, send(alloc, openrouter, request, "{}", testConsume));
+    try std.testing.expectEqual(@as(usize, 0), admission.calls);
+    request.credential = .{ .direct = .{ .secret_bytes = "go-key", .source = .configured } };
+    try std.testing.expectError(error.ConfiguredProviderCredentialMismatch, tokenOf(opencode_go, request));
 }
 
 /// A reply that the reducer finished as a failure quoting the key, and a

@@ -5381,7 +5381,7 @@ pub fn Runtime(comptime App: type) type {
         ) TitleSpawn {
             const credential = app.auth.gatewayCredential() orelse return .no_sign_in;
             const provider = provider_runtime.providerOf(app, agent);
-            if (!model_provider.authorizesCredential(provider, credential.source)) {
+            if (!model_provider.authorizesCredential(provider, credential.source, credential.account)) {
                 debug_trace.logf("session", "event=title_generation_skipped reason=sign_in_not_for_provider provider={t} source={t} session={s}", .{ provider, credential.source, session_id });
                 return .no_sign_in;
             }

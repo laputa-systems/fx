@@ -98,6 +98,7 @@ pub const CredentialInUse = struct {
     source: ?types.CredentialSource,
     token: []const u8,
     refresh_after_ms: ?i64,
+    account_id: ?[]const u8 = null,
 };
 
 /// The credential for a child's route. ACP gives its main agent's rule
@@ -302,6 +303,7 @@ pub fn run(
             .source = config.tool_context.credential_source,
             .token = config.tool_context.api_key,
             .refresh_after_ms = config.credential_refresh_after_ms,
+            .account_id = config.tool_context.account_id,
         };
         routed_credential = rule.prepare_fn(rule.context, turn.alloc, transport.provider(), admission.provider, copy) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -315,7 +317,7 @@ pub fn run(
                 return error.ProviderFailed;
             },
         };
-    } else if (admission.provider == .configured or !model_provider.authorizesCredential(
+    } else if (admission.provider == .configured or !model_provider.servesSource(
         admission.provider,
         config.tool_context.credential_source,
     )) {
@@ -1896,7 +1898,7 @@ const HostRouteRuleForTest = struct {
         self.calls += 1;
         if (transport.context == self.raw_transport) self.raw_transport_seen = true;
         if (model_provider.hostManagesRoute(provider, true)) return .{ .token = &.{}, .source = .host_managed };
-        if (model_provider.authorizesCredential(provider, copy.source) and copy.token.len > 0) return null;
+        if (model_provider.authorizesCredential(provider, copy.source, copy.account_id) and copy.token.len > 0) return null;
         return error.ProviderCredentialUnavailable;
     }
 };

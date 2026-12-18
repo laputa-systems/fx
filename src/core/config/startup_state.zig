@@ -1037,7 +1037,7 @@ test "loadStartupState starts a configured connection from FX_PROVIDER and FX_MO
     });
     defer retired_env.deinit();
     try std.testing.expectError(
-        error.UnknownConfiguredProvider,
+        error.FleetProviderUnavailable,
         loadStartupStateForWorkspace(alloc, workspace_root, "default/model", 25),
     );
 }
@@ -1077,7 +1077,7 @@ test "loadStartupState seeds a provider without a saved model from the launch --
     try std.testing.expectEqualStrings("omlx", state.provider.label());
     try std.testing.expectEqualStrings("qwen-flag", state.configured_model);
 
-    try std.testing.expectError(error.UnknownConfiguredProvider, loadStartupStateFromOwnedWorkspace(
+    try std.testing.expectError(error.FleetProviderUnavailable, loadStartupStateFromOwnedWorkspace(
         alloc,
         oauth_transport.unavailable_provider,
         host.unavailable_secret_store,
@@ -1131,7 +1131,7 @@ test "loadStartupStatus reports where the selected model came from" {
         });
         defer env.deinit();
         try std.testing.expectError(
-            error.UnknownConfiguredProvider,
+            error.FleetProviderUnavailable,
             loadStartupStatusWithAuthMode(alloc, host.unavailable_secret_store, "default/model", 25, .host_managed),
         );
     }
@@ -1507,7 +1507,7 @@ test "loadStartupState defaults fast mode off and requires bound explicit prefer
     try std.testing.expect(bound_fast.fast_mode);
     try std.testing.expect(bound_fast.fast_mode_model_bound);
 
-    try std.testing.expectError(error.UnknownConfiguredProvider, loadStartupStateForWorkspace(alloc, retired_root, "zai/glm-5.2", 25));
+    try std.testing.expectError(error.FleetProviderUnavailable, loadStartupStateForWorkspace(alloc, retired_root, "zai/glm-5.2", 25));
 }
 
 test "loadStartupState resolves slash menu categories default and explicit false" {

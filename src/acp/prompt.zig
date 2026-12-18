@@ -10463,8 +10463,10 @@ test "ACP manual compaction records each summary request with provider source an
     const omlx = try test_providers.omlxBound();
     state.provider = omlx;
     state.credential_source = .configured;
+    state.account_id = try alloc.dupe(u8, "omlx");
     state.active_session.?.provider = omlx;
     state.active_session.?.credential_source = .configured;
+    state.active_session.?.account_id = state.account_id;
     const session_v2 = try session_adapter.Session.create(alloc, &store, home, .acp, .{
         .preferences = .{ .provider = omlx, .model = @constCast("test-model"), .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),

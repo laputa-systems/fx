@@ -2600,6 +2600,7 @@ pub const PromptFixture = struct {
             .provider = test_providers.omlx,
             .api_key = @constCast("key"),
             .credential_source = .configured,
+            .account_id = @constCast("omlx"),
             .permission_mode = .ask,
             .history = self.history[0..],
             .grants = self.grants[0..],

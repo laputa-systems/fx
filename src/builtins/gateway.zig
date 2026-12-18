@@ -3354,7 +3354,7 @@ fn fetchModelCatalogResponse(
         if (flag.load(.seq_cst)) return error.Cancelled;
     }
     if (access == .authenticated and
-        !model_provider.authorizesCredential(.gateway, access.credentialSource()))
+        !model_provider.servesSource(.gateway, access.credentialSource()))
     {
         return .{ .http_status = .unauthorized };
     }

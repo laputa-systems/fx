@@ -594,7 +594,7 @@ pub fn selectProviderModel(
     run_model: ?[]const u8,
 ) ModelSelectionError!model_provider.ProviderSelection {
     const provider = provider_override orelse settings.provider orelse return error.FleetProviderUnavailable;
-    if (provider != .configured) return error.FleetProviderUnavailable;
+    if (!provider.admitted()) return error.FleetProviderUnavailable;
     return .{ .provider = provider, .model = try settingsModelFor(default_model, &settings.models, provider, run_model) };
 }
 
@@ -608,7 +608,7 @@ pub fn settingsModelFor(
     provider: model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError![]const u8 {
-    if (provider != .configured) return error.FleetProviderUnavailable;
+    if (!provider.admitted()) return error.FleetProviderUnavailable;
     return models.get(provider) orelse run_model orelse error.ConfiguredModelNotSelected;
 }
 
@@ -7488,7 +7488,19 @@ test "fleet profile refuses an unset or built-in provider and admits a configure
         defer alloc.free(json);
         var configured = try parseSettingsJson(alloc, json);
         defer configured.deinit(alloc);
-        try std.testing.expectError(error.UnknownConfiguredProvider, resolve_provider_selection(&configured, .resolve));
+        try std.testing.expectError(error.FleetProviderUnavailable, resolve_provider_selection(&configured, .resolve));
+        const models_json = try alloc.print("{{\"models\":{{\"{s}\":\"m\"}},\"provider\":\"omlx\"}}", .{name});
+        defer alloc.free(models_json);
+        var with_models = try parseSettingsJson(alloc, models_json);
+        defer with_models.deinit(alloc);
+        const retired_models = model_provider.parse(name).?;
+        try std.testing.expectError(error.FleetProviderUnavailable, settingsModelFor("unused", &with_models.models, retired_models, null));
+        const home = try TestHome.install(alloc, null);
+        defer home.deinit();
+        try home.map.put("FX_PROVIDER", name);
+        var from_env: Settings = .{};
+        defer from_env.deinit(alloc);
+        try std.testing.expectError(error.FleetProviderUnavailable, resolve_provider_selection(&from_env, .resolve));
     }
     const openrouter = model_provider.parse("openrouter").?;
     try settings.models.putCopy(alloc, openrouter, "zdr/model");

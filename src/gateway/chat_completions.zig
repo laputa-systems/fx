@@ -492,7 +492,7 @@ fn send_review(raw: *anyopaque, alloc: Allocator, model: []const u8, payload: []
     var review_stream = bundle(state.definition).agent_stream.?;
     review_stream.trace_name = state.definition.id;
     const sent = gateway_step.streamModelCompletion(review_stream, alloc, .{
-        .credential = .{ .direct = .{ .secret_bytes = state.input.credential, .source = state.input.credential_source } },
+        .credential = .{ .direct = .{ .secret_bytes = state.input.credential, .source = state.input.credential_source, .account_id = state.input.account_id } },
         .model = model,
         .retry_count = 1,
         .messages = &.{},
@@ -723,7 +723,7 @@ const CustomTalker = struct {
     }
 
     fn credential() types.CredentialLease {
-        return talker_route.signIn(.configured, "", "");
+        return talker_route.signIn(.configured, "", "omlx");
     }
 
     /// Asks with the profile's `fast_talker` value `settings_json` and
