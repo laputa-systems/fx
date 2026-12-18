@@ -7505,7 +7505,7 @@ test "fleet profile refuses an unset or built-in provider and admits a configure
         defer alloc.free(json);
         var configured = try parseSettingsJson(alloc, json);
         defer configured.deinit(alloc);
-        try std.testing.expectError(error.FleetProviderUnavailable, resolve_provider_selection(&configured, .resolve));
+        try std.testing.expectError(error.UnknownConfiguredProvider, resolve_provider_selection(&configured, .resolve));
     }
     const openrouter = model_provider.parse("openrouter").?;
     try settings.models.putCopy(alloc, openrouter, "zdr/model");

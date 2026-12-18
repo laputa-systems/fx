@@ -182,7 +182,7 @@ test "fleet profile rejects retired provider flags and admits only approved conn
         try std.testing.expect(provider == .configured);
         try std.testing.expectEqualStrings(name, provider.label());
         try std.testing.expect(!fleet_profile.approvedConfiguredId(provider.label()));
-        try std.testing.expectError(error.FleetProviderUnavailable, provider.bind(.{ .definitions = &.{} }));
+        try std.testing.expectError(error.UnknownConfiguredProvider, provider.bind(.{ .definitions = &.{} }));
     }
     var registry = try configured_provider.Registry.parse_json(alloc,
         \\{"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"none"}}}

@@ -259,8 +259,8 @@ test "configured provider identity serializes its binding and rejects rebinding"
     try std.testing.expectError(error.ConfiguredProviderChanged, changed.bind(registry));
     var empty = try configured_provider.Registry.parse_json(alloc, "{}");
     defer empty.deinit(alloc);
-    try std.testing.expectError(error.FleetProviderUnavailable, bound.bind(empty));
-    try std.testing.expectError(error.FleetProviderUnavailable, unbound.bind(empty));
+    try std.testing.expectError(error.ConfiguredProviderRemoved, bound.bind(empty));
+    try std.testing.expectError(error.UnknownConfiguredProvider, unbound.bind(empty));
     try std.testing.expect(!authorizesCredential(.gateway, .configured));
     try std.testing.expect(!authorizesCredential(bound, .host_managed));
 }
@@ -309,14 +309,14 @@ test "fleet profile binds only approved configured connections and refuses saved
     for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |id| {
         const saved = try parse_saved(.{ .string = id });
         try std.testing.expect(saved == .configured);
-        try std.testing.expectError(error.FleetProviderUnavailable, saved.bind(registry));
+        try std.testing.expectError(error.UnknownConfiguredProvider, saved.bind(registry));
         const saved_json = try alloc.print("{{\"name\":\"{s}\",\"binding\":\"{s}\"}}", .{ id, hex_binding });
         defer alloc.free(saved_json);
         var parsed = try std.json.parseFromSlice(ProviderId, alloc, saved_json, .{});
         defer parsed.deinit();
         try std.testing.expect(parsed.value == .configured);
         try std.testing.expectEqualStrings(id, parsed.value.label());
-        try std.testing.expectError(error.FleetProviderUnavailable, parsed.value.bind(registry));
+        try std.testing.expectError(error.ConfiguredProviderRemoved, parsed.value.bind(registry));
     }
     try std.testing.expect(!authorizesCredential(.gateway, .ai_gateway_api_key));
     try std.testing.expect(!authorizesCredential(.codex, .chatgpt_subscription));

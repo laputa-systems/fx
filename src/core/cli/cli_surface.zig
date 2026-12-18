@@ -6196,7 +6196,7 @@ test "fleet profile rejects retired launch flags and provider overrides fail adm
         try std.testing.expect(provider == .configured);
         try std.testing.expectEqualStrings(name, provider.label());
         try std.testing.expect(!fleet_profile.approvedConfiguredId(provider.label()));
-        try std.testing.expectError(error.FleetProviderUnavailable, provider.bind(.{ .definitions = &.{} }));
+        try std.testing.expectError(error.UnknownConfiguredProvider, provider.bind(.{ .definitions = &.{} }));
     }
 }
 

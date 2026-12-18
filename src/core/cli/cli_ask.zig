@@ -7702,7 +7702,7 @@ test "parse options accepts a per-run provider and the last one wins" {
 
     var retired = try parseOptionsWithStdin(alloc, &.{ "--provider", "codex", "hello" }, .tty);
     defer retired.deinit(alloc);
-    try std.testing.expectError(error.FleetProviderUnavailable, retired.agent.provider.?.bind(.{ .definitions = &test_definitions }));
+    try std.testing.expectError(error.UnknownConfiguredProvider, retired.agent.provider.?.bind(.{ .definitions = &test_definitions }));
 
     var defaulted = try parseOptionsWithStdin(alloc, &.{"hello"}, .tty);
     defer defaulted.deinit(alloc);
