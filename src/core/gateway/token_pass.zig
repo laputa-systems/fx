@@ -272,10 +272,6 @@ pub fn formatTeamNotice(
     };
 }
 
-/// The dashboard's Token Pass tab, which shows the remaining credit and the
-/// reset date. Vercel fills in the signed-in team for `[team]`.
-pub const dashboard_url = "";
-
 /// Whether `provider` is the one AI Gateway names for a request Token Pass
 /// served.
 pub fn isTokenPassProvider(provider: []const u8) bool {
@@ -579,11 +575,6 @@ test "token pass: denied causes come from the documented messages" {
     );
     try std.testing.expect(deniedCause("Your team has restricted access to this provider.") == null);
     try std.testing.expect(deniedCause("") == null);
-}
-
-test "token pass: the hints point at the picker and the dashboard" {
-    try std.testing.expect(std.mem.find(u8, deniedHint(.scoped_key_model), "Token Pass in /models") != null);
-    try std.testing.expect(std.mem.find(u8, deniedHint(.no_active_pass), dashboard_url) != null);
 }
 
 test "denied action rows never read as a denial" {

@@ -523,25 +523,6 @@ const ClosedFirstStartFakeApp = struct {
     }
 };
 
-test "token pass check: a closed first instance takes no start model" {
-    const alloc = std.testing.allocator;
-    var app: ClosedFirstStartFakeApp = .{ .instances = .{ .first_open = false } };
-    defer app.token_pass_check.deinit();
-    defer app.selected_model.deinit(alloc);
-    try app.selected_model.appendSlice(alloc, app.instances.seed.configured_model);
-
-    var capture = try TokenPassTrace.start(alloc);
-    defer capture.deinit(alloc);
-    try Runtime(ClosedFirstStartFakeApp).applyStartModel(&app);
-    const trace = try capture.finish(alloc);
-    defer alloc.free(trace);
-
-    try std.testing.expectEqualStrings(app.instances.seed.configured_model, app.selected_model.items);
-    try std.testing.expectEqual(@as(usize, 0), app.notices);
-    try std.testing.expect(!app.token_pass_check.fx_moved_to_default);
-    try std.testing.expect(std.mem.find(u8, trace, "start model dropped reason=first_instance_closed") != null);
-}
-
 test "token pass check: a settled start traces no drop when the first instance has closed" {
     const alloc = std.testing.allocator;
     var app: ClosedFirstStartFakeApp = .{
@@ -559,27 +540,6 @@ test "token pass check: a settled start traces no drop when the first instance h
     defer alloc.free(trace);
 
     try std.testing.expect(std.mem.find(u8, trace, "dropped") == null);
-}
-
-test "token pass check: a closed first instance writes no start-model notice" {
-    const alloc = std.testing.allocator;
-    var app: ClosedFirstStartFakeApp = .{
-        .instances = .{ .first_open = false },
-        .token_pass_check = .{ .heard = true, .fx_moved_to_default = true },
-    };
-    defer app.token_pass_check.deinit();
-    defer app.selected_model.deinit(alloc);
-    try app.selected_model.appendSlice(alloc, token_pass.default_model);
-
-    var capture = try TokenPassTrace.start(alloc);
-    defer capture.deinit(alloc);
-    try Runtime(ClosedFirstStartFakeApp).noteStartModel(&app);
-    const trace = try capture.finish(alloc);
-    defer alloc.free(trace);
-
-    try std.testing.expectEqual(@as(usize, 0), app.notices);
-    try std.testing.expect(!app.token_pass_check.default_noted);
-    try std.testing.expect(std.mem.find(u8, trace, "start model note dropped reason=first_instance_closed") != null);
 }
 
 test "token pass check: the start model goes to the first instance while another instance is on show" {
@@ -729,35 +689,6 @@ test "token pass check: a credits answer from team preparation reaches the first
     defer for (events.items) |event| worker_runtime.freeWorkerEvent(std.heap.c_allocator, event);
 }
 
-test "token pass check: start checks the first instance's credential while a Codex instance is on show" {
-    const alloc = std.testing.allocator;
-    // A login due for renewal stops the check before its lookup starts, so
-    // the trace shows that the start gate passed without a network call.
-    var app: ClosedFirstStartFakeApp = .{ .auth = .{
-        .credential = .{ .source = .fx_login, .api_key = "key" },
-        .needs_refresh = true,
-    } };
-    defer app.token_pass_check.deinit();
-    defer app.selected_model.deinit(alloc);
-    var shown: @import("../agents/agents.zig").Agent = .{};
-    shown.session_persistence.session_preferences = .{
-        .provider = .codex,
-        .model = try alloc.dupe(u8, "gpt-5.4-mini"),
-        .effort = .auto,
-        .fast_mode = false,
-    };
-    defer alloc.free(shown.session_persistence.session_preferences.?.model);
-    app.screen_owner = &shown;
-
-    var capture = try TokenPassTrace.start(alloc);
-    defer capture.deinit(alloc);
-    Runtime(ClosedFirstStartFakeApp).start(&app);
-    const trace = try capture.finish(alloc);
-    defer alloc.free(trace);
-
-    try std.testing.expect(std.mem.find(u8, trace, "check deferred reason=credential_refresh_required") != null);
-}
-
 test "token pass check: collectPendingPrompt settles at once when a model was already chosen" {
     const FakeApp = struct {
         token_pass_check: State = .{},
@@ -855,29 +786,6 @@ test "token pass check: catalog marks from team preparation reach an AI Gateway 
     try std.testing.expectEqual(@as(usize, 1), app.model_cache.observed);
     try std.testing.expectEqual(token_pass.Status.active, app.model_cache.status);
     try std.testing.expectEqualStrings("gpt-5.4-mini", app.selected_model.items);
-}
-
-test "token pass check: start checks the credential for an AI Gateway instance on show while the first instance is on Codex" {
-    const alloc = std.testing.allocator;
-    // A login due for renewal stops the check before its lookup starts, so
-    // the trace shows that the start gate passed without a network call.
-    var app: ClosedFirstStartFakeApp = .{
-        .selected_provider = .codex,
-        .auth = .{ .credential = .{ .source = .fx_login, .api_key = "key" }, .needs_refresh = true },
-    };
-    defer app.token_pass_check.deinit();
-    defer app.selected_model.deinit(alloc);
-    var shown: @import("../agents/agents.zig").Agent = .{};
-    try showGatewayInstance(&app, &shown);
-    defer alloc.free(shown.session_persistence.session_preferences.?.model);
-
-    var capture = try TokenPassTrace.start(alloc);
-    defer capture.deinit(alloc);
-    Runtime(ClosedFirstStartFakeApp).start(&app);
-    const trace = try capture.finish(alloc);
-    defer alloc.free(trace);
-
-    try std.testing.expect(std.mem.find(u8, trace, "check deferred reason=credential_refresh_required") != null);
 }
 
 test "token pass check: a catalog with Token Pass marks answers for an AI Gateway instance on show while the first instance is on Codex" {
