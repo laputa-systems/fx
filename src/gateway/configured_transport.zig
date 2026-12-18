@@ -7,7 +7,6 @@
 const std = @import("std");
 const token_file = @import("../core/gateway_endpoint/gateway_endpoint.zig");
 const collections = @import("../core/shared/collections.zig");
-const build_options = @import("build_options");
 const client_mod = @import("client.zig");
 const chat_codec = @import("chat_completions_protocol.zig");
 const definitions = @import("../core/config/configured_provider.zig");
@@ -21,8 +20,8 @@ const catalog_fetch_failure = @import("catalog_fetch_failure.zig");
 const raw_answer_testing = @import("raw_answer_testing.zig");
 const test_providers = @import("../core/shared/test_providers.zig");
 const testing_listener = @import("../core/shared/testing_listener.zig");
-const command_auth = if (build_options.libfx) struct {} else @import("../core/auth/command_auth.zig");
-const ExtraHeader = if (build_options.libfx) struct { name: []const u8, value: []u8 } else @import("../core/auth/command_helper.zig").Header;
+const command_auth = @import("../core/auth/command_auth.zig");
+const ExtraHeader = @import("../core/auth/command_helper.zig").Header;
 const Allocator = std.mem.Allocator;
 
 /// fx's own bounds, for a connection whose settings name none.
@@ -224,7 +223,6 @@ fn firstResponseMs(definition: *const definitions.Definition) u32 {
 pub fn send(alloc: Allocator, definition: *const definitions.Definition, request: streams.ModelRequest, payload: []const u8, consume: ConsumeFn) !streams.Result {
     if (request.cancel_flag.load(.seq_cst)) return error.Cancelled;
     if (definition.auth == .command) {
-        if (comptime build_options.libfx) return error.ConfiguredCommandAuthUnavailable;
         _ = try tokenOf(definition, request);
         var lease = command_auth.token(alloc, commandConnection(definition), request.cancel_flag, request.deadline) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -490,7 +488,6 @@ pub fn fetchModelIds(alloc: Allocator, definition: *const definitions.Definition
     const bound_ms = definition.timeouts.first_response_ms orelse short_reply_ms;
     const deadline = std.Io.Clock.Timestamp.fromNow(io.getIo(), .{ .clock = .awake, .raw = .fromMilliseconds(bound_ms) });
     if (definition.auth == .command) {
-        if (comptime build_options.libfx) return .{ .failure = .credential };
         var lease = command_auth.token(alloc, commandConnection(definition), cancel, deadline) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.Cancelled => .{ .failure = .cancelled },

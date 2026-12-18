@@ -32,8 +32,6 @@ pub fn build(b: *std.Build) void {
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "git_commit", git_commit);
     build_options.addOption([]const u8, "app_version", app_version);
-    build_options.addOption(bool, "libfx", false);
-    build_options.addOption(bool, "libfx_kernel", false);
 
     const fuzz_target = b.option(
         []const u8,
