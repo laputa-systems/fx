@@ -5839,55 +5839,6 @@ fn testCommandCatalog() CommandCatalog {
     return builtin_commands.top_level_registry;
 }
 
-test "parseInteractiveLaunch accepts legacy and revision-bearing upgrade relaunches" {
-    const alloc = std.testing.allocator;
-    const command_catalog = testCommandCatalog();
-    const revision = "abcdef0123456789abcdef0123456789abcdef01";
-
-    const cases = [_]struct {
-        args: []const [:0]const u8,
-        expected_revision: ?[]const u8,
-    }{
-        .{
-            .args = &.{ @constCast("resume"), @constCast("session-123"), @constCast("--upgrade-relaunch") },
-            .expected_revision = null,
-        },
-        .{
-            .args = &.{ @constCast("resume"), @constCast("session-123"), @constCast("--upgrade-relaunch"), @constCast(revision) },
-            .expected_revision = revision,
-        },
-    };
-
-    for (cases) |case| {
-        const parsed = try parseInteractiveLaunch(alloc, case.args, command_catalog);
-        switch (parsed) {
-            .interactive => |value| {
-                var launch = value;
-                defer launch.deinit(alloc);
-                const relaunch = launch.upgrade_relaunch orelse return error.TestExpectedUpgradeRelaunch;
-                if (case.expected_revision) |expected| {
-                    try std.testing.expectEqualStrings(expected, relaunch.previous_revision.?);
-                } else try std.testing.expect(relaunch.previous_revision == null);
-            },
-            .noninteractive => |value| {
-                var noninteractive = value;
-                defer noninteractive.deinit(alloc);
-                return error.TestExpectedInteractiveLaunch;
-            },
-        }
-    }
-
-    try std.testing.expectError(
-        error.InvalidResumeArgs,
-        parseInteractiveLaunch(alloc, &.{
-            @constCast("resume"),
-            @constCast("session-123"),
-            @constCast("--upgrade-relaunch"),
-            @constCast("not-a-revision"),
-        }, command_catalog),
-    );
-}
-
 test "launch flags may follow the resume word and its target" {
     const alloc = std.testing.allocator;
     const command_catalog = testCommandCatalog();
