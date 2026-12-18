@@ -30,7 +30,6 @@ const model_provider = @import("../config/model_provider.zig");
 const model_catalog = @import("../gateway/model_catalog.zig");
 const token_pass = @import("../gateway/token_pass.zig");
 const token_pass_check = @import("../gateway/token_pass_check.zig");
-const token_pass_runtime = @import("token_pass_runtime.zig");
 const provider_runtime = @import("provider_runtime.zig");
 const picker_state = @import("../input/picker_state.zig");
 const provider_picker_runtime = @import("provider_picker_runtime.zig");
@@ -2365,7 +2364,6 @@ pub fn Runtime(comptime App: type) type {
                         app.auth.closePicker(app.alloc);
                         try app.writeDomainNotice(.{ .topic = "", .tone = .neutral, .body = body, .detail = detail orelse "" }, true);
                         if (unanswered_warning) |text| try app.writeDomainNotice(.{ .topic = "auth", .tone = .warning, .body = text }, true);
-                        try token_pass_runtime.Runtime(App).adoptPrepared(app, credits_answer, catalog_has_marks);
                         return true;
                     }
                 }
@@ -2425,7 +2423,6 @@ pub fn Runtime(comptime App: type) type {
                 .detail = detail orelse "",
             }, true);
             if (unanswered_warning) |text| try app.writeDomainNotice(.{ .topic = "auth", .tone = .warning, .body = text }, true);
-            try token_pass_runtime.Runtime(App).adoptPrepared(app, credits_answer, catalog_has_marks);
             if (!from_preparation) try resumePromptAfterAuth(app, agent);
             return true;
         }

@@ -154,7 +154,6 @@ test {
     _ = @import("core/app/provider_picker_runtime.zig");
     _ = @import("core/app/provider_runtime.zig");
     _ = @import("core/app/terminal_clipboard_runtime.zig");
-    _ = @import("core/app/token_pass_runtime.zig");
     _ = @import("core/app/trace_report.zig");
     _ = @import("core/app/usage_host.zig");
     _ = @import("core/auth/api_key_validator.zig");

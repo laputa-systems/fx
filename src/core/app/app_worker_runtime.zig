@@ -9,7 +9,6 @@ const activity_status = @import("../output/activity_status.zig");
 const compaction_activity = @import("../output/compaction_activity.zig");
 const turn_clock = @import("../output/turn_clock.zig");
 const app_permission_runtime = @import("app_permission_runtime.zig");
-const token_pass_runtime = @import("token_pass_runtime.zig");
 const app_session_runtime = @import("app_session_runtime.zig");
 const app_agents_runtime = @import("app_agents_runtime.zig");
 const app_commands = @import("app_commands.zig");
@@ -2140,17 +2139,11 @@ pub fn Runtime(comptime App: type) type {
                             drain_owns_current = false;
                             break :events;
                         }
-                        observeTokenPassDenial(app, notice.*);
                         try handlers.semantic_notice(handlers.ctx, notice.*);
                     },
                     .launch_effort_settled => |settled| applySettledLaunchEffort(app, agent, settled.*),
                     .model_call => |record| {
                         if (comptime agents.hasAgentField(App, "routed_model")) agent.routed_model.note(record.*);
-                        if (comptime @hasField(App, "model_cache")) {
-                            if (record.outcome == .completed) {
-                                if (record.served_by) |served_by| token_pass_runtime.Runtime(App).observeServedBy(app, served_by);
-                            }
-                        }
                         // After the text the call wrote. The line shows only
                         // in Ctrl+O, so it waits for text still being paced
                         // out instead of showing that text early, as in
@@ -2354,7 +2347,6 @@ pub fn Runtime(comptime App: type) type {
                         if (comptime @hasField(App, "program_status")) {
                             if (notice.tone == .@"error" and reportsRunResult(app, agent)) app.program_status.noteFailure();
                         }
-                        observeTokenPassDenial(app, notice.*);
                         app.shell.render_requests.request(.footer);
                         try handlers.error_text(handlers.ctx, notice.*);
                     },
@@ -2552,15 +2544,6 @@ pub fn Runtime(comptime App: type) type {
             app.shell.render_requests.request(.footer);
         }
 
-        /// A notice of AI Gateway's 403 for a team without an active Token
-        /// Pass tells the model cache so. Only the typed flag counts, never
-        /// the notice's text, which can quote a profile, hook, or MCP name.
-        fn observeTokenPassDenial(app: *App, notice: types.SemanticNotice) void {
-            if (comptime !@hasField(App, "model_cache")) return;
-            if (!notice.gateway_no_active_token_pass) return;
-            token_pass_runtime.Runtime(App).observeNoActivePass(app);
-        }
-
         fn resetStream(app: *App, agent: *AppAgent, clear_route_recovery: bool) void {
             agent.stream = .{};
             if (clear_route_recovery) {
@@ -2647,34 +2630,6 @@ fn formatWebFetchProgress(alloc: std.mem.Allocator, progress: types.WebFetchProg
             .{ shared_theme.current().tool_stdout_style, text_utils.clippedLabel(&url_buf, url, 120) },
         ),
     };
-}
-
-test "core.app_worker_runtime the Token Pass answer comes only from AI Gateway's typed denial, never a notice's text" {
-    const token_pass = @import("../gateway/token_pass.zig");
-    const TokenPassApp = struct {
-        model_cache: struct {
-            answers: usize = 0,
-            last: ?token_pass.Answer = null,
-
-            pub fn observeTokenPassAnswer(self: *@This(), answer: token_pass.Answer, _: []const u8) void {
-                self.answers += 1;
-                self.last = answer;
-            }
-        } = .{},
-    };
-    var app: TokenPassApp = .{};
-    const quoted = "Profile worker lists requires an active Vercel Token Pass, which is not a tool fx has, so fx ignores it.";
-    // A local warning or error that quotes AI Gateway's words records nothing.
-    for ([_]types.NoticeTone{ .warning, .@"error" }) |tone| {
-        Runtime(TokenPassApp).observeTokenPassDenial(&app, .{ .topic = "profile", .tone = tone, .body = quoted });
-    }
-    try std.testing.expectEqual(@as(usize, 0), app.model_cache.answers);
-
-    // AI Gateway's own 403, which the request's code marks, records that the
-    // team has no active pass, whatever the body says.
-    Runtime(TokenPassApp).observeTokenPassDenial(&app, .{ .topic = "", .tone = .warning, .body = "API access denied", .gateway_no_active_token_pass = true });
-    try std.testing.expectEqual(@as(usize, 1), app.model_cache.answers);
-    try std.testing.expectEqual(token_pass.Answer.no_pass, app.model_cache.last.?);
 }
 
 // FXC-4463: the query's 160-byte label buffer holds fewer than 117 columns of
