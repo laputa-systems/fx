@@ -20,6 +20,7 @@ const session_codec = @import("session_codec.zig");
 const js_host_session_store = @import("js_host_session_store.zig");
 const session_title_generation = @import("session_title_generation.zig");
 const session_open_test_controls = @import("session_open_test_controls.zig");
+const test_provider = @import("test_provider.zig");
 const session_adapter = @import("session_adapter.zig");
 const hand_off = @import("hand_off.zig");
 const resume_folder = @import("resume_folder.zig");
@@ -4293,11 +4294,14 @@ fn addV1SessionLeavingOut(home: *OpenTestHome, link_name: []const u8) ![]u8 {
     defer walker.deinit();
     while (try walker.next(io)) |entry| switch (entry.kind) {
         .directory => try target.dir.createDir(io, entry.path, .fromMode(0o700)),
-        .file => try target.dir.writeFile(io, .{
-            .sub_path = entry.path,
-            .data = try source.readFileAlloc(io, entry.path, a, .limited(1 << 24)),
-            .flags = .{ .permissions = .fromMode(0o600) },
-        }),
+        .file => {
+            const saved = try source.readFileAlloc(io, entry.path, a, .limited(1 << 24));
+            try target.dir.writeFile(io, .{
+                .sub_path = entry.path,
+                .data = if (std.mem.eql(u8, entry.path, "session.json")) try test_provider.onOmlx(a, saved) else saved,
+                .flags = .{ .permissions = .fromMode(0o600) },
+            });
+        },
         else => return error.UnexpectedFixtureEntry,
     };
     target.dir.createDir(io, "terminal", .fromMode(0o700)) catch |err| switch (err) {

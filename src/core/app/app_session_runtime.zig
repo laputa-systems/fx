@@ -10819,12 +10819,16 @@ test "a preference commit whose model is the agent's own saved model saves it to
     }
     const home = try TestHome.install(alloc, paths.home);
     defer home.deinit();
+    try tmp.dir.writeFile(io_mod.getIo(), .{
+        .sub_path = "home/.fx/settings.json",
+        .data = "{\"providers\":{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}}",
+    });
     var app = try TestApp.init(alloc, paths.workspace);
     defer app.deinit();
     try Runtime(TestApp).configureStartupPreferences(
         &app,
         (&app).agent(),
-        .gateway,
+        model_provider.parse("omlx").?,
         "fork/model",
         .user_global,
         "fork/model",
@@ -10843,7 +10847,7 @@ test "a preference commit whose model is the agent's own saved model saves it to
     const own_model = app.agent().session_persistence.session_preferences.?.model;
 
     var result = Runtime(TestApp).commitRuntimePreferences(&app, (&app).agent(), .{
-        .provider = .gateway,
+        .provider = model_provider.parse("omlx").?,
         .model = own_model,
     });
     defer result.deinit(alloc);
@@ -10853,7 +10857,7 @@ test "a preference commit whose model is the agent's own saved model saves it to
     try std.testing.expectEqualStrings("fork/model", app.agent().session_persistence.session_preferences.?.model);
     var settings = try config_runtime.loadMergedSettings(alloc, paths.workspace);
     defer settings.deinit(alloc);
-    try std.testing.expectEqualStrings("fork/model", settings.models.get(.gateway).?);
+    try std.testing.expectEqualStrings("fork/model", settings.models.get(model_provider.parse("omlx").?).?);
 }
 
 test "cold resume image id rebase rejects overflow before admission" {
@@ -16976,207 +16980,6 @@ fn initTitleTestSession(app: *TitleGenerationFakeApp, alloc: Allocator, root: []
     });
 }
 
-fn awaitTitleTask(app: *TitleGenerationFakeApp) !void {
-    var waited_ms: i64 = 0;
-    while (app.agent().session_persistence.title_generation.task != null) {
-        if (waited_ms > 10_000) return error.TitleGenerationTimedOut;
-        io_mod.sleep(10 * std.time.ns_per_ms);
-        waited_ms += 10;
-        _ = try Runtime(TitleGenerationFakeApp).pollSessionTitleGeneration(app, app.agent());
-    }
-}
-
-/// Waits for the `/rename` request's thread to end, then applies it.
-fn awaitTitleRename(app: *TitleGenerationFakeApp) !void {
-    const task = app.agent().session_persistence.title_generation.rename_task orelse return error.TestExpectedRenameTask;
-    task.join();
-    _ = try Runtime(TitleGenerationFakeApp).pollSessionTitleGeneration(app, app.agent());
-    try std.testing.expect(app.agent().session_persistence.title_generation.rename_task == null);
-}
-
-test "a bare /rename names the session again from its recent messages and keeps that title" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    const R = Runtime(TitleGenerationFakeApp);
-
-    try std.testing.expectEqual(R.TitleRenameStart.nothing_to_name, try R.startTitleRename(&app, app.agent()));
-    try initTitleTestSession(&app, alloc, paths.workspace);
-    try std.testing.expectEqual(R.TitleRenameStart.nothing_to_name, try R.startTitleRename(&app, app.agent()));
-
-    const first: types.HistoryTurn = .{ .assistant = .{
-        .user = .{ .text = @constCast("https://example.slack.com/archives/C1/p1") },
-        .assistant = @constCast("The thread asks for a release checklist."),
-        .execution = .{},
-    } };
-    try app.agent().session.appendHistoryEntry(alloc, first);
-    try app.agent().session_persistence.v2.?.commitTurn(first, session_runtime.ConversationLanguage.literal("en"));
-    try R.ensureCachedSessionTitle(&app, app.agent());
-
-    app.stream_content = "Release checklist";
-    try std.testing.expectEqual(R.TitleRenameStart.started, try R.startTitleRename(&app, app.agent()));
-    try std.testing.expectEqual(R.TitleRenameStart.already_running, try R.startTitleRename(&app, app.agent()));
-    try awaitTitleRename(&app);
-    try std.testing.expectEqualStrings("Release checklist", R.cachedSessionTitle(app.agent()).?);
-    // The title is the person's own now: a generated first title never replaces it.
-    try std.testing.expect(!try app.agent().session_persistence.v2.?.installGeneratedTitle(app.agent().session.agent.history.items, "Slack thread"));
-    var saved = try reopenSaved(&app);
-    defer saved.deinit(alloc);
-    try std.testing.expectEqualStrings("Release checklist", saved.title.?);
-}
-
-test "a bare /rename ends with the session it names" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    const R = Runtime(TitleGenerationFakeApp);
-    try initTitleTestSession(&app, alloc, paths.workspace);
-    const first: types.HistoryTurn = .{ .assistant = .{
-        .user = .{ .text = @constCast("slack thread") },
-        .assistant = @constCast("ok"),
-        .execution = .{},
-    } };
-    try app.agent().session.appendHistoryEntry(alloc, first);
-    try std.testing.expectEqual(R.TitleRenameStart.started, try R.startTitleRename(&app, app.agent()));
-    R.closeWritableSession(&app, app.agent());
-    try std.testing.expect(app.agent().session_persistence.title_generation.rename_task == null);
-}
-
-test "a bare /rename that gets no title keeps the old one" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    const R = Runtime(TitleGenerationFakeApp);
-    try initTitleTestSession(&app, alloc, paths.workspace);
-    const first: types.HistoryTurn = .{ .assistant = .{
-        .user = .{ .text = @constCast("slack thread") },
-        .assistant = @constCast("ok"),
-        .execution = .{},
-    } };
-    try app.agent().session.appendHistoryEntry(alloc, first);
-    try R.renameActiveSession(&app, app.agent(), "slack thread");
-
-    app.stream_error = error.ConnectionRefused;
-    try std.testing.expectEqual(R.TitleRenameStart.started, try R.startTitleRename(&app, app.agent()));
-    try awaitTitleRename(&app);
-    try std.testing.expectEqualStrings("slack thread", R.cachedSessionTitle(app.agent()).?);
-
-    // A title the person types while one is asked for wins.
-    app.stream_error = null;
-    app.stream_content = "Late model title";
-    try std.testing.expectEqual(R.TitleRenameStart.started, try R.startTitleRename(&app, app.agent()));
-    try R.renameActiveSession(&app, app.agent(), "Typed title");
-    try std.testing.expect(app.agent().session_persistence.title_generation.rename_task == null);
-    _ = try R.pollSessionTitleGeneration(&app, app.agent());
-    try std.testing.expectEqualStrings("Typed title", R.cachedSessionTitle(app.agent()).?);
-}
-
-test "session title generation installs the model title for a fresh session" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try initTitleTestSession(&app, alloc, paths.workspace);
-
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task != null);
-    // The first turn commits while the title is generated.
-    const first: types.HistoryTurn = .{ .assistant = .{
-        .user = .{ .text = @constCast("refactor the renderer loop") },
-        .assistant = @constCast("ok"),
-        .execution = .{},
-    } };
-    try app.agent().session.appendHistoryEntry(alloc, first);
-    try app.agent().session_persistence.v2.?.commitTurn(first, session_runtime.ConversationLanguage.literal("en"));
-    try awaitTitleTask(&app);
-
-    try std.testing.expectEqualStrings(
-        "Refactor the renderer loop",
-        Runtime(TitleGenerationFakeApp).cachedSessionTitle((&app).agent()).?,
-    );
-    const session_id = try alloc.dupe(u8, app.agent().session_persistence.v2.?.id());
-    defer alloc.free(session_id);
-    var saved = try reopenSaved(&app);
-    defer saved.deinit(alloc);
-    try std.testing.expectEqualStrings("Refactor the renderer loop", saved.title.?);
-
-    const last = &app.agent().session_persistence.title_generation.last;
-    try std.testing.expectEqual(.installed, last.status);
-    try std.testing.expectEqualStrings("test/title-model", last.model());
-    try std.testing.expectEqualStrings(session_id, last.sessionId());
-    try std.testing.expect(last.elapsed_ms >= 0);
-}
-
-test "session title generation never overwrites a user-set title" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try initTitleTestSession(&app, alloc, paths.workspace);
-
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task != null);
-
-    // The first turn commits and the user renames before the task lands.
-    const first: types.HistoryTurn = .{ .assistant = .{
-        .user = .{ .text = @constCast("refactor the renderer loop") },
-        .assistant = @constCast("ok"),
-        .execution = .{},
-    } };
-    try app.agent().session.appendHistoryEntry(alloc, first);
-    try app.agent().session_persistence.v2.?.commitTurn(first, session_runtime.ConversationLanguage.literal("en"));
-    try app.agent().session_persistence.v2.?.rename("My custom title");
-    try awaitTitleTask(&app);
-
-    var saved = try reopenSaved(&app);
-    defer saved.deinit(alloc);
-    try std.testing.expectEqualStrings("My custom title", saved.title.?);
-    try std.testing.expect(Runtime(TitleGenerationFakeApp).cachedSessionTitle((&app).agent()) == null);
-}
-
 test "session title generation gates on setting, history, and prompt text" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -17210,119 +17013,6 @@ test "session title generation gates on setting, history, and prompt text" {
     } });
     Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
     try std.testing.expect(app.agent().session_persistence.title_generation.task == null);
-}
-
-test "session title generation never sends a sign-in its agent's provider does not take" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try initTitleTestSession(&app, alloc, paths.workspace);
-
-    // The agent runs on Codex while the app holds an AI Gateway key.
-    app.selected_provider = .codex;
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task == null);
-
-    // On AI Gateway the same key titles the session.
-    app.selected_provider = .gateway;
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task != null);
-    try awaitTitleTask(&app);
-}
-
-test "session title generation starts once per session, even before a stopped turn reaches the history" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try initTitleTestSession(&app, alloc, paths.workspace);
-    app.stream_content = "";
-
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task != null);
-    try awaitTitleTask(&app);
-    try std.testing.expectEqual(.failed, app.agent().session_persistence.title_generation.last.status);
-
-    // The history is still empty, as when the next prompt interrupts the
-    // first turn before that turn is committed.
-    try std.testing.expectEqual(@as(usize, 0), app.agent().session.agent.history.items.len);
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "now write the regression test");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task == null);
-}
-
-test "session title generation keeps the derived title when the provider fails" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try initTitleTestSession(&app, alloc, paths.workspace);
-    app.stream_content = "";
-
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task != null);
-    try awaitTitleTask(&app);
-
-    try std.testing.expect(Runtime(TitleGenerationFakeApp).cachedSessionTitle((&app).agent()) == null);
-
-    const last = &app.agent().session_persistence.title_generation.last;
-    try std.testing.expectEqual(.failed, last.status);
-    try std.testing.expectEqual(session_title_generation.FailureReason.unsanitizable, last.reason.?);
-    try std.testing.expectEqualStrings("test/title-model", last.model());
-}
-
-test "session title generation retains a transport failure for diagnostics" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try initTitleTestSession(&app, alloc, paths.workspace);
-    app.stream_error = error.ConnectionRefused;
-
-    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
-    try std.testing.expect(app.agent().session_persistence.title_generation.task != null);
-    try awaitTitleTask(&app);
-
-    try std.testing.expect(Runtime(TitleGenerationFakeApp).cachedSessionTitle((&app).agent()) == null);
-    const last = &app.agent().session_persistence.title_generation.last;
-    try std.testing.expectEqual(.failed, last.status);
-    try std.testing.expectEqual(session_title_generation.FailureReason.transport_error, last.reason.?);
-    try std.testing.expectEqualStrings("ConnectionRefused", last.detail);
-    try std.testing.expectEqualStrings("test/title-model", last.model());
-    try std.testing.expectEqualStrings(app.agent().session_persistence.v2.?.id(), last.sessionId());
-    try std.testing.expect(last.elapsed_ms >= 0);
 }
 
 test "title generation load retains spawn failures and apply-time drops" {

@@ -583,23 +583,6 @@ pub fn Handlers(comptime App: type) type {
             try app.writeDomainNotice(.{ .topic = "shell", .tone = .warning, .body = notice }, true);
         }
 
-        /// `/feedback` opens https://fx.sh/feedback off the input loop
-        /// (`app_host_calls.zig`), and the tick says how it went once it
-        /// ended (`collectFeedbackFacts`). While an open still runs, another
-        /// starts nothing. A test app with no jobs opens in place.
-        fn handleFeedback(_: *App) !void {
-            return;
-        }
-
-        /// Says how `/feedback`'s open went, once it ended.
-        pub fn collectFeedbackFacts(_: *App) !void {
-            return;
-        }
-
-        fn writeFeedbackNotice(_: *App, _: bool) !void {
-            return;
-        }
-
         /// Takes the trace's snapshot here, with reads that never wait, and
         /// starts the job that runs git and `ps`, writes the file, and copies
         /// it, off the terminal's thread (app_trace_job_runtime.zig, R2.1).
@@ -1118,18 +1101,7 @@ pub fn Handlers(comptime App: type) type {
             return;
         }
 
-        /// Runs on every event-loop pass while `/usage` is open: starts the
-        /// periodic refresh when due, and redraws when the dashboard changed
-        /// or the minute turned ("updated 2m ago", and today at midnight).
-        pub fn collectUsageDashboardFacts(_: *App) !bool {
-            return false;
-        }
-
         pub fn closeUsageMenu(_: *App, _: []const u8) void {
-            return;
-        }
-
-        fn installUsageSnapshot(_: *App) !void {
             return;
         }
 
@@ -1670,7 +1642,7 @@ pub fn Handlers(comptime App: type) type {
             if (picker == .google_api_key) return provider_picker_runtime.Runtime(App).closeKeyColumnPastEntry(app);
             const query_bytes = app.input_runtime.edit_state.input.items.len;
             if (query_bytes > 0) {
-                debug_trace.logf("input", "model picker closed and its query cleared reason={s} picker={t} query_bytes={d}", .{ reason, picker, query_bytes });
+                debug_trace.logf("input", "model picker closed and its query cleared reason={s} picker={s} query_bytes={d}", .{ reason, @tagName(picker), query_bytes });
             }
             return giveBackModelPickerDraftOf(app, picker);
         }
@@ -2016,45 +1988,6 @@ pub fn Handlers(comptime App: type) type {
         fn commandShowCredits(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             try app.writeDomainNotice(.{ .topic = "credits", .tone = .warning, .body = "Credits are unavailable in this build profile." }, true);
-            return;
-        }
-
-        const CreditsLookupArgs = struct {
-            input: gateway_provider.CreditsLookupInput,
-            renewal: ?credits_lookup.Renewal,
-        };
-
-        fn creditsLookupArgs(_: *App) CreditsLookupArgs {
-            return .{ .input = .{ .credential = null, .credential_source = null, .tenant = null }, .renewal = null };
-        }
-
-        fn startCreditsLookup(_: *App) !void {
-            return;
-        }
-
-        /// Writes the `/credits` result once its background lookup finishes,
-        /// after adopting a credential the lookup renewed.
-        pub fn collectCreditsFacts(_: *App) !void {
-            return;
-        }
-
-        fn tokenPassEpoch(app: *App) u32 {
-            if (comptime !@hasField(App, "model_cache")) return 0;
-            return app.model_cache.token_pass_epoch;
-        }
-
-        /// Which credential a credits reply belongs to.
-        const ReplyFor = enum {
-            /// The credential fx uses now: the reply may update Token Pass state.
-            current_credential,
-            /// An earlier credential: show the reply, but it says nothing
-            /// about the current team.
-            earlier_credential,
-        };
-
-        /// Writes the credits notice, and records what it says about Token
-        /// Pass when it belongs to the current credential.
-        fn writeCreditsNotice(_: *App, _: output_contracts.CreditsSnapshot, _: ReplyFor) !void {
             return;
         }
 
@@ -3597,115 +3530,6 @@ test "app_commands exposes active handler API surface" {
     try std.testing.expectEqual(@as(usize, 1), handlers_info.param_types.len);
     try std.testing.expect(handlers_info.param_types[0].? == *SurfaceOnlyApp);
     try std.testing.expect(handlers_info.return_type.? == command_router.CommandHandlers);
-}
-
-test "credits command renders through the composed provider" {
-    var app = CreditsCommandFakeApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    try Handlers(CreditsCommandFakeApp).commandShowCredits(@ptrCast(&app));
-
-    try std.testing.expectEqual(@as(usize, 1), app.calls);
-    try std.testing.expect(app.saw_expected_input);
-    try std.testing.expectEqualStrings("credits", app.notice_topic.?);
-    try std.testing.expectEqual(types.NoticeTone.neutral, app.notice_tone.?);
-    try std.testing.expectEqualStrings("balance=10", app.notice_body.items);
-}
-
-/// An app whose `/credits` lookup answers that the team has Token Pass, for
-/// the credential epoch in `collectCreditsFacts`.
-const TokenPassReplyFakeApp = struct {
-    const FakeModelCache = struct {
-        token_pass_epoch: u32 = 0,
-        status: token_pass.Status = .unknown,
-
-        fn tokenPassStatus(self: *const FakeModelCache) token_pass.Status {
-            return self.status;
-        }
-
-        pub fn observeTokenPassAnswer(self: *FakeModelCache, answer: token_pass.Answer, _: []const u8) void {
-            self.status = if (answer == .has_pass) .active else .unknown;
-        }
-    };
-
-    alloc: std.mem.Allocator,
-    credits_lookup: credits_lookup.Lookup = .{},
-    model_cache: FakeModelCache = .{},
-    fetches: std.atomic.Value(usize) = .init(0),
-    notices: usize = 0,
-
-    fn deinit(self: *TokenPassReplyFakeApp) void {
-        self.credits_lookup.deinit();
-    }
-
-    fn creditsProvider(self: *TokenPassReplyFakeApp) gateway_provider.CreditsProvider {
-        return .{ .context = self, .fetch_fn = fetchCredits };
-    }
-
-    fn fetchCredits(
-        raw: ?*anyopaque,
-        alloc: std.mem.Allocator,
-        _: gateway_provider.CreditsLookupInput,
-    ) output_contracts.CreditsSnapshot {
-        const self: *TokenPassReplyFakeApp = @ptrCast(@alignCast(raw.?));
-        _ = self.fetches.fetchAdd(1, .seq_cst);
-        return .{
-            .balance = alloc.dupe(u8, "10") catch null,
-            .token_pass = .{ .remaining = alloc.dupe(u8, "79.9") catch "" },
-        };
-    }
-
-    fn adoptRenewedCredential(_: *TokenPassReplyFakeApp, _: *const credentials.Credential) !void {}
-
-    pub fn writeDomainNotice(self: *TokenPassReplyFakeApp, _: types.SemanticNotice, _: bool) !void {
-        self.notices += 1;
-    }
-
-    /// Starts a `/credits` lookup for the current credential.
-    fn startLookup(self: *TokenPassReplyFakeApp) !void {
-        try std.testing.expectEqual(credits_lookup.Start.started, try self.credits_lookup.start(
-            self.creditsProvider(),
-            .{ .credential = null, .tenant = null },
-            null,
-            self.model_cache.token_pass_epoch,
-        ));
-    }
-
-    /// Runs the event loop's credits step until the lookup's reply is taken.
-    fn collectReply(self: *TokenPassReplyFakeApp) !void {
-        while (self.credits_lookup.task != null) {
-            try Handlers(TokenPassReplyFakeApp).collectCreditsFacts(self);
-            std.Thread.yield() catch {};
-        }
-    }
-};
-
-test "a Token Pass reply for an earlier credential does not speak for the current one" {
-    if (@import("builtin").single_threaded) return error.SkipZigTest;
-    var app = TokenPassReplyFakeApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    try app.startLookup();
-    // A login or team change while the lookup runs moves to a new epoch.
-    app.model_cache.token_pass_epoch += 1;
-    try app.collectReply();
-
-    // The reply still shows, but it records nothing for the new team.
-    try std.testing.expectEqual(token_pass.Status.unknown, app.model_cache.tokenPassStatus());
-    try std.testing.expect(app.notices >= 1);
-    try std.testing.expectEqual(@as(usize, 1), app.fetches.load(.seq_cst));
-}
-
-test "a Token Pass reply for the current credential records that the team has Token Pass" {
-    if (@import("builtin").single_threaded) return error.SkipZigTest;
-    var app = TokenPassReplyFakeApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    try app.startLookup();
-    try app.collectReply();
-
-    try std.testing.expectEqual(token_pass.Status.active, app.model_cache.tokenPassStatus());
-    try std.testing.expectEqual(@as(usize, 1), app.fetches.load(.seq_cst));
 }
 
 test "app_commands routes clear through carry-forward session reset" {

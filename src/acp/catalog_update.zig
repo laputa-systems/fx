@@ -110,13 +110,6 @@ pub fn loadEndedFd(state: *const server.ServerState, client_applies_updates: boo
     return state.catalog_wake.fds[1];
 }
 
-/// The file the launch credential read writes to when it ends, so the
-/// reader takes the read at once (`waitForInputOrLoad`).
-pub fn startupReadEndedFd(state: *const server.ServerState) ?std.posix.fd_t {
-    if (!state.catalog_wake.isOpen()) return null;
-    return state.catalog_wake.fds[1];
-}
-
 /// Frees the follow-up, if one waits.
 pub fn clear(state: *server.ServerState) void {
     if (state.catalog_follow_up) |*follow_up| follow_up.deinit(state.alloc);
@@ -157,14 +150,6 @@ pub fn beforePrompt(state: *server.ServerState, alloc: Allocator) !void {
 pub fn afterSetupReply(state: *server.ServerState, alloc: Allocator, sent: []const u8) void {
     clear(state);
     const request = server.sessionCatalogRequest(state, null) orelse return;
-    // The catalog loads with the launch credential, which is still being
-    // read: the load starts once the read ends, and the update follows it.
-    if (server.startupCredentialPending(state) and state.catalog_wake.isOpen()) {
-        remember(state, request.session_id, sent) catch |err| {
-            debug_trace.logf("acp", "event=catalog_update outcome=dropped session={s} reason={s}", .{ request.session_id, @errorName(err) });
-        };
-        return;
-    }
     if (!state.capability_resolver.refreshDue(request.provider, request.input.access)) return;
     if (state.catalog_wake.isOpen() and request.provider.reports_connection) {
         state.capability_resolver.startLoad(state.alloc, request.provider, request.input);
@@ -212,7 +197,7 @@ pub fn noteSent(state: *server.ServerState, sent: []const u8) void {
     follow_up.sent = copy;
 }
 
-/// Where a launch credential read or a catalog load is: none that the reader
+/// Where a catalog load is: none that the reader
 /// has not taken, one that runs, or one that ended and waits for the reader.
 pub const Progress = enum { none, running, ended };
 
@@ -229,18 +214,14 @@ const WaitPlan = enum {
 };
 
 /// What `waitPlan` decides on. While no prompt runs, only the reader's thread
-/// takes a read or a load, so one that it has not taken stays there until it
-/// does, and each writes its wake byte after it ended. So waiting while one
-/// is untaken can miss no wake, where waiting only while one runs could: it
-/// can end between the loop's take and this check.
+/// takes a load, so one that it has not taken stays there until it does, and
+/// it writes its wake byte after it ended. So waiting while one is untaken
+/// can miss no wake, where waiting only while one runs could: it can end
+/// between the loop's take and this check.
 const WaitFacts = struct {
     wake_open: bool,
-    startup_read: Progress,
     follow_up: bool,
     prompt_runs: bool,
-    /// The launch credential is not the server's yet, so no load starts and
-    /// `sendLanded` keeps the follow-up until a request settles it.
-    startup_credential_pending: bool,
     /// `.none` where `waitPlan` does not read it (`readsLoad`).
     load: Progress,
     /// No subagent works (`server.mayRefreshCatalog`). While one works,
@@ -249,37 +230,24 @@ const WaitFacts = struct {
     may_refresh_catalog: bool,
 };
 
-/// Pure: whether the reader waits for more than input. A launch credential
-/// read the reader has not taken needs it whether or not a follow-up waits.
-/// While a turn runs only its thread changes the resolver, so the reader
+/// Pure: whether the reader waits for more than input. While a turn runs only its thread changes the resolver, so the reader
 /// waits for the turn's end (`wakeReader`); a reply it sends meanwhile reads
 /// it under `lockAdoption`. A follow-up whose load ended, or that a turn
 /// already took, waits only for the subagents: `sendLanded` ends it once they
 /// are quiet, so going round at once cannot spin.
 fn waitPlan(facts: WaitFacts) WaitPlan {
     if (!facts.wake_open) return .read_input;
-    switch (facts.startup_read) {
-        .running => return .wait_both,
-        .ended => return if (facts.prompt_runs) .wait_both else .take_now,
-        .none => {},
-    }
     if (!facts.follow_up) return .read_input;
     if (facts.prompt_runs) return .wait_both;
-    if (facts.startup_credential_pending) return .read_input;
     return switch (facts.load) {
         .running => .wait_both,
         .ended, .none => if (facts.may_refresh_catalog) .take_now else .wait_both,
     };
 }
 
-test "the reader waits for every read or load it has not taken, and loops at once for one that already ended" {
-    const base: WaitFacts = .{ .wake_open = true, .startup_read = .none, .follow_up = false, .prompt_runs = false, .startup_credential_pending = false, .load = .none, .may_refresh_catalog = true };
+test "the reader waits for every load it has not taken, and loops at once for one that already ended" {
+    const base: WaitFacts = .{ .wake_open = true, .follow_up = false, .prompt_runs = false, .load = .none, .may_refresh_catalog = true };
     try std.testing.expectEqual(WaitPlan.read_input, waitPlan(base));
-    var read = base;
-    read.startup_read = .running;
-    try std.testing.expectEqual(WaitPlan.wait_both, waitPlan(read));
-    read.startup_read = .ended;
-    try std.testing.expectEqual(WaitPlan.take_now, waitPlan(read));
     var follow = base;
     follow.follow_up = true;
     follow.load = .running;
@@ -292,19 +260,13 @@ test "the reader waits for every read or load it has not taken, and loops at onc
     try std.testing.expectEqual(WaitPlan.wait_both, waitPlan(follow));
     follow.prompt_runs = true;
     try std.testing.expectEqual(WaitPlan.wait_both, waitPlan(follow));
-    // A launch read that ended unreadable: no load starts until a request
-    // settles the credential, and only input brings one.
-    var unsettled = base;
-    unsettled.follow_up = true;
-    unsettled.startup_credential_pending = true;
-    try std.testing.expectEqual(WaitPlan.read_input, waitPlan(unsettled));
-    var closed = read;
+    var closed = follow;
     closed.wake_open = false;
     try std.testing.expectEqual(WaitPlan.read_input, waitPlan(closed));
 }
 
 test "the reader waits for the subagents' quiet when a turn already took the load a follow-up waits for" {
-    const taken: WaitFacts = .{ .wake_open = true, .startup_read = .none, .follow_up = true, .prompt_runs = false, .startup_credential_pending = false, .load = .none, .may_refresh_catalog = false };
+    const taken: WaitFacts = .{ .wake_open = true, .follow_up = true, .prompt_runs = false, .load = .none, .may_refresh_catalog = false };
     try std.testing.expectEqual(WaitPlan.wait_both, waitPlan(taken));
     // The subagents went quiet after `sendLanded` looked: it ends the
     // follow-up now, so going round cannot spin.
@@ -323,16 +285,16 @@ test "the reader's wait is the same with the load left out wherever it does not 
     const progress = [_]Progress{ .none, .running, .ended };
     const bools = [_]bool{ false, true };
     var checked: usize = 0;
-    for (bools) |wake_open| for (progress) |startup_read| for (bools) |follow_up| for (bools) |prompt_runs| for (bools) |startup_credential_pending| for (progress) |load| for (bools) |may_refresh_catalog| {
+    for (bools) |wake_open| for (bools) |follow_up| for (bools) |prompt_runs| for (progress) |load| for (bools) |may_refresh_catalog| {
         if (readsLoad(follow_up, prompt_runs)) continue;
-        const facts: WaitFacts = .{ .wake_open = wake_open, .startup_read = startup_read, .follow_up = follow_up, .prompt_runs = prompt_runs, .startup_credential_pending = startup_credential_pending, .load = load, .may_refresh_catalog = may_refresh_catalog };
+        const facts: WaitFacts = .{ .wake_open = wake_open, .follow_up = follow_up, .prompt_runs = prompt_runs, .load = load, .may_refresh_catalog = may_refresh_catalog };
         var unread = facts;
         unread.load = .none;
         try std.testing.expectEqual(waitPlan(facts), waitPlan(unread));
         checked += 1;
     };
-    // 2 * 3 * 2 * 2 * 2 * 3 * 2 = 288 cases, of which 2 * 3 * 2 * 3 * 2 = 72 read the load.
-    try std.testing.expectEqual(@as(usize, 216), checked);
+    // 2 * 2 * 2 * 3 * 2 = 48 cases, of which 2 * 3 * 2 = 12 read the load.
+    try std.testing.expectEqual(@as(usize, 36), checked);
 }
 
 /// Tests only: how many times the reader read the resolver's load.
@@ -358,10 +320,8 @@ fn waitFacts(state: *const server.ServerState) WaitFacts {
     const prompt_runs = state.active_prompt != null;
     return .{
         .wake_open = state.catalog_wake.isOpen(),
-        .startup_read = server.startupReadProgress(state),
         .follow_up = follow_up,
         .prompt_runs = prompt_runs,
-        .startup_credential_pending = server.startupCredentialPending(state),
         .load = if (readsLoad(follow_up, prompt_runs)) loadProgress(&state.capability_resolver) else .none,
         .may_refresh_catalog = server.mayRefreshCatalog(state),
     };
@@ -379,8 +339,8 @@ pub fn wakeReader(state: *const server.ServerState) void {
     _ = std.c.write(state.catalog_wake.fds[1], &[1]u8{0}, 1);
 }
 
-/// Waits until the client's input can be read, or the launch credential
-/// read, the load a follow-up waits for, or the turn that holds it ends
+/// Waits until the client's input can be read, or the load a follow-up waits
+/// for, or the turn that holds it ends
 /// (`waitPlan`). Returns true when the pipe woke it, or when what it would
 /// wait for has already ended, so the reader takes it before it reads on.
 /// It returns false at once when nothing waits or a whole line is already
@@ -428,8 +388,6 @@ pub fn drainWakeForTest(state: *const server.ServerState) void {
 pub fn sendLanded(state: *server.ServerState, alloc: Allocator) void {
     const follow_up = state.catalog_follow_up orelse return;
     if (state.active_prompt != null or !server.mayRefreshCatalog(state)) return;
-    // The load starts once the launch credential is the server's.
-    if (server.startupCredentialPending(state)) return;
     if (state.capability_resolver.loadRunning()) return;
     defer clear(state);
     const request = server.sessionCatalogRequest(state, null) orelse return;

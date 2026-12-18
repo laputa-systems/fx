@@ -321,7 +321,6 @@ const PatchApplication = struct {
 };
 
 const UserPreferenceField = enum(u4) {
-    model,
     permission_mode,
     effort,
     fast_mode,
@@ -339,7 +338,6 @@ const UserPreferenceField = enum(u4) {
 
     fn snapshotName(self: UserPreferenceField) []const u8 {
         return switch (self) {
-            .model => "settings.json.preference-migration.model.json",
             .permission_mode => "settings.json.preference-migration.permission_mode.json",
             .effort => "settings.json.preference-migration.effort.json",
             .fast_mode => "settings.json.preference-migration.fast_mode.json",
@@ -355,7 +353,6 @@ const UserPreferenceField = enum(u4) {
 };
 
 const user_preference_fields = [_]UserPreferenceField{
-    .model,
     .permission_mode,
     .effort,
     .fast_mode,
@@ -1314,7 +1311,7 @@ test "plain preference patches reject values the parser would refuse" {
         .{ .max_tool_result_bytes = 10 },
         .{ .auto_compact_percent = 95 },
         .{ .remove = "models" },
-        .{ .remove = "models.codex" },
+        .{ .remove = "models.omlx" },
         .{ .remove = "status_line.contxt" },
         .{ .remove = "fast_mdoe" },
     };
@@ -1391,19 +1388,20 @@ test "provider patch writes one bounded provider model collection" {
     var root = try std.json.parseFromSliceLeaky(
         std.json.Value,
         arena.allocator(),
-        "{\"model\":\"gateway/model\"}",
+        "{\"theme\":\"dark\"}",
         .{},
     );
+    const opencode_go = model_provider.parse("opencode-go").?;
     const application = try applyUserPatchToRoot(arena.allocator(), &root, .{
-        .provider = .codex,
-        .model_preference = .{ .provider = .codex, .model = "gpt-5.4-mini" },
+        .provider = opencode_go,
+        .model_preference = .{ .provider = opencode_go, .model = "glm-5.1" },
     });
     try std.testing.expect(application.changed);
-    try std.testing.expectEqualStrings("gateway/model", root.object.get("model").?.string);
-    try std.testing.expectEqualStrings("codex", root.object.get("provider").?.string);
-    try std.testing.expectEqualStrings("gpt-5.4-mini", root.object.get("models").?.object.get("codex").?.string);
-    try std.testing.expect(!root.object.contains("codex_model"));
-    try std.testing.expectEqual(model_provider.ProviderId.codex, model_provider.parse(root.object.get("provider").?.string).?);
+    try std.testing.expectEqualStrings("dark", root.object.get("theme").?.string);
+    try std.testing.expectEqualStrings("opencode-go", root.object.get("provider").?.string);
+    try std.testing.expectEqualStrings("glm-5.1", root.object.get("models").?.object.get("opencode-go").?.string);
+    try std.testing.expect(!root.object.contains("model"));
+    try std.testing.expect(opencode_go.eql(model_provider.parse(root.object.get("provider").?.string).?));
 }
 
 test "model and fast patch binds the fast preference atomically" {
@@ -1414,11 +1412,11 @@ test "model and fast patch binds the fast preference atomically" {
     var root = try std.json.parseFromSliceLeaky(
         std.json.Value,
         arena.allocator(),
-        "{\"models\":{\"gateway\":\"provider/old\"},\"fast_mode\":true}",
+        "{\"models\":{\"omlx\":\"provider/old\"},\"fast_mode\":true}",
         .{},
     );
     _ = try applyUserPatchToRoot(arena.allocator(), &root, .{
-        .model_preference = .{ .provider = .gateway, .model = "provider/fast-toggle" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "provider/fast-toggle" },
         .fast_mode = true,
     });
     const binding = root.object.get("fast_mode_model_bound");
@@ -1426,7 +1424,7 @@ test "model and fast patch binds the fast preference atomically" {
     try std.testing.expect(binding.?.bool);
 
     _ = try applyUserPatchToRoot(arena.allocator(), &root, .{
-        .model_preference = .{ .provider = .gateway, .model = "provider/default" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "provider/default" },
     });
     try std.testing.expect(!root.object.contains("fast_mode_model_bound"));
 }
@@ -1702,13 +1700,6 @@ fn cleanupLegacyWorkspacePreferences(
         if (entry.value_ptr.* != .object) continue;
         const removed_before = application.legacy_fields_removed;
 
-        removeLegacyLeaf(
-            &entry.value_ptr.object,
-            "model",
-            .model,
-            patch.model_preference != null and patch.model_preference.?.provider == .gateway,
-            application,
-        );
         removeLegacyLeaf(
             &entry.value_ptr.object,
             "permission_mode",
@@ -2774,7 +2765,7 @@ test "user patch writes user preferences at top level" {
     defer store.deinit(alloc);
 
     var outcome = try store.applyUserPatch(alloc, .{
-        .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-5.4" },
         .permission_mode = .yolo,
         .yolo_acknowledged = true,
         .effort = types.ReasoningEffort.literal("high"),
@@ -2794,7 +2785,7 @@ test "user patch writes user preferences at top level" {
 
     const bytes = try store.readPrimaryForTest(alloc);
     defer alloc.free(bytes);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"models\":{\"gateway\":\"openai/gpt-5.4\"}") != null);
+    try std.testing.expect(std.mem.find(u8, bytes, "\"models\":{\"omlx\":\"openai/gpt-5.4\"}") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"permission_mode\":\"full-access\"") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"yolo_acknowledged\":true") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"effort\":\"high\"") != null);
@@ -2826,7 +2817,7 @@ test "user patch retires presentation settings without rejecting their values" {
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);
 
-    var outcome = try store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" } });
+    var outcome = try store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-5.4" } });
     defer outcome.deinit(alloc);
     try std.testing.expect(outcome == .committed);
 
@@ -3309,9 +3300,9 @@ test "user patch snapshots and removes legacy workspace copies" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     const original =
-        "{\"model\":\"old/global\",\"future\":7,\"workspaces\":{" ++
-        "\"/workspace/a\":{\"model\":\"workspace/a\",\"permission_mode\":\"ask\",\"input_appearance\":\"lines\",\"sandbox\":\"none\"}," ++
-        "\"/workspace/b\":{\"model\":\"workspace/b\",\"permission_mode\":\"auto\",\"input_appearance\":\"lines\",\"effort\":\"low\"}," ++
+        "{\"models\":{\"omlx\":\"old/global\"},\"future\":7,\"workspaces\":{" ++
+        "\"/workspace/a\":{\"permission_mode\":\"ask\",\"input_appearance\":\"lines\",\"sandbox\":\"none\"}," ++
+        "\"/workspace/b\":{\"permission_mode\":\"auto\",\"input_appearance\":\"lines\",\"effort\":\"low\"}," ++
         "\"legacy-string\":\"preserve-me\"}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", original);
 
@@ -3321,23 +3312,21 @@ test "user patch snapshots and removes legacy workspace copies" {
     defer store.deinit(alloc);
 
     var outcome = try store.applyUserPatch(alloc, .{
-        .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-5.4" },
         .permission_mode = .auto,
     });
     defer outcome.deinit(alloc);
 
     try std.testing.expect(outcome == .committed);
-    try std.testing.expectEqual(@as(usize, 4), outcome.committed.cleanup.fields_removed);
+    try std.testing.expectEqual(@as(usize, 2), outcome.committed.cleanup.fields_removed);
     try std.testing.expectEqual(@as(usize, 2), outcome.committed.cleanup.workspaces_changed);
-    try std.testing.expectEqual(@as(usize, 2), outcome.committed.cleanup.recovery_paths.len);
+    try std.testing.expectEqual(@as(usize, 1), outcome.committed.cleanup.recovery_paths.len);
 
     const bytes = try store.readPrimaryForTest(alloc);
     defer alloc.free(bytes);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"models\":{\"gateway\":\"openai/gpt-5.4\"}") != null);
+    try std.testing.expect(std.mem.find(u8, bytes, "\"models\":{\"omlx\":\"openai/gpt-5.4\"}") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"permission_mode\":\"auto\"") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "input_appearance") == null);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"model\":\"workspace/a\"") == null);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"model\":\"workspace/b\"") == null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"permission_mode\":\"ask\"") == null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"input_appearance\":\"lines\"") == null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"sandbox\":\"none\"") != null);
@@ -3430,7 +3419,7 @@ test "later migration refreshes the bounded field recovery snapshot" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     const first_original =
-        "{\"workspaces\":{\"/workspace/a\":{\"model\":\"legacy/one\"}}}\n";
+        "{\"workspaces\":{\"/workspace/a\":{\"permission_mode\":\"ask\"}}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", first_original);
 
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
@@ -3438,7 +3427,7 @@ test "later migration refreshes the bounded field recovery snapshot" {
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);
 
-    var first = try store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "user/one" } });
+    var first = try store.applyUserPatch(alloc, .{ .permission_mode = .auto });
     defer first.deinit(alloc);
     const first_path = try alloc.dupe(
         u8,
@@ -3447,9 +3436,9 @@ test "later migration refreshes the bounded field recovery snapshot" {
     defer alloc.free(first_path);
 
     const second_original =
-        "{\"model\":\"user/one\",\"workspaces\":{\"/workspace/b\":{\"model\":\"legacy/two\"}}}\n";
+        "{\"permission_mode\":\"auto\",\"workspaces\":{\"/workspace/b\":{\"permission_mode\":\"ask\"}}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", second_original);
-    var second = try store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "user/two" } });
+    var second = try store.applyUserPatch(alloc, .{ .permission_mode = .auto });
     defer second.deinit(alloc);
 
     try std.testing.expect(std.mem.eql(
@@ -3479,7 +3468,7 @@ test "later migration refreshes the bounded field recovery snapshot" {
     var iterator = backups.iterate();
     var migration_count: usize = 0;
     while (try iterator.next(io_mod.getIo())) |entry| {
-        if (std.mem.startsWith(u8, entry.name, "settings.json.preference-migration.model")) {
+        if (std.mem.startsWith(u8, entry.name, "settings.json.preference-migration.permission_mode")) {
             migration_count += 1;
         }
     }
@@ -3528,8 +3517,8 @@ test "migration snapshot failure leaves primary byte identical" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     const original =
-        "{\"model\":\"old/global\",\"workspaces\":{" ++
-        "\"/workspace/a\":{\"model\":\"workspace/a\",\"sandbox\":\"none\"}}}\n";
+        "{\"permission_mode\":\"ask\",\"workspaces\":{" ++
+        "\"/workspace/a\":{\"permission_mode\":\"ask\",\"sandbox\":\"none\"}}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", original);
 
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
@@ -3540,7 +3529,7 @@ test "migration snapshot failure leaves primary byte identical" {
 
     try std.testing.expectError(
         error.SettingsMigrationSnapshotFailed,
-        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" } }),
+        store.applyUserPatch(alloc, .{ .permission_mode = .auto }),
     );
 
     const bytes = try store.readPrimaryForTest(alloc);
@@ -3624,7 +3613,7 @@ test "oversized migration candidate fails before creating recovery snapshot" {
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
 
     const original_len = max_settings_bytes - 100;
-    const prefix = "{\"workspaces\":{\"/workspace/a\":{\"model\":\"x\",\"future\":true}},\"pad\":\"";
+    const prefix = "{\"workspaces\":{\"/workspace/a\":{\"permission_mode\":\"ask\",\"future\":true}},\"pad\":\"";
     const suffix = "\"}\n";
     const original = try alloc.alloc(u8, original_len);
     defer alloc.free(original);
@@ -3644,7 +3633,7 @@ test "oversized migration candidate fails before creating recovery snapshot" {
 
     try std.testing.expectError(
         error.SettingsTooLarge,
-        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = model } }),
+        store.applyUserPatch(alloc, .{ .permission_mode = .auto, .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = model } }),
     );
     const bytes = try store.readPrimaryForTest(alloc);
     defer alloc.free(bytes);
@@ -3864,7 +3853,7 @@ test "user patch traces metadata without settings content" {
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);
     var outcome = try store.applyUserPatch(alloc, .{
-        .model_preference = .{ .provider = .gateway, .model = "FX_MODEL_SECRET" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "FX_MODEL_SECRET" },
         .fast_mode = true,
     });
     defer outcome.deinit(alloc);
@@ -3932,7 +3921,7 @@ test "multi-value user patch commits model effort and fast mode once" {
     defer store.deinit(alloc);
 
     var outcome = try store.applyUserPatch(alloc, .{
-        .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-5.4" },
         .effort = types.ReasoningEffort.literal("high"),
         .fast_mode = false,
     });
@@ -4017,7 +4006,7 @@ test "oversized candidate leaves prior primary unchanged" {
     @memset(oversized_model, 'm');
     try std.testing.expectError(
         error.InvalidDurableField,
-        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = oversized_model } }),
+        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = oversized_model } }),
     );
     const primary = try store.readPrimaryForTest(alloc);
     defer alloc.free(primary);
@@ -4410,7 +4399,7 @@ test "indeterminate migration retains recovery metadata for the caller" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     const original =
-        "{\"workspaces\":{\"/workspace/a\":{\"model\":\"legacy/model\",\"future\":true}}}\n";
+        "{\"workspaces\":{\"/workspace/a\":{\"permission_mode\":\"ask\",\"future\":true}}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", original);
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
     defer alloc.free(home);
@@ -4420,7 +4409,7 @@ test "indeterminate migration retains recovery metadata for the caller" {
 
     try std.testing.expectError(
         error.SettingsCommitIndeterminate,
-        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "user/model" } }),
+        store.applyUserPatch(alloc, .{ .permission_mode = .auto }),
     );
     var cleanup = store.takeFailureCleanup();
     defer cleanup.deinit(alloc);
@@ -5163,7 +5152,7 @@ test "a shortcut set adds one key and keeps every other profile key" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const home = try shortcutFixtureHome(alloc, &tmp, "{\"theme\":\"dark\",\"models\":{\"gateway\":\"openai/gpt-5\"},\"shortcuts\":{\"alt+m\":\"/model\"}}\n");
+    const home = try shortcutFixtureHome(alloc, &tmp, "{\"theme\":\"dark\",\"models\":{\"omlx\":\"openai/gpt-5\"},\"shortcuts\":{\"alt+m\":\"/model\"}}\n");
     defer alloc.free(home);
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);

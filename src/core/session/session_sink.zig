@@ -33,6 +33,7 @@ const checkpoint_codec = @import("../agent/runtime/checkpoint.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const js_host_session_store = @import("js_host_session_store.zig");
 const model_provider = @import("../config/model_provider.zig");
+const test_provider = @import("test_provider.zig");
 const runtime_profile = @import("../hosts/runtime_profile.zig");
 
 const Allocator = std.mem.Allocator;
@@ -1569,8 +1570,10 @@ test "a session log keeps each preference the client chose, and never the enviro
     var store = try session_adapter.Store.open(alloc, home);
     defer store.deinit(alloc);
     var settings_model = "openai/settings-model".*;
+    const omlx = try test_provider.omlx();
+    const openrouter = try test_provider.openrouter();
     const sink = try SessionSink.createLog(alloc, &store, "/w", .acp, .{
-        .preferences = .{ .model = &settings_model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .provider = omlx, .model = &settings_model, .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     });
@@ -1588,7 +1591,7 @@ test "a session log keeps each preference the client chose, and never the enviro
     };
     // The session runs on FX_MODEL, which an effort change does not keep.
     var live: LiveSession = .{
-        .provider = .{ .value = .gateway, .source = .session },
+        .provider = .{ .value = omlx, .source = .session },
         .model = .{ .value = "openai/env-model", .source = .env },
         .effort = .{ .value = .auto, .source = .session },
         .fast_mode = .{ .value = false, .source = .session },
@@ -1596,17 +1599,17 @@ test "a session log keeps each preference the client chose, and never the enviro
         .now_ms = 1,
     };
     try sink.preferenceChosen(alloc, &runtime, live, .{ .effort = .literal("high") });
-    try Kept.expect(sink, .gateway, "openai/settings-model", .literal("high"));
+    try Kept.expect(sink, omlx, "openai/settings-model", .literal("high"));
     // A model the client picks on the session's own provider is kept.
     try sink.preferenceChosen(alloc, &runtime, live, .{ .model = "openai/picked" });
-    try Kept.expect(sink, .gateway, "openai/picked", .literal("high"));
+    try Kept.expect(sink, omlx, "openai/picked", .literal("high"));
     // On FX_PROVIDER's provider it is not: the log keeps the pair it had.
-    live.provider = .{ .value = .codex, .source = .env };
+    live.provider = .{ .value = openrouter, .source = .env };
     try sink.preferenceChosen(alloc, &runtime, live, .{ .model = "gpt-env-provider" });
-    try Kept.expect(sink, .gateway, "openai/picked", .literal("high"));
+    try Kept.expect(sink, omlx, "openai/picked", .literal("high"));
     // A provider the client picks is kept with its model.
-    try sink.preferenceChosen(alloc, &runtime, live, .{ .provider = .{ .id = .codex, .model = "gpt-chosen" } });
-    try Kept.expect(sink, .codex, "gpt-chosen", .literal("high"));
+    try sink.preferenceChosen(alloc, &runtime, live, .{ .provider = .{ .id = openrouter, .model = "gpt-chosen" } });
+    try Kept.expect(sink, openrouter, "gpt-chosen", .literal("high"));
 }
 
 test "a session log keeps Fast and Ultrafast as their own field, and never the environment's model beside them" {

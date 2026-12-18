@@ -128,7 +128,6 @@ pub fn parseArgs(
 /// permissions or swap the model behind permission reviews.
 const Writable = enum {
     auto_compact_percent,
-    cache_warming,
     collapse_tool_calls,
     context,
     effort,
@@ -142,12 +141,8 @@ const Writable = enum {
     max_tool_result_bytes,
     message_background,
     @"prompt_history.enabled",
-    provider_strict,
     rex_resume_rule,
     rex_session_rename,
-    sandbox_project,
-    sandbox_team,
-    session_titles,
     slash_menu_categories,
     @"sound.attention_required",
     @"sound.max",
@@ -156,7 +151,6 @@ const Writable = enum {
     @"status_line.session",
     @"status_line.workspace",
     theme,
-    ultrafast_mode,
 };
 
 pub const Change = struct {
@@ -208,16 +202,6 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
                 return invalid(problem, "auto or an effort name such as high");
             return .{ .patch = patch, .value = .{ .string = raw } };
         },
-        .sandbox_team => {
-            if (!settings_keys.fitsText(.resource_name, raw)) return invalid(problem, resource_name_values);
-            patch.sandbox_team = raw;
-            return .{ .patch = patch, .value = .{ .string = raw } };
-        },
-        .sandbox_project => {
-            if (!settings_keys.fitsText(.resource_name, raw)) return invalid(problem, resource_name_values);
-            patch.sandbox_project = raw;
-            return .{ .patch = patch, .value = .{ .string = raw } };
-        },
         .theme => {
             const value = themes.parseValue(raw) orelse return invalid(problem, profile_paths.displayText(theme_values));
             if (value == .named and !themes.validThemeName(value.named)) return invalid(problem, profile_paths.displayText(theme_values));
@@ -250,7 +234,6 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
 
     const enabled = parseSwitch(raw) orelse return invalid(problem, "true or false");
     switch (writable) {
-        .cache_warming => patch.cache_warming = enabled,
         .collapse_tool_calls => patch.collapse_tool_calls = enabled,
         .context => patch.context = enabled,
         .@"experimental.hooks" => patch.experimental_hooks = enabled,
@@ -261,10 +244,8 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
         .fast_mode => patch.fast_mode = enabled,
         .message_background => patch.message_background = enabled,
         .@"prompt_history.enabled" => patch.prompt_history_enabled = enabled,
-        .provider_strict => patch.provider_strict = enabled,
         .rex_resume_rule => patch.rex_resume_rule = enabled,
         .rex_session_rename => patch.rex_session_rename = enabled,
-        .session_titles => patch.session_titles = enabled,
         .slash_menu_categories => patch.slash_menu_categories = enabled,
         .@"sound.attention_required" => patch.notification_attention_required = enabled,
         .@"sound.max" => patch.notification_max = enabled,
@@ -272,14 +253,12 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
         .@"status_line.context" => patch.statusline_item = .{ .item = .context, .enabled = enabled },
         .@"status_line.session" => patch.statusline_item = .{ .item = .session, .enabled = enabled },
         .@"status_line.workspace" => patch.statusline_item = .{ .item = .workspace, .enabled = enabled },
-        .ultrafast_mode => patch.ultrafast_mode = enabled,
-        .effort, .theme, .max_agent_steps, .max_tool_result_bytes, .auto_compact_percent, .sandbox_team, .sandbox_project => unreachable,
+        .effort, .theme, .max_agent_steps, .max_tool_result_bytes, .auto_compact_percent => unreachable,
     }
     return .{ .patch = patch, .value = .{ .bool = enabled } };
 }
 
 const theme_values = settings_keys.find("theme").?.description;
-const resource_name_values = "1 to 100 letters, digits, -, _, or .; the names . and .. are not allowed";
 
 const secret_prefix = "experimental.";
 
@@ -437,17 +416,14 @@ fn ownerHint(key: []const u8) []const u8 {
     if (std.mem.eql(u8, key, "experimental")) return groupHint("experimental");
     const head = key[0 .. std.mem.findScalar(u8, key, '.') orelse key.len];
     const hints = [_]struct { keys: []const []const u8, hint: []const u8 }{
-        .{ .keys = &.{ "model", "models", "codex_model", comptime fleet_profile.neutralizeText("grok_model") }, .hint = "use /model in a session" },
+        .{ .keys = &.{"models"}, .hint = "use /model in a session" },
         .{ .keys = &.{"provider"}, .hint = "use fx provider <name>" },
         .{ .keys = &.{"permission_mode"}, .hint = "use /permissions in a session, or --permission-mode for one run" },
         .{ .keys = &.{"permission"}, .hint = "use /permissions in a session" },
-        .{ .keys = &.{"credential_source"}, .hint = "use fx login" },
-        .{ .keys = &.{"review_model"}, .hint = profile_paths.displayText("edit ~/.fx/settings.json, or set FX_REVIEW_MODEL for one run") },
         .{ .keys = &.{ "workspaces", "additional_directories" }, .hint = "use fx workspace" },
         .{ .keys = &.{ "enabledMcpjsonServers", "disabledMcpjsonServers" }, .hint = "use fx mcp approve or reject" },
         .{ .keys = &.{"enableAllProjectMcpServers"}, .hint = "use /trust in a session" },
         .{ .keys = &.{"context_limits"}, .hint = profile_paths.displayText("use --context-limit for one run, or edit ~/.fx/settings.json") },
-        .{ .keys = &.{"provider_order"}, .hint = profile_paths.displayText("use --provider-order for one run, or edit ~/.fx/settings.json") },
         .{ .keys = &.{ "yolo_acknowledged", "fast_mode_model_bound", "skill_match_fuzzy" }, .hint = "fx manages it" },
         .{ .keys = &.{"status_line"}, .hint = groupHint("status_line") },
         .{ .keys = &.{"sound"}, .hint = groupHint("sound") },
@@ -543,19 +519,10 @@ pub const OverrideProblem = union(enum) {
     write: struct { key: []const u8, value: []const u8, problem: WriteProblem },
 };
 
-const one_run_sandbox_keys = [_][]const u8{
-    settings_keys.sandbox_team_key,
-    settings_keys.sandbox_project_key,
-};
-const one_run_sandbox_reason = "the sandbox destination is saved with fx config set, never for one run";
-
 fn oneRunOverrideRefusal(key: []const u8) ?[]const u8 {
     if (shortcutKeyOf(key) != null) return "shortcuts are saved with fx config set, never for one run";
     // fx reads these once from the profile file, so a one-run value would do nothing.
     if (secretExperiment(key) != null) return "this setting is saved with fx config set, never for one run";
-    for (one_run_sandbox_keys) |name| {
-        if (std.mem.eql(u8, key, name)) return one_run_sandbox_reason;
-    }
     return null;
 }
 
@@ -707,32 +674,27 @@ pub const Effective = union(enum) {
 /// The keys `fx config` reads from the resolved state instead of the files.
 /// A test checks that each plain key is here or in `files_only_keys`.
 pub const resolved_keys = [_][]const u8{
-    "auto_compact_percent",             "cache_warming",
-    "collapse_tool_calls",              "context",                        "effort",
-    "experimental.hooks",               "experimental.intercom",          "experimental.monitor",
-    "experimental.respond_style_short", "experimental.sandbox_execution", "experimental.workspace_capture",
-    "fast_mode",                        "first_call_tool_choice",         "max_agent_steps",
-    "max_tool_result_bytes",            "message_background",             "permission_mode",
-    "prompt_history.enabled",           "provider",                       "provider_order",
-    "provider_strict",                  "review_model",                   "rex_resume_rule",
-    "rex_session_rename",               "sandbox_project",                "sandbox_team",
-    "session_titles",                   "slash_menu_categories",          "sound.attention_required",
-    "sound.max",                        "sound.turn_end",                 "status_line.context",
-    "status_line.session",              "status_line.workspace",          "theme",
-    "ultrafast_mode",
+    "auto_compact_percent",             "collapse_tool_calls",              "context",
+    "effort",                           "experimental.hooks",               "experimental.intercom",
+    "experimental.monitor",             "experimental.respond_style_short", "experimental.sandbox_execution",
+    "experimental.workspace_capture",   "fast_mode",                        "first_call_tool_choice",
+    "max_agent_steps",                  "max_tool_result_bytes",            "message_background",
+    "permission_mode",                  "prompt_history.enabled",           "provider",
+    "rex_resume_rule",                  "rex_session_rename",               "slash_menu_categories",
+    "sound.attention_required",         "sound.max",                        "sound.turn_end",
+    "status_line.context",              "status_line.session",              "status_line.workspace",
+    "theme",
 };
 
 /// Keys `fx config` shows as the files set them: objects fx checks with its
 /// own rules, model choices, editor hints, and values fx manages itself.
 const files_only_keys = [_][]const u8{
-    "$schema",                    "additional_directories", "codex_model",
-    "context_limits",             "credential_source",      "disabledMcpjsonServers",
-    "enableAllProjectMcpServers", "enabledMcpjsonServers",  "env_allow",
-    "fast_mode_model_bound",      "fast_talker",            fleet_profile.neutralizeText("gateway_endpoint"),
-    fleet_profile.neutralizeText("grok_model"),                 "model",                  "models",
-    "permission",                 "providers",              "shortcuts",
-    "skill_symlink_authorities",  "tool_placement",         "workspaces",
-    "yolo_acknowledged",
+    "$schema",                    "additional_directories",   "context_limits",
+    "credential_source",          "disabledMcpjsonServers",   "enableAllProjectMcpServers",
+    "enabledMcpjsonServers",      "env_allow",                "fast_mode_model_bound",
+    "models",                     "permission",               "providers",
+    "shortcuts",                  "skill_symlink_authorities", "tool_placement",
+    "workspaces",                 "yolo_acknowledged",
 };
 
 /// The value a run uses for `key`, read from a state that
@@ -762,19 +724,7 @@ pub fn effectiveValue(
     if (eql(u8, key, "experimental.hooks")) return boolean(state.experimental_hooks);
     if (eql(u8, key, "prompt_history.enabled")) return boolean(state.prompt_history_enabled);
     if (eql(u8, key, "provider")) return string(try arena.dupe(u8, provider.label()));
-    if (eql(u8, key, "provider_order")) {
-        if (state.provider_order.len == 0) return .none;
-        var array: std.json.Array = .init(arena);
-        for (state.provider_order) |slug| try array.append(.{ .string = slug });
-        return .{ .value = .{ .array = array } };
-    }
-    if (eql(u8, key, "provider_strict")) return boolean(state.provider_strict);
-    if (eql(u8, key, "review_model")) return if (state.review_model.len == 0) .none else string(state.review_model);
     if (eql(u8, key, "rex_resume_rule")) return boolean(state.rex_resume_rule);
-    if (eql(u8, key, settings_keys.sandbox_project_key)) return if (state.sandbox_project.len == 0) .none else string(state.sandbox_project);
-    if (eql(u8, key, settings_keys.sandbox_team_key)) return if (state.sandbox_team.len == 0) .none else string(state.sandbox_team);
-    if (eql(u8, key, "session_titles")) return boolean(state.session_title_generation);
-    if (eql(u8, key, "cache_warming")) return boolean(state.cache_warming);
     if (eql(u8, key, "rex_session_rename")) return boolean(state.rex_session_rename);
     if (eql(u8, key, "message_background")) return boolean(state.message_background);
     if (eql(u8, key, "slash_menu_categories")) return boolean(state.slash_menu_categories);
@@ -788,7 +738,6 @@ pub fn effectiveValue(
         if (themes.envOverride()) |value| return string(value);
         return if (state.theme) |value| string(value) else .none;
     }
-    if (eql(u8, key, "ultrafast_mode")) return boolean(state.ultrafast_mode);
     if (config_runtime.tool_placement.toolOfKey(key)) |tool| {
         return string(fleet_profile.tagName(config_runtime.tool_placement.placementOf(state.tool_placement, tool)));
     }
@@ -1266,7 +1215,6 @@ test "config set explains a bad value or a key it doesn't change" {
         .{ .args = &.{ "set", "experimental", "true" }, .err = error.RefusedConfigSetting, .message = "can't change experimental with fx config; set experimental.hooks, experimental.intercom, experimental.monitor, experimental.respond_style_short, or experimental.sandbox_execution" },
         .{ .args = &.{ "set", "max_tool_result_bytes", "12" }, .err = error.InvalidConfigValue, .message = "invalid value for max_tool_result_bytes: 12 (use a whole number of bytes, at least 1024)" },
         .{ .args = &.{ "set", "permission_mode", "full-access" }, .err = error.RefusedConfigSetting, .message = "can't change permission_mode with fx config; use /permissions in a session, or --permission-mode for one run" },
-        .{ .args = &.{ "unset", "review_model" }, .err = error.RefusedConfigSetting, .message = "can't change review_model with fx config; edit ~/.fx/settings.json, or set FX_REVIEW_MODEL for one run" },
         .{ .args = &.{ "set", "models.codex", "gpt" }, .err = error.RefusedConfigSetting, .message = "can't change models.codex with fx config; use /model in a session" },
         .{ .args = &.{ "set", "yolo_acknowledged", "true" }, .err = error.RefusedConfigSetting, .message = "can't change yolo_acknowledged with fx config; fx manages it" },
         .{ .args = &.{ "set", "enableAllProjectMcpServers", "true" }, .err = error.RefusedConfigSetting, .message = "can't change enableAllProjectMcpServers with fx config; use /trust in a session" },
@@ -1484,40 +1432,6 @@ test "fx config set writes each key with the type the settings list gives it" {
     }
 }
 
-test "sandbox names set, unset, and read as plain strings" {
-    var problem: WriteProblem = .none;
-    const team = try changeForTest(&.{ "set", "sandbox_team", "acme" }, &problem);
-    try std.testing.expectEqualStrings("acme", team.patch.sandbox_team.?);
-    try std.testing.expectEqualStrings("acme", team.value.?.string);
-    const project = try changeForTest(&.{ "set", "sandbox_project", "fx.sandbox-2_b" }, &problem);
-    try std.testing.expectEqualStrings("fx.sandbox-2_b", project.patch.sandbox_project.?);
-    const removed = try changeForTest(&.{ "unset", "sandbox_team" }, &problem);
-    try std.testing.expectEqualStrings("sandbox_team", removed.patch.remove.?);
-    try std.testing.expect(removed.value == null);
-}
-
-test "a sandbox name that is not a Vercel name is refused with the rule" {
-    const alloc = std.testing.allocator;
-    const too_long = text_utils.repeat("a", 101);
-    for ([_][]const u8{ "", "acme corp", "acme/corp", "acme;rm", too_long }) |value| {
-        var problem: WriteProblem = .none;
-        try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "sandbox_project", .value = value }, &problem));
-    }
-    var problem: WriteProblem = .none;
-    try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "sandbox_team", .value = "acme corp" }, &problem));
-    const message = try formatWriteProblem(alloc, "sandbox_team", "acme corp", problem, "fx config");
-    defer alloc.free(message);
-    try std.testing.expectEqualStrings("invalid value for sandbox_team: acme corp (use 1 to 100 letters, digits, -, _, or .; the names . and .. are not allowed)", message);
-
-    for ([_][]const u8{ ".", ".." }) |dots| {
-        var dots_problem: WriteProblem = .none;
-        try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "sandbox_project", .value = dots }, &dots_problem));
-        const dots_message = try formatWriteProblem(alloc, "sandbox_project", dots, dots_problem, "fx config");
-        defer alloc.free(dots_message);
-        try std.testing.expect(std.mem.find(u8, dots_message, "the names . and .. are not allowed") != null);
-    }
-}
-
 fn saveForTest(alloc: Allocator, store: *settings_store.Store, planned: Change) !void {
     var outcome = try store.applyUserPatch(alloc, planned.patch);
     defer outcome.deinit(alloc);
@@ -1529,7 +1443,7 @@ fn loadGlobalForTest(alloc: Allocator, paths: config_runtime.Paths) !Loaded {
     return load(alloc, paths, "/w", .global, &failed);
 }
 
-test "sandbox names round trip through settings.json: set, list, get, unset" {
+test "a saved setting round trips through settings.json: set, list, unset" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1551,14 +1465,14 @@ test "sandbox names round trip through settings.json: set, list, get, unset" {
     defer store.deinit(alloc);
     var problem: WriteProblem = .none;
 
-    try saveForTest(alloc, &store, try change(.{ .action = .set, .key = "sandbox_team", .value = "acme" }, &problem));
+    try saveForTest(alloc, &store, try change(.{ .action = .set, .key = "message_background", .value = "true" }, &problem));
     var saved = try loadGlobalForTest(alloc, paths);
     defer saved.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), saved.entries.items.len);
-    try std.testing.expectEqualStrings("sandbox_team", saved.entries.items[0].key);
-    try std.testing.expectEqualStrings("acme", saved.entries.items[0].value.string);
+    try std.testing.expectEqualStrings("message_background", saved.entries.items[0].key);
+    try std.testing.expect(saved.entries.items[0].value.bool);
 
-    try saveForTest(alloc, &store, try change(.{ .action = .unset, .key = "sandbox_team" }, &problem));
+    try saveForTest(alloc, &store, try change(.{ .action = .unset, .key = "message_background" }, &problem));
     var removed = try loadGlobalForTest(alloc, paths);
     defer removed.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 0), removed.entries.items.len);
@@ -1667,22 +1581,22 @@ test "a file value the reader reads in another case, with spaces, or as null is 
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    var review_model = "openai/gpt-5".*;
     var state = startup_state.StartupState{ .agent_step_limit = 25 };
     state.first_call_tool_choice = .none;
-    state.review_model = &review_model;
+    state.permission_mode = .auto;
     state.effort = .auto;
+    const omlx = model_provider.parse("omlx").?;
     const set = [_]settings_entries.Entry{
-        .{ .key = "provider", .value = .{ .string = "Codex" }, .origin = .global },
+        .{ .key = "provider", .value = .{ .string = "omlx" }, .origin = .global },
         .{ .key = "first_call_tool_choice", .value = .{ .string = " None " }, .origin = .global },
-        .{ .key = "review_model", .value = .{ .string = " openai/gpt-5 " }, .origin = .global },
+        .{ .key = "permission_mode", .value = .{ .string = "AUTO" }, .origin = .global },
         .{ .key = "effort", .value = .null, .origin = .global },
     };
-    const all = try effectiveEntries(arena, &state, .codex, &set, .{});
+    const all = try effectiveEntries(arena, &state, omlx, &set, .{});
     for ([_]struct { key: []const u8, shown: []const u8 }{
-        .{ .key = "provider", .shown = "codex" },
+        .{ .key = "provider", .shown = "omlx" },
         .{ .key = "first_call_tool_choice", .shown = "none" },
-        .{ .key = "review_model", .shown = "openai/gpt-5" },
+        .{ .key = "permission_mode", .shown = "auto" },
         .{ .key = "effort", .shown = "auto" },
     }) |case| {
         const entry = for (all) |entry| {
@@ -1709,14 +1623,15 @@ test "a value from a settings file fx ignored, or a key a workspace entry does n
     const refused_entry: Applied = .{ .layers = .{ .user_global = .merged, .user_workspace = .none, .project = .merged } };
     for ([_]Case{
         // A file fx ignored whole: loose and exact spellings, top level and workspace entry.
-        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "GATEWAY" }, .origin = .global }}, .applied = ignored_profile, .key = "provider", .origin = .default },
-        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "gateway" }, .origin = .global }}, .applied = ignored_profile, .key = "provider", .origin = .default },
+        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "omlx" }, .origin = .global }}, .applied = ignored_profile, .key = "provider", .origin = .default },
+        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "omlx" }, .origin = .global }}, .applied = ignored_profile, .key = "provider", .origin = .default },
         .{ .set = &.{.{ .key = "effort", .value = .null, .origin = .global }}, .applied = ignored_profile, .key = "effort", .origin = .default },
         .{ .set = &.{.{ .key = "first_call_tool_choice", .value = .{ .string = " Auto " }, .origin = .global }}, .applied = ignored_profile, .key = "first_call_tool_choice", .origin = .default },
-        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "GATEWAY" }, .origin = .workspace }}, .applied = ignored_profile, .key = "provider", .origin = .default },
+        .{ .set = &.{.{ .key = "first_call_tool_choice", .value = .{ .string = "AUTO" }, .origin = .global }}, .applied = ignored_profile, .key = "first_call_tool_choice", .origin = .default },
+        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "omlx" }, .origin = .workspace }}, .applied = ignored_profile, .key = "provider", .origin = .default },
         .{ .set = &.{.{ .key = "max_agent_steps", .value = .{ .integer = 25 }, .origin = .project }}, .applied = .{ .layers = .{ .user_global = .merged, .user_workspace = .merged, .project = .none } }, .key = "max_agent_steps", .origin = .default },
         // A refused top level gives only its salvaged provider routing, and its merged workspace entry stays applied.
-        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "GATEWAY" }, .origin = .global }}, .applied = salvaged_top, .key = "provider", .origin = .global },
+        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "omlx" }, .origin = .global }}, .applied = salvaged_top, .key = "provider", .origin = .global },
         .{ .set = &.{.{ .key = "effort", .value = .null, .origin = .global }}, .applied = salvaged_top, .key = "effort", .origin = .default },
         .{ .set = &.{.{ .key = "max_agent_steps", .value = .{ .integer = 25 }, .origin = .workspace }}, .applied = salvaged_top, .key = "max_agent_steps", .origin = .workspace },
         // A refused workspace entry gives nothing, and the merged top level stays applied.
@@ -1727,18 +1642,14 @@ test "a value from a settings file fx ignored, or a key a workspace entry does n
         // A key a workspace entry does not set, in any spelling.
         .{ .set = &.{.{ .key = "status_line.workspace", .value = .{ .bool = true }, .origin = .workspace }}, .applied = .{}, .key = "status_line.workspace", .origin = .default },
         // The same values from layers the run applied keep their origin.
-        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "GATEWAY" }, .origin = .global }}, .applied = .{}, .key = "provider", .origin = .global },
-        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "GATEWAY" }, .origin = .workspace }}, .applied = .{}, .key = "provider", .origin = .workspace },
+        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "omlx" }, .origin = .global }}, .applied = .{}, .key = "provider", .origin = .global },
+        .{ .set = &.{.{ .key = "first_call_tool_choice", .value = .{ .string = "AUTO" }, .origin = .global }}, .applied = .{}, .key = "first_call_tool_choice", .origin = .global },
+        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "omlx" }, .origin = .workspace }}, .applied = .{}, .key = "provider", .origin = .workspace },
         .{ .set = &.{.{ .key = "max_agent_steps", .value = .{ .integer = 25 }, .origin = .project }}, .applied = .{}, .key = "max_agent_steps", .origin = .project },
-        // An FX_* variable applies even when the file is ignored, and a lower
-        // applied layer is found under an ignored workspace key.
-        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "gateway" }, .origin = .env, .variable = "FX_PROVIDER" }}, .applied = ignored_profile, .key = "provider", .origin = .env },
-        .{ .set = &.{
-            .{ .key = "status_line.workspace", .value = .{ .bool = true }, .origin = .global },
-            .{ .key = "status_line.workspace", .value = .{ .bool = true }, .origin = .workspace },
-        }, .applied = .{}, .key = "status_line.workspace", .origin = .global },
+        // An FX_* variable applies even when the file is ignored.
+        .{ .set = &.{.{ .key = "provider", .value = .{ .string = "omlx" }, .origin = .env, .variable = "FX_PROVIDER" }}, .applied = ignored_profile, .key = "provider", .origin = .env },
     }) |case| {
-        const all = try effectiveEntries(arena, &state, .gateway, case.set, case.applied);
+        const all = try effectiveEntries(arena, &state, model_provider.parse("omlx").?, case.set, case.applied);
         const entry = for (all) |entry| {
             if (std.mem.eql(u8, entry.key, case.key)) break entry;
         } else return error.TestExpectedEqual;
@@ -1748,48 +1659,6 @@ test "a value from a settings file fx ignored, or a key a workspace entry does n
             try arena.print("{s}={t}", .{ entry.key, entry.origin }),
         );
     }
-}
-
-test "effectiveValue and effectiveEntries drop rejected sandbox_team and sandbox_project values" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const state = startup_state.StartupState{ .agent_step_limit = 25 };
-    try std.testing.expect((try effectiveValue(arena, &state, .gateway, settings_keys.sandbox_team_key)) == .none);
-    try std.testing.expect((try effectiveValue(arena, &state, .gateway, settings_keys.sandbox_project_key)) == .none);
-
-    const rejected_set = [_]settings_entries.Entry{
-        .{ .key = settings_keys.sandbox_team_key, .value = .{ .string = "bad team" }, .origin = .global },
-        .{ .key = settings_keys.sandbox_project_key, .value = .{ .string = "bad/proj" }, .origin = .global },
-    };
-    const entries = try effectiveEntries(arena, &state, .gateway, &rejected_set, .{});
-    for (entries) |entry| {
-        try std.testing.expect(!std.mem.eql(u8, entry.key, settings_keys.sandbox_team_key));
-        try std.testing.expect(!std.mem.eql(u8, entry.key, settings_keys.sandbox_project_key));
-    }
-
-    var resolved = startup_state.StartupState{
-        .agent_step_limit = 25,
-        .sandbox_team = @constCast("acme"),
-        .sandbox_project = @constCast("fx-sandbox"),
-    };
-    const team_val = try effectiveValue(arena, &resolved, .gateway, settings_keys.sandbox_team_key);
-    try std.testing.expectEqualStrings("acme", team_val.value.string);
-    const proj_val = try effectiveValue(arena, &resolved, .gateway, settings_keys.sandbox_project_key);
-    try std.testing.expectEqualStrings("fx-sandbox", proj_val.value.string);
-
-    const valid_set = [_]settings_entries.Entry{
-        .{ .key = settings_keys.sandbox_team_key, .value = .{ .string = "acme" }, .origin = .global },
-        .{ .key = settings_keys.sandbox_project_key, .value = .{ .string = "fx-sandbox" }, .origin = .workspace },
-    };
-    const valid_entries = try effectiveEntries(arena, &resolved, .gateway, &valid_set, .{});
-    try std.testing.expectEqualStrings(settings_keys.sandbox_team_key, valid_entries[0].key);
-    try std.testing.expectEqualStrings("acme", valid_entries[0].value.string);
-    try std.testing.expectEqual(settings_entries.Origin.global, valid_entries[0].origin);
-    try std.testing.expectEqualStrings(settings_keys.sandbox_project_key, valid_entries[1].key);
-    try std.testing.expectEqualStrings("fx-sandbox", valid_entries[1].value.string);
-    try std.testing.expectEqual(settings_entries.Origin.workspace, valid_entries[1].origin);
 }
 
 test "a step count past a JSON integer is shown, not cast" {
@@ -1814,7 +1683,7 @@ test "a shortcut set or unset names one entry, with the chord spelled canonicall
     try std.testing.expect(set.patch.shortcut.?.action_json == null);
     try std.testing.expectEqualStrings("/model", set.value.?.string);
 
-    const preset = try change(.{ .action = .set, .key = "shortcuts.ctrl+3", .value = "{\"provider\":\"gateway\",\"model\":\"openai/gpt-5\",\"effort\":\"high\",\"fast_mode\":true}" }, &problem);
+    const preset = try change(.{ .action = .set, .key = "shortcuts.ctrl+3", .value = "{\"provider\":\"omlx\",\"model\":\"openai/gpt-5\",\"effort\":\"high\",\"fast_mode\":true}" }, &problem);
     try std.testing.expect(preset.patch.shortcut.?.command == null);
     try std.testing.expect(preset.patch.shortcut.?.action_json != null);
 
@@ -1853,7 +1722,8 @@ test "a shortcut set refuses plain typing as a chord, a bad value, and the whole
     try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "shortcuts.alt+m", .value = "{\"action\":\"open_model_picker\"}" }, &problem));
     try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "shortcuts.alt+m", .value = "{\"action\":\"run_shell\"}" }, &problem));
     try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "shortcuts.alt+m", .value = "{\"provider\":" }, &problem));
-    try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "shortcuts.ctrl+1", .value = "{\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":true,\"ultrafast_mode\":true}" }, &problem));
+    try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "shortcuts.ctrl+1", .value = "{\"provider\":\"omlx\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":true,\"ultrafast_mode\":true}" }, &problem));
+    try std.testing.expectError(error.InvalidConfigValue, change(.{ .action = .set, .key = "shortcuts.ctrl+1", .value = "{\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":true}" }, &problem));
     try std.testing.expectError(error.RefusedConfigSetting, change(.{ .action = .set, .key = "shortcuts", .value = "{}" }, &problem));
     try std.testing.expect(settable("shortcuts.ctrl+2"));
     try std.testing.expect(!settable("shortcuts"));
@@ -1871,23 +1741,11 @@ test "a run's --config never saves a shortcut" {
     try std.testing.expect(problem == .write);
 }
 
-test "a run's --config refuses sandbox_team and sandbox_project while keeping experimental.sandbox_execution" {
-    const alloc = std.testing.allocator;
+test "a run's --config keeps experimental.sandbox_execution" {
     var problem: OverrideProblem = .none;
     const enabled = try parseOverride("experimental.sandbox_execution=true", &problem);
     try std.testing.expectEqualStrings("experimental.sandbox_execution", enabled.key);
     try std.testing.expect(enabled.value.bool);
-
-    for ([_][]const u8{
-        settings_keys.sandbox_team_key ++ "=acme",
-        settings_keys.sandbox_project_key ++ "=web",
-    }) |arg| {
-        problem = .none;
-        try std.testing.expectError(error.InvalidConfigOverride, parseOverride(arg, &problem));
-        const message = try formatOverrideProblem(alloc, problem);
-        defer alloc.free(message);
-        try std.testing.expect(std.mem.find(u8, message, "the sandbox destination is saved with fx config set, never for one run") != null);
-    }
 }
 
 test "config set and unset change the secret experiments without naming them anywhere" {
@@ -1957,7 +1815,7 @@ test "get matches a shortcut by its chord in any spelling and shows the file's s
     const alloc = std.testing.allocator;
     const entries = [_]settings_entries.Entry{
         .{ .key = "shortcuts.Alt+Ctrl+K", .value = .{ .string = "/model" }, .origin = .global },
-        .{ .key = "shortcuts.F8.provider", .value = .{ .string = "gateway" }, .origin = .global },
+        .{ .key = "shortcuts.F8.provider", .value = .{ .string = "omlx" }, .origin = .global },
         .{ .key = "shortcuts.F8.model", .value = .{ .string = "openai/gpt-5" }, .origin = .global },
     };
     const alias = try lookupEntries(alloc, &entries, "shortcuts.ALT+ctrl+k");

@@ -2628,18 +2628,12 @@ test "rendered top-level help is a complete CLI navigation page" {
     try std.testing.expect(std.mem.find(u8, text, "ask <prompt>") != null);
     try std.testing.expect(std.mem.find(u8, text, "Run one noninteractive request") != null);
     try std.testing.expect(std.mem.find(u8, text, "Draft or publish a GitHub issue") != null);
-    try std.testing.expect(std.mem.find(u8, text, "credits|balance") != null);
-    try std.testing.expect(std.mem.find(u8, text, "upgrade|update") == null);
-    try std.testing.expect(std.mem.find(u8, text, "Sign in to a model provider") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Sign out of a model provider") != null);
     try std.testing.expect(std.mem.find(u8, text, "Choose the active model provider") != null);
-    // `fx login --api-key` replaced the removed `fx setup`.
-    try std.testing.expect(std.mem.find(u8, text, "Configure a Vercel AI Gateway API key") == null);
-    try std.testing.expect(std.mem.find(u8, text, "login [provider] [--api-key]") != null);
-    try std.testing.expect(std.mem.find(u8, text, "logout [provider] [--disconnect]") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Choose a Vercel AI Gateway team") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Show Vercel AI Gateway credits") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Sign in to Vercel or a selected provider") == null);
+    try std.testing.expect(std.mem.find(u8, text, "credits|balance") == null);
+    try std.testing.expect(std.mem.find(u8, text, "upgrade|update") == null);
+    try std.testing.expect(std.mem.find(u8, text, "Sign in to") == null);
+    try std.testing.expect(std.mem.find(u8, text, "Sign out of") == null);
+    try std.testing.expect(std.mem.find(u8, text, "Vercel AI Gateway") == null);
     try std.testing.expect(std.mem.find(u8, text, "Flags:") != null);
     try std.testing.expect(std.mem.find(u8, text, "--context-limit <spec>") != null);
     try std.testing.expect(std.mem.find(u8, text, "Set name=bytes|off; repeatable") != null);
@@ -2663,21 +2657,13 @@ test "rendered top-level help is a complete CLI navigation page" {
     try std.testing.expect(std.mem.find(u8, text, "command-specific options and examples") == null);
     try std.testing.expect(std.mem.find(u8, text, "Run `/help` inside an interactive session for slash commands.") != null);
     try std.testing.expect(std.mem.find(u8, text, "Learn more about fx:  https://fx.sh/docs") != null);
-    try std.testing.expect(std.mem.find(u8, text, "\nReport a problem:     run `/feedback` inside fx\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Report a problem") == null);
     try std.testing.expect(std.mem.find(u8, text, "\n\n\nRun `fx <command> --help`") == null);
     try std.testing.expect(std.mem.find(u8, text, "Start:") == null);
     try std.testing.expect(std.mem.find(u8, text, "  Work      ") == null);
     try std.testing.expect(std.mem.find(u8, text, "More:") == null);
     try std.testing.expect(std.mem.find(u8, text, "resume [last|<id>] [--record]") == null);
     try std.testing.expect(std.mem.find(u8, text, "session migrate <id>|--id <id>") == null);
-}
-
-test "top-level help summary overrides do not change command-specific help" {
-    const login = try renderTopLevelCommandHelp(std.testing.allocator, testTopLevelRegistry(), .login);
-    defer std.testing.allocator.free(login);
-
-    try std.testing.expect(std.mem.find(u8, login, "Sign in to Vercel or a selected provider") != null);
-    try std.testing.expect(std.mem.find(u8, login, "Sign in to a model provider") == null);
 }
 
 test "terminal top-level help adds styling without changing visible content" {
@@ -2694,7 +2680,6 @@ test "terminal top-level help adds styling without changing visible content" {
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[39mask <prompt>\x1b[0m") != null);
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[38;5;243mFast, native coding agent") != null);
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[4mhttps://fx.sh/docs\x1b[0m") != null);
-    try std.testing.expect(std.mem.find(u8, terminal, "\x1b[39mrun `/feedback` inside fx\x1b[0m") != null);
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[38;5;252m") == null);
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[38;5;245m") == null);
     try std.testing.expectEqualStrings(plain, stripped);
@@ -2711,8 +2696,7 @@ test "top-level help renders flags as compact aligned rows" {
     try std.testing.expect(lineContainsBoth(wide, "-c, --continue", "Resume the remembered workspace session"));
     try std.testing.expect(lineContainsBoth(wide, "-r, --resume [last|<id>|<folder>]", "Pick a saved session, or resume the latest or an exact ID"));
     try std.testing.expect(std.mem.find(u8, wide, "Print the fx version and exit\n\nExamples:") != null);
-    try std.testing.expect(std.mem.find(u8, wide, "List available models\n\n  teams") != null);
-    try std.testing.expect(std.mem.find(u8, wide, "Show Vercel AI Gateway credits\n\n  usage") != null);
+    try std.testing.expect(std.mem.find(u8, wide, "List available models\n\n  status") != null);
     try expectAllLinesFit(narrow, 60);
 }
 
@@ -2792,13 +2776,12 @@ test "ACP help documents accepted options" {
     defer std.testing.allocator.free(text);
 
     try std.testing.expect(std.mem.find(u8, text, "fx acp\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Usage:\n  fx acp [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--log-file <path>] [login]") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Usage:\n  fx acp [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--log-file <path>]") != null);
     try std.testing.expect(std.mem.find(u8, text, "--model <id>") != null);
     try std.testing.expect(std.mem.find(u8, text, "--effort <level>") != null);
     try std.testing.expect(std.mem.find(u8, text, "--log-file <path>") != null);
-    // The login a client's terminal auth method runs.
-    try std.testing.expect(std.mem.find(u8, text, "With login, fx runs the sign-in an ACP client's terminal auth method starts, then exits.") != null);
-    // ACP sessions don't apply gateway provider routing.
+    try std.testing.expect(std.mem.find(u8, text, "login") == null);
+    try std.testing.expect(std.mem.find(u8, text, "--ultrafast") == null);
     try std.testing.expect(std.mem.find(u8, text, "--provider-order") == null);
 }
 
@@ -2886,7 +2869,7 @@ test "top-level slash completion metadata is complete" {
 test "slash completion categories follow canonical entries" {
     const registry = testSlashRegistry();
     try std.testing.expectEqual(SlashPresentationCategory.general, nthSlashCompletionCategory(registry, "/he", 0).?);
-    try std.testing.expectEqual(SlashPresentationCategory.account, nthSlashCompletionCategory(registry, "/us", 0).?);
+    try std.testing.expectEqual(SlashPresentationCategory.account, nthSlashCompletionCategory(registry, "/pro", 0).?);
     try std.testing.expectEqualStrings("General", SlashPresentationCategory.general.label());
     try std.testing.expect(nthSlashCompletionCategory(registry, "/permissions ", 0) == null);
 }
@@ -2912,8 +2895,8 @@ test "/theme completes the app's theme list with its descriptions" {
 test "help catalog groups visible commands and searches all command metadata" {
     const registry = testSlashRegistry();
 
-    try std.testing.expectEqual(@as(usize, 46), helpCatalogCount(registry, ""));
-    try std.testing.expectEqual(@as(usize, 45), helpCatalogCount(registry.withoutMonitorInMenu(), ""));
+    try std.testing.expectEqual(@as(usize, 39), helpCatalogCount(registry, ""));
+    try std.testing.expectEqual(@as(usize, 38), helpCatalogCount(registry.withoutMonitorInMenu(), ""));
     try std.testing.expectEqualStrings("/help", registry.commandText(helpCatalogSpecAt(registry, "", 0).?.*));
     try std.testing.expectEqual(@as(usize, 5), helpCatalogCategoryCount(registry, "", .general));
     try std.testing.expectEqual(@as(usize, 4), helpCatalogCount(registry, "appearance"));
@@ -2996,6 +2979,10 @@ test "top-level specs cover every TopLevelKind" {
     }
     inline for (@typeInfo(TopLevelKind).@"enum".field_values) |field_value| {
         const kind: TopLevelKind = @fromBackingInt(@intCast(field_value));
+        if (comptime fleetExcludedTopLevel(kind)) {
+            try std.testing.expect(!seen[@backingInt(kind)]);
+            continue;
+        }
         try std.testing.expect(seen[@backingInt(kind)]);
         try std.testing.expect(topLevelUsage(registry, kind).len > 0);
     }
@@ -3011,6 +2998,10 @@ test "slash specs cover every SlashKind" {
     }
     inline for (@typeInfo(SlashKind).@"enum".field_values) |field_value| {
         const kind: SlashKind = @fromBackingInt(@intCast(field_value));
+        if (comptime fleetExcludedSlash(kind)) {
+            try std.testing.expect(!seen[@backingInt(kind)]);
+            continue;
+        }
         try std.testing.expect(seen[@backingInt(kind)]);
         _ = slashSpecPtr(registry, kind);
     }
@@ -3262,18 +3253,15 @@ test "slash completion descriptions follow completion matches" {
     try std.testing.expectEqualStrings("choose what model and reasoning effort to use", nthSlashCompletionDescription(testSlashRegistry(), "/mo", 0).?);
     try std.testing.expectEqualStrings("start a fresh conversation while keeping managed processes", nthSlashCompletionDescription(testSlashRegistry(), "/cl", 0).?);
     try std.testing.expectEqualStrings("undo the latest tracked file operation", nthSlashCompletionDescription(testSlashRegistry(), "/un", 0).?);
-    try std.testing.expectEqualStrings("open the fx feedback form", nthSlashCompletionDescription(testSlashRegistry(), "/fee", 0).?);
     try std.testing.expectEqualStrings("copy a private diagnostic trace as JSONL", nthSlashCompletionDescription(testSlashRegistry(), "/tr", 0).?);
     try std.testing.expectEqualStrings("summarize context into a fresh window", nthSlashCompletionDescription(testSlashRegistry(), "/comp", 0).?);
     try std.testing.expectEqualStrings("toggle Fast mode when supported", nthSlashCompletionDescription(testSlashRegistry(), "/fa", 0).?);
 }
 
 test "slash completion aliases participate in ranked order" {
-    try std.testing.expectEqualStrings("/balance", firstSlashCompletion(testSlashRegistry(), "/ba").?);
-    try std.testing.expectEqual(@as(usize, 2), slashCompletionCount(testSlashRegistry(), "/ba"));
-    try std.testing.expectEqualStrings("/balance", nthSlashCompletion(testSlashRegistry(), "/ba", 0).?);
-    try std.testing.expectEqualStrings("/feedback", nthSlashCompletion(testSlashRegistry(), "/ba", 1).?);
-    try std.testing.expectEqualStrings("/balance", firstSlashCompletion(testSlashRegistry(), "/bal").?);
+    try std.testing.expectEqualStrings("/exit", firstSlashCompletion(testSlashRegistry(), "/exi").?);
+    try std.testing.expectEqual(@as(usize, 1), slashCompletionCount(testSlashRegistry(), "/exi"));
+    try std.testing.expectEqualStrings("/hooks", firstSlashCompletion(testSlashRegistry(), "/hook").?);
 }
 
 test "rendered slash welcome excludes non-welcome help entries" {

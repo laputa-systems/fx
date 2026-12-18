@@ -28,25 +28,25 @@ pub fn routeKeyMatches(route: []const u8, provider_label: []const u8, model: []c
 
 test "a route key matches only its own provider and model" {
     const alloc = std.testing.allocator;
-    const route = try routeKey(alloc, .gateway, "openai/gpt-5.5");
+    const route = try routeKey(alloc, parse("omlx").?, "qwen/qwen3-coder");
     defer alloc.free(route);
-    try std.testing.expect(routeKeyMatches(route, "gateway", "openai/gpt-5.5"));
-    try std.testing.expect(!routeKeyMatches(route, "codex", "openai/gpt-5.5"));
-    try std.testing.expect(!routeKeyMatches(route, "gateway", "openai/gpt-5"));
-    try std.testing.expect(!routeKeyMatches(route, "gate", "way\x00openai/gpt-5.5"));
+    try std.testing.expect(routeKeyMatches(route, "omlx", "qwen/qwen3-coder"));
+    try std.testing.expect(!routeKeyMatches(route, "openrouter", "qwen/qwen3-coder"));
+    try std.testing.expect(!routeKeyMatches(route, "omlx", "qwen/qwen3"));
+    try std.testing.expect(!routeKeyMatches(route, "om", "lx\x00qwen/qwen3-coder"));
     try std.testing.expect(!routeKeyMatches("", "", ""));
 }
 
 test "a route key tells providers that name the same model apart" {
     const alloc = std.testing.allocator;
-    const gateway = try routeKey(alloc, .gateway, "openai/gpt-5.5");
-    defer alloc.free(gateway);
-    const codex = try routeKey(alloc, .codex, "openai/gpt-5.5");
-    defer alloc.free(codex);
-    const again = try routeKey(alloc, .gateway, "openai/gpt-5.5");
+    const omlx = try routeKey(alloc, parse("omlx").?, "qwen/qwen3-coder");
+    defer alloc.free(omlx);
+    const openrouter = try routeKey(alloc, parse("openrouter").?, "qwen/qwen3-coder");
+    defer alloc.free(openrouter);
+    const again = try routeKey(alloc, parse("omlx").?, "qwen/qwen3-coder");
     defer alloc.free(again);
-    try std.testing.expect(!std.mem.eql(u8, gateway, codex));
-    try std.testing.expectEqualStrings(gateway, again);
+    try std.testing.expect(!std.mem.eql(u8, omlx, openrouter));
+    try std.testing.expectEqualStrings(omlx, again);
     var longest: ProviderId = .{ .configured = .{ .len = configured_provider.max_id_bytes } };
     @memset(&longest.configured.bytes, 'p');
     const model: [durable_model.max_bytes]u8 = @splat('m');
@@ -233,32 +233,18 @@ pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSourc
     return provider == .configured and selected == .configured;
 }
 
-test "explicit providers authorize only their own credential origins" {
-    try std.testing.expect(authorizesCredential(.gateway, .ai_gateway_api_key));
-    try std.testing.expect(authorizesCredential(.gateway, .fx_login));
-    try std.testing.expect(!authorizesCredential(.gateway, .chatgpt_subscription));
-    try std.testing.expect(authorizesCredential(.codex, .chatgpt_subscription));
-    try std.testing.expect(!authorizesCredential(.codex, .ai_gateway_api_key));
-    try std.testing.expect(!authorizesCredential(.codex, null));
-    try std.testing.expect(authorizesCredential(.grok, .grok_subscription));
-    try std.testing.expect(!authorizesCredential(.grok, .chatgpt_subscription));
-    try std.testing.expect(!authorizesCredential(.gateway, .grok_subscription));
-    try std.testing.expect(authorizesCredential(.google, .gemini_api_key));
-    try std.testing.expect(authorizesCredential(.google, .google_subscription));
-    try std.testing.expect(!authorizesCredential(.google, .ai_gateway_api_key));
-    try std.testing.expect(!authorizesCredential(.google, .fx_login));
-    try std.testing.expect(!authorizesCredential(.google, .chatgpt_subscription));
-    try std.testing.expect(!authorizesCredential(.google, .grok_subscription));
-    try std.testing.expect(!authorizesCredential(.google, null));
-    try std.testing.expect(!authorizesCredential(.gateway, .gemini_api_key));
-    try std.testing.expect(!authorizesCredential(.gateway, .google_subscription));
+test "a configured provider authorizes only its own credential origin" {
+    const configured = parse("opencode-go").?;
+    try std.testing.expect(authorizesCredential(configured, .configured));
+    try std.testing.expect(!authorizesCredential(configured, .host_managed));
+    try std.testing.expect(!authorizesCredential(configured, null));
 }
 
 test "configured provider identity serializes its binding and rejects rebinding" {
     const alloc = std.testing.allocator;
-    var registry = try configured_provider.Registry.parse_json(alloc, "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1\",\"auth\":{\"type\":\"none\"}}}");
+    var registry = try configured_provider.Registry.parse_json(alloc, "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}");
     defer registry.deinit(alloc);
-    const unbound = parse("local").?;
+    const unbound = parse("omlx").?;
     const bound = try unbound.bind(registry);
     try std.testing.expect(!unbound.same_authority(bound));
     var output: std.Io.Writer.Allocating = .init(alloc);
@@ -266,68 +252,44 @@ test "configured provider identity serializes its binding and rejects rebinding"
     try text_utils.writeJsonCompact(bound, &output.writer);
     var decoded = try std.json.parseFromSlice(ProviderId, alloc, output.written(), .{});
     defer decoded.deinit();
-    try std.testing.expectEqualStrings("local", decoded.value.label());
+    try std.testing.expectEqualStrings("omlx", decoded.value.label());
     try std.testing.expect(decoded.value.same_authority(bound));
     var changed = bound;
     changed.configured.binding.?[0] ^= 1;
     try std.testing.expectError(error.ConfiguredProviderChanged, changed.bind(registry));
     var empty = try configured_provider.Registry.parse_json(alloc, "{}");
     defer empty.deinit(alloc);
-    try std.testing.expectError(error.ConfiguredProviderRemoved, bound.bind(empty));
-    try std.testing.expectError(error.UnknownConfiguredProvider, unbound.bind(empty));
-    try std.testing.expectError(error.InvalidProviderBinding, parse_saved(.{ .string = "local" }));
+    try std.testing.expectError(error.FleetProviderUnavailable, bound.bind(empty));
+    try std.testing.expectError(error.FleetProviderUnavailable, unbound.bind(empty));
     try std.testing.expect(!authorizesCredential(.gateway, .configured));
-    try std.testing.expect(!authorizesCredential(bound, .ai_gateway_api_key));
-
-    const hex_binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    const saved_google_json = "{\"name\":\"google\",\"binding\":\"" ++ hex_binding ++ "\"}";
-    var saved_google = try std.json.parseFromSlice(ProviderId, alloc, saved_google_json, .{});
-    defer saved_google.deinit();
-    try std.testing.expect(saved_google.value == .configured);
-    try std.testing.expectEqualStrings("google", saved_google.value.label());
-    try std.testing.expectError(error.ConfiguredProviderRemoved, saved_google.value.bind(empty));
-
-    const saved_google_str = try parse_saved(.{ .string = "google" });
-    try std.testing.expectEqual(ProviderId.google, saved_google_str);
-
-    const saved_grok_json = "{\"name\":\"grok\",\"binding\":\"" ++ hex_binding ++ "\"}";
-    var grok_value = try std.json.parseFromSlice(std.json.Value, alloc, saved_grok_json, .{});
-    defer grok_value.deinit();
-    try std.testing.expectError(error.InvalidProviderBinding, parse_saved(grok_value.value));
+    try std.testing.expect(!authorizesCredential(bound, .host_managed));
 }
 
-test "provider equality compares tags before names and name keys stay name-only" {
-    const gateway = parse("gateway").?;
-    const codex = parse("codex").?;
-    try std.testing.expect(gateway.eql(parse("gateway").?));
-    try std.testing.expect(!gateway.eql(codex));
-    try std.testing.expect(!gateway.eql(parse("local").?));
-    const local = parse("local").?;
-    try std.testing.expect(local.eql(parse("local").?));
-    try std.testing.expect(!local.eql(parse("remote").?));
-    const key = NameKey.fromProvider(local);
-    try std.testing.expectEqualStrings("local", key.label());
-    try std.testing.expect(key.eqlName("local"));
-    try std.testing.expect(!key.eqlName("remote"));
-    try std.testing.expect(key.eqlProvider(local));
-    try std.testing.expect(!key.eqlProvider(parse("remote").?));
-    const builtin_key = NameKey.fromProvider(gateway);
-    try std.testing.expect(builtin_key.eqlName("gateway"));
-    try std.testing.expect(builtin_key.eqlProvider(gateway));
+test "provider equality compares names and name keys stay name-only" {
+    const omlx = parse("omlx").?;
+    const openrouter = parse("openrouter").?;
+    try std.testing.expect(omlx.eql(parse("omlx").?));
+    try std.testing.expect(!omlx.eql(openrouter));
+    try std.testing.expect(!omlx.eql(parse("opencode-go").?));
+    const key = NameKey.fromProvider(omlx);
+    try std.testing.expectEqualStrings("omlx", key.label());
+    try std.testing.expect(key.eqlName("omlx"));
+    try std.testing.expect(!key.eqlName("openrouter"));
+    try std.testing.expect(key.eqlProvider(omlx));
+    try std.testing.expect(!key.eqlProvider(openrouter));
 }
 
-test "provider parsing recognizes builtins and validated configured names" {
-    try std.testing.expectEqual(ProviderId.gateway, parse("gateway").?);
-    try std.testing.expectEqual(ProviderId.codex, parse("CODEX").?);
-    try std.testing.expectEqual(ProviderId.grok, parse("GROK").?);
-    try std.testing.expectEqual(ProviderId.google, parse("google").?);
-    try std.testing.expectEqual(ProviderId.google, parse("GOOGLE").?);
-    try std.testing.expectEqualStrings("google", ProviderId.label(&.google));
-    try std.testing.expect(parse("openai-codex").? == .configured);
+test "provider parsing validates names, and a name no connection approves still parses to be refused at bind" {
+    try std.testing.expect(parse("omlx").? == .configured);
+    try std.testing.expectEqualStrings("omlx", parse("omlx").?.label());
+    for ([_][]const u8{ "gateway", "CODEX", "GROK", "google", "openai-codex" }) |name| {
+        const parsed = parse(name).?;
+        try std.testing.expect(parsed == .configured);
+        try std.testing.expectEqualStrings(name, parsed.label());
+    }
     try std.testing.expect(parse("bad/name") == null);
     try std.testing.expect(parse("") == null);
 }
-
 
 test "fleet profile binds only approved configured connections and refuses saved built-ins" {
     const alloc = std.testing.allocator;

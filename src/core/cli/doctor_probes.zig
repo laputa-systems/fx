@@ -30,7 +30,6 @@ const doctor_areas = @import("doctor_areas.zig");
 const model_catalog = @import("../gateway/model_catalog.zig");
 const gateway_provider = @import("../gateway/gateway_provider.zig");
 const credentials = @import("../auth/credentials.zig");
-const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
 const model_provider = @import("../config/model_provider.zig");
 const mcp_runtime = @import("../mcp_host/runtime.zig");
 const output_contracts = @import("../output/output_contracts.zig");
@@ -713,22 +712,22 @@ pub fn wait(deadline: i64, catalog: ?*CatalogProbe, processes: []const *ProcessP
 
 /// The network checks doctor waits on, for its wait notice.
 pub const Waiting = struct {
-    /// The provider whose model list doctor asked for, if it asked.
-    provider: ?model_provider.ProviderId = null,
+    /// Whether doctor asked the configured provider for its model list.
+    provider_catalog: bool = false,
     /// The MCP server checks started or queued.
     mcp_servers: usize = 0,
     gh: enum { not_checked, checking } = .not_checked,
 };
 
 /// The line doctor writes to a terminal's stderr while it waits on the
-/// network checks it started, such as `checking AI Gateway, 3 MCP servers,
+/// network checks it started, such as `checking the configured provider, 3 MCP servers,
 /// and gh (up to 5 s)...`, or null when it started none. The caller owns it.
 pub fn waitNotice(alloc: Allocator, waiting: Waiting, deadline_ms: i64) Allocator.Error!?[]u8 {
     var parts: std.ArrayList([]const u8) = .empty;
     defer parts.deinit(alloc);
     var server_text: ?[]u8 = null;
     defer if (server_text) |text| alloc.free(text);
-    if (waiting.provider) |id| try parts.append(alloc, providerLabel(id));
+    if (waiting.provider_catalog) try parts.append(alloc, provider_label);
     if (waiting.mcp_servers > 0) {
         server_text = try fmt_rt.allocPrint(alloc, "{d} MCP server{s}", .{ waiting.mcp_servers, if (waiting.mcp_servers == 1) "" else "s" });
         try parts.append(alloc, server_text.?);
@@ -744,24 +743,7 @@ pub fn waitNotice(alloc: Allocator, waiting: Waiting, deadline_ms: i64) Allocato
     };
 }
 
-fn providerLabel(provider: model_provider.ProviderId) []const u8 {
-    return switch (provider) {
-        .gateway => comptime fleet_profile.neutralizeText("AI Gateway"),
-        .codex => "ChatGPT",
-        .grok => comptime fleet_profile.neutralizeText("Grok"),
-        .google => "Google",
-        .configured => "the configured provider",
-    };
-}
-
-/// The name the checks give `provider`: the gateway endpoint, by its
-/// address, while that setting is on.
-fn checkedLabel(buf: []u8, provider: model_provider.ProviderId) []const u8 {
-    if (provider == .gateway) if (gateway_endpoint.shownBaseUrl()) |base| {
-        return std.mem.print(buf, comptime fleet_profile.neutralizeText("the gateway endpoint at {s}"), .{base}) catch providerLabel(provider);
-    };
-    return providerLabel(provider);
-}
+const provider_label = "the configured provider";
 
 /// The provider and model checks from the catalog slot, read after `wait`:
 /// a request that had not finished by the deadline is a provider that could
@@ -774,8 +756,7 @@ pub fn catalogChecks(
     provider: model_provider.ProviderId,
     deadline_ms: i64,
 ) !void {
-    var label_buf: [96]u8 = undefined;
-    const label = checkedLabel(&label_buf, provider);
+    const label = provider_label;
     const login = doctor_runtime.loginCommand(provider);
     if (probe.start_error) |err| {
         try appendStaticFix(checks, alloc, .provider, .fail, try alloc.print("fx could not start the check of {s} ({f})", .{ label, error_words.of(err) }), doctor_areas.Area.again(.auth));
@@ -806,9 +787,8 @@ pub fn catalogChecks(
         .loaded => |loaded| {
             if (loaded.refused_key) {
                 try appendStaticFix(checks, alloc, .auth, .fail, try fmt_rt.allocPrint(alloc, "{s} refused the credential", .{label}), login);
-            } else if (loaded.public_only) |reason| {
-                const fix = if (reason == .fx_login_team_required) "fx teams" else login;
-                try appendStaticFix(checks, alloc, .auth, .warn, try fmt_rt.allocPrint(alloc, "{s} sent only its public model list, so the credential is not confirmed", .{label}), fix);
+            } else if (loaded.public_only != null) {
+                try appendStaticFix(checks, alloc, .auth, .warn, try fmt_rt.allocPrint(alloc, "{s} sent only its public model list, so the credential is not confirmed", .{label}), login);
             } else {
                 try appendCheck(checks, alloc, .auth, .ok, try fmt_rt.allocPrint(alloc, "{s} accepted the credential", .{label}), null);
             }
@@ -1079,8 +1059,8 @@ test "catalog checks cover every outcome the slot can hold after wait" {
         .{ .done = true, .outcome = .{ .loaded = .{ .has_model = true, .refused_key = false, .public_only = null } }, .want = &.{ .{ "auth", .ok }, .{ "model", .ok } } },
         .{ .done = true, .outcome = .{ .loaded = .{ .has_model = true, .refused_key = true, .public_only = .authenticated_credential_rejected } }, .want = &.{ .{ "auth", .fail }, .{ "model", .ok } } },
         .{ .done = true, .outcome = .{ .loaded = .{ .has_model = false, .refused_key = false, .public_only = null } }, .want = &.{ .{ "auth", .ok }, .{ "model", .fail } } },
-        // A public list, such as an fx login with no team loads, never confirms the credential.
-        .{ .done = true, .outcome = .{ .loaded = .{ .has_model = false, .refused_key = false, .public_only = .fx_login_team_required } }, .want = &.{ .{ "auth", .warn }, .{ "model", .warn } } },
+        // A public list never confirms the credential.
+        .{ .done = true, .outcome = .{ .loaded = .{ .has_model = false, .refused_key = false, .public_only = .credential_refresh_required } }, .want = &.{ .{ "auth", .warn }, .{ "model", .warn } } },
         .{ .done = true, .outcome = .{ .loaded = .{ .has_model = true, .refused_key = false, .public_only = .no_credential } }, .want = &.{ .{ "auth", .warn }, .{ "model", .ok } } },
     };
     for (cases) |case| {
@@ -1088,7 +1068,7 @@ test "catalog checks cover every outcome the slot can hold after wait" {
         probe.outcome = case.outcome;
         var checks: std.ArrayList(Check) = .empty;
         defer freeChecks(alloc, &checks);
-        try catalogChecks(&checks, alloc, &probe, .gateway, 5_000);
+        try catalogChecks(&checks, alloc, &probe, model_provider.parse("omlx").?, 5_000);
         try std.testing.expectEqual(case.want.len, checks.items.len);
         for (case.want, checks.items) |want, got| {
             try std.testing.expectEqualStrings(want[0], fleet_profile.tagName(got.name));
@@ -1101,20 +1081,15 @@ test "catalog checks cover every outcome the slot can hold after wait" {
 test "a public list asks for the step that would let the provider answer" {
     const alloc = std.testing.allocator;
     var probe: CatalogProbe = .{ .provider = undefined, .access = .{ .public_only = .no_credential }, .endpoint = "", .model = "m", .in_time = true };
-    const Case = struct { provider: model_provider.ProviderId, reason: credentials.CatalogPublicOnlyReason, fix: []const u8 };
-    for ([_]Case{
-        .{ .provider = .gateway, .reason = .fx_login_team_required, .fix = "fx teams" },
-        .{ .provider = .gateway, .reason = .fx_login_refresh_required, .fix = "fx login" },
-        .{ .provider = .codex, .reason = .chatgpt_subscription, .fix = "fx login codex" },
-        .{ .provider = .grok, .reason = .grok_subscription, .fix = "fx login grok" },
-    }) |case| {
-        probe.outcome = .{ .loaded = .{ .has_model = true, .refused_key = false, .public_only = case.reason } };
+    const provider = model_provider.parse("omlx").?;
+    for ([_]credentials.CatalogPublicOnlyReason{ .no_credential, .credential_refresh_required, .credential_refresh_failed }) |reason| {
+        probe.outcome = .{ .loaded = .{ .has_model = true, .refused_key = false, .public_only = reason } };
         var checks: std.ArrayList(Check) = .empty;
         defer freeChecks(alloc, &checks);
-        try catalogChecks(&checks, alloc, &probe, case.provider, 5_000);
+        try catalogChecks(&checks, alloc, &probe, provider, 5_000);
         try std.testing.expectEqual(CheckStatus.warn, checks.items[0].status);
         try std.testing.expect(std.mem.endsWith(u8, checks.items[0].detail, "so the credential is not confirmed"));
-        try std.testing.expectEqualStrings(case.fix, checks.items[0].fix.?);
+        try std.testing.expectEqualStrings(doctor_runtime.loginCommand(provider), checks.items[0].fix.?);
     }
 }
 
@@ -1124,9 +1099,10 @@ test "a refused key never reads as accepted" {
     probe.outcome = .{ .loaded = .{ .has_model = true, .refused_key = true, .public_only = .authenticated_credential_rejected } };
     var checks: std.ArrayList(Check) = .empty;
     defer freeChecks(alloc, &checks);
-    try catalogChecks(&checks, alloc, &probe, .gateway, 5_000);
+    const provider = model_provider.parse("omlx").?;
+    try catalogChecks(&checks, alloc, &probe, provider, 5_000);
     try std.testing.expectEqual(CheckStatus.fail, checks.items[0].status);
-    try std.testing.expectEqualStrings("fx login", checks.items[0].fix.?);
+    try std.testing.expectEqualStrings(doctor_runtime.loginCommand(provider), checks.items[0].fix.?);
 }
 
 test "deadline override accepts only a bounded number that is not negative" {
@@ -1206,8 +1182,8 @@ test "a catalog request still out at the deadline is cancelled and joined before
     const alloc = std.testing.allocator;
     var checks: std.ArrayList(Check) = .empty;
     defer freeChecks(alloc, &checks);
-    try catalogChecks(&checks, alloc, &probe, .gateway, 50);
-    try std.testing.expectEqualStrings("could not reach AI Gateway in 1 s", checks.items[0].detail);
+    try catalogChecks(&checks, alloc, &probe, model_provider.parse("omlx").?, 50);
+    try std.testing.expectEqualStrings("could not reach the configured provider in 1 s", checks.items[0].detail);
 }
 
 fn groupProbeSettled(err: std.posix.KillError) !bool {
@@ -1545,8 +1521,8 @@ test "a server check that runs out of memory at any allocation leaks nothing, wh
 }
 
 fn checkEveryCatalogOutcome(alloc: Allocator) !void {
-    const reasons = [_]?credentials.CatalogPublicOnlyReason{ null, .fx_login_team_required, .no_credential };
-    const providers = [_]model_provider.ProviderId{ .gateway, .codex, .grok, .google, .{ .configured = .{ .len = 0 } } };
+    const reasons = [_]?credentials.CatalogPublicOnlyReason{ null, .credential_refresh_required, .no_credential };
+    const providers = [_]model_provider.ProviderId{ model_provider.parse("omlx").?, .{ .configured = .{ .len = 0 } } };
     for (providers) |provider| {
         var started: CatalogProbe = .{ .provider = undefined, .access = undefined, .endpoint = "", .model = "m", .start_error = error.SystemResources };
         try runCatalogChecks(alloc, &started, provider);
@@ -1614,7 +1590,7 @@ test "a check fx could not start says why in words, not by the error's name" {
     var checks: std.ArrayList(Check) = .empty;
     defer freeChecks(alloc, &checks);
     var catalog: CatalogProbe = .{ .provider = undefined, .access = undefined, .endpoint = "", .model = "m", .start_error = error.AccessDenied };
-    try catalogChecks(&checks, alloc, &catalog, .gateway, 5_000);
+    try catalogChecks(&checks, alloc, &catalog, model_provider.parse("omlx").?, 5_000);
     var results: std.ArrayList(ServerResult) = .empty;
     defer results.deinit(alloc);
     var server: ProcessProbe = .{ .name = "server", .spawn_error = error.AccessDenied };
@@ -2089,9 +2065,9 @@ test "the wait notice names each network check doctor started and the limit" {
     const alloc = std.testing.allocator;
     const Case = struct { waiting: Waiting, want: ?[]const u8 };
     for ([_]Case{
-        .{ .waiting = .{ .provider = .gateway, .mcp_servers = 3, .gh = .checking }, .want = "checking AI Gateway, 3 MCP servers, and gh (up to 5 s)...\n" },
+        .{ .waiting = .{ .provider_catalog = true, .mcp_servers = 3, .gh = .checking }, .want = "checking the configured provider, 3 MCP servers, and gh (up to 5 s)...\n" },
         .{ .waiting = .{ .mcp_servers = 1 }, .want = "checking 1 MCP server (up to 5 s)...\n" },
-        .{ .waiting = .{ .provider = .grok, .gh = .checking }, .want = "checking Grok and gh (up to 5 s)...\n" },
+        .{ .waiting = .{ .provider_catalog = true, .gh = .checking }, .want = "checking the configured provider and gh (up to 5 s)...\n" },
         .{ .waiting = .{}, .want = null },
     }) |case| {
         const notice = try waitNotice(alloc, case.waiting, 5_000);

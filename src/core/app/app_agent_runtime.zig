@@ -4180,7 +4180,8 @@ test "manual compaction worker call commits a checkpoint without a continuation"
     var job = worker_runtime.ContextCompactionTask{
         .model = try alloc.dupe(u8, "test-model"),
         .api_key = try alloc.dupe(u8, "api-key"),
-        .credential_source = .ai_gateway_api_key,
+        .provider = model_provider.parse("omlx").?,
+        .credential_source = .configured,
         .history = try alloc.alloc(types.HistoryTurn, 2),
     };
     defer worker_runtime.freeContextCompactionTask(alloc, job);
@@ -4332,9 +4333,10 @@ test "a manual compaction summarizes the one turn fx's summary kept with reasoni
     // oldest, so with one turn it finds nothing to compact: only the repair
     // compacts it.
     var job = worker_runtime.ContextCompactionTask{
-        .model = try alloc.dupe(u8, "google/gemini-3-flash"),
+        .provider = model_provider.parse("omlx").?,
+        .model = try alloc.dupe(u8, "test-model"),
         .api_key = try alloc.dupe(u8, "api-key"),
-        .credential_source = .ai_gateway_api_key,
+        .credential_source = .configured,
         .history = try alloc.alloc(types.HistoryTurn, 2),
     };
     defer worker_runtime.freeContextCompactionTask(alloc, job);
@@ -5073,70 +5075,6 @@ test "a command's fx mcp call keeps its own copy of the turn's settings" {
     try std.testing.expectEqualStrings("azure", built.ctx.agent_settings.provider_order[0]);
     try std.testing.expect(built.ctx.agent_settings.provider_strict);
     try std.testing.expectEqualStrings("openai/test-review-model", built.ctx.agent_settings.review_model);
-}
-
-test "a cancel during a child's expired Codex login refresh ends the child's run as a cancel" {
-    const alloc = std.testing.allocator;
-    const authority = @import("../subagent/authority.zig");
-    const child_state = @import("../subagent/child_state.zig");
-    const profile_paths = @import("../shared/profile_paths.zig");
-    const stored_login_testing = @import("../auth/stored_login_testing.zig");
-    const Host = struct {
-        fn resolve(_: ?*anyopaque, a: Allocator, _: []const u8) authority.HostResolveError!authority.HostAuthority {
-            return authority.HostAuthority.capture(a, &.{}, &.{}, .{}, &.{});
-        }
-    };
-    var home: stored_login_testing.StoredLoginHome = undefined;
-    try home.install(alloc);
-    defer home.deinit();
-    try home.tmp.dir.writeFile(io_mod.getIo(), .{
-        .sub_path = ".fx/" ++ profile_paths.chatgpt_auth_file_name,
-        .data = "{\"version\":1,\"access_token\":\"expired-access\",\"refresh_token\":\"saved-refresh\",\"expires_at_ms\":1,\"account_id\":\"acct_fixture\"}",
-        .flags = .{ .permissions = std.Io.File.Permissions.fromMode(0o600) },
-    });
-    var app = try FakeApp.init(alloc);
-    defer app.deinit();
-    var parent: child_state.TestParent = undefined;
-    try parent.init(alloc);
-    defer parent.deinit();
-    var resolver = authority.Resolver{
-        .children = &parent.children,
-        .root_id = parent.parent.id(),
-        .host = .{ .resolve_fn = Host.resolve },
-    };
-    var admission = try subagent_domain.captureAdmission(alloc, .{
-        .parent_id = "parent",
-        .source_id = "parent",
-        .model = "gpt-5.4-mini",
-        .effort = .auto,
-        .permission_mode = .auto,
-        .provider = .codex,
-    });
-    defer admission.deinit(alloc);
-    var cancel = std.atomic.Value(bool).init(false);
-    const GatedRefresh = struct {
-        cancel: *std.atomic.Value(bool),
-
-        fn execute(raw: ?*anyopaque, _: Allocator, request: oauth_transport.Request) !oauth_transport.Response {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            const gate = request.send_gate orelse return error.TestUnexpectedResult;
-            self.cancel.store(true, .seq_cst);
-            if (gate.cancelBeforeSend()) return error.Cancelled;
-            return error.TestUnexpectedResult;
-        }
-    };
-    var refresh: GatedRefresh = .{ .cancel = &cancel };
-    app.auth.oauth_transport = .{ .context = &refresh, .execute_fn = GatedRefresh.execute };
-
-    try std.testing.expectError(error.Cancelled, Runtime(FakeApp).prepareChildRunBase(
-        &app,
-        "cancelled-refresh-child",
-        &resolver,
-        "",
-        admission,
-        null,
-        &cancel,
-    ));
 }
 
 test "app agent runtime settles queued snapshot ownership when prompt admission fails" {
