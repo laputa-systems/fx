@@ -99,11 +99,9 @@ class ShellScriptTests(unittest.TestCase):
             # Every check that only runs a Python module.
             checks = sorted(path.name for path in (ROOT / "scripts").glob("check-*.sh") if "exec python3 -B -m scripts." in path.read_text(encoding="utf-8"))
             self.assertIn("check-agents-boundary.sh", checks)
-            for name in ("__init__.py", "child_process.py", "clean_git.py", "zig_imports.py", "zig_text.py", "zig_facts.py", "zig_facts.zig", "check_boundaries.py", "tmux_commands.json", "check_unused_imports.py", "check_libfx_boundary.py", "count_baseline.py", "check_architecture_ratchet.py", "check_architecture_lane.py", *checks):
+            for name in ("__init__.py", "child_process.py", "clean_git.py", "zig_imports.py", "zig_text.py", "zig_facts.py", "zig_facts.zig", "check_boundaries.py", "tmux_commands.json", "check_unused_imports.py", "count_baseline.py", "check_architecture_ratchet.py", "check_architecture_lane.py", *checks):
                 shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
             (repo / "src").mkdir()
-            (repo / "src" / "wasm_core_main.zig").write_text('const std = @import("std");\npub const io = std.Io;\n')
-            (repo / "src" / "napi_core_main.zig").write_text("")
             # Every folder and file a boundary rule names, so each check runs
             # its rules to the end.
             for rules in check_boundaries.RULES.values():
@@ -504,7 +502,7 @@ def annotated_facts(scope: ast.AST | None) -> set[str]:
 
 def reads_facts(node: ast.AST, map_names: set[str]) -> bool:
     """Whether `node` is what `zig_facts.read` gives, each path's Facts, or a
-    name bound to it. check_libfx_boundary's `facts_of` gives the same."""
+    name bound to it."""
     if isinstance(node, ast.Name):
         return node.id in map_names
     return isinstance(node, ast.Call) and ast.unparse(node.func) in ("zig_facts.read", "facts_of")
@@ -886,24 +884,12 @@ class ZigTextTests(unittest.TestCase):
 # `for problem in problems + argv` before `print(problem, file=sys.stderr)`,
 # still passes, so a review reads such a change in the diff.
 RAW_STDERR = {
-    ("scripts/check_libfx_boundary.py", "main"): (
-        (
-            "print(f\"libfx ({', '.join(ROOTS)}) may not import {' or '.join(BANNED)}, even through other files:\", file=sys.stderr)",
-            "print(f'  {display(crossing.source)}:{crossing.line} imports {display(crossing.target)}{link}', file=sys.stderr)",
-            "print(f\"    reached by {' -> '.join((display(step) for step in crossing.chain))}\", file=sys.stderr)",
-        ),
-        "adds the script's own constant lists and line numbers to parts made with display()",
-    ),
     ("scripts/check_alloc_literals.py", "main"): (("print(problem, file=sys.stderr)",), "prints the problems that check() made with display()"),
     ("scripts/check_architecture_ratchet.py", "main"): (("print(problem, file=sys.stderr)",), "prints the problems that check() made with display()"),
     ("scripts/check_test_sleeps.py", "main"): (("print(problem, file=sys.stderr)",), "prints the problems that check() made with display()"),
     ("scripts/check_unused_imports.py", "main"): (
         ("print(f'  {display(item.path)}:{item.line}: {display(item.name)}', file=sys.stderr)",),
         "adds only line numbers to parts made with display()",
-    ),
-    ("scripts/pgso/runner.py", "run_checked"): (
-        ("_Shown(sys.stderr, stderr_capture, signalled)",),
-        "shows a command's own output as it comes, as a terminal shows it",
     ),
 }
 

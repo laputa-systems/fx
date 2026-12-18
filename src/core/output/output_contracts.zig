@@ -12,7 +12,6 @@ const model_provider = @import("../config/model_provider.zig");
 const mcp_contract = @import("../mcp/mcp_contract.zig");
 const mcp_health = @import("../mcp/health.zig");
 const mode_contract = @import("../modes/mode_contract.zig");
-const host_target = @import("../hosts/target.zig");
 const permissions = @import("../permissions/permissions.zig");
 const tool_names = @import("../mcp/tool_names.zig");
 const control_names = @import("../tooling/control_names.zig");
@@ -1208,11 +1207,8 @@ noinline fn writeSeconds(writer: *std.Io.Writer, ms: u32) std.Io.Writer.Error!vo
 }
 
 /// Process exit status for a command whose terminal hung up: 128 + SIGHUP, the
-/// status a shell reports for a process SIGHUP ended. WASI has no signals, so 1.
-pub const terminal_hung_up_exit_code: u8 = if (host_target.is_wasm)
-    1
-else
-    128 + @as(u8, @intCast(@backingInt(std.posix.SIG.HUP)));
+/// status a shell reports for a process SIGHUP ended.
+pub const terminal_hung_up_exit_code: u8 = 128 + @as(u8, @intCast(@backingInt(std.posix.SIG.HUP)));
 
 pub const CommandFailureSnapshot = struct {
     kind: []const u8,

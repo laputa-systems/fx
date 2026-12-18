@@ -18,7 +18,6 @@ const process_provider = @import("../execution/process_provider.zig");
 const gateway_provider = @import("../gateway/gateway_provider.zig");
 const provider_set = @import("../gateway/provider_set.zig");
 const host = @import("../hosts/host.zig");
-const host_target = @import("../hosts/target.zig");
 const io_mod = @import("../shared/io.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const crash_panic = @import("crash_panic.zig");
@@ -108,10 +107,7 @@ const ReplaceProcessFn = *const fn (
 ) std.process.ReplaceError;
 const RunDeps = struct {
     cli_ctx: ?*anyopaque = null,
-    run_if_requested: RunIfRequestedFn = if (host_target.is_wasm)
-        unavailableCliDispatch
-    else
-        runIfRequestedDefault,
+    run_if_requested: RunIfRequestedFn = runIfRequestedDefault,
     env_ctx: ?*anyopaque = null,
     getenv: GetenvFn = getenvDefault,
     stderr_ctx: ?*anyopaque = null,
@@ -192,17 +188,6 @@ fn benchEnabled() bool {
 /// so they can still reach the app after this returns.
 pub fn runInteractive(comptime App: type, app: *App, alloc: Allocator, launch: *cli_surface.InteractiveLaunch, auth_mode: credentials.AuthMode) !RunOutcome {
     return runInteractiveWithDeps(App, false, app, alloc, launch, auth_mode, .{});
-}
-
-/// Runs the interactive product without native CLI dispatch, process replacement,
-/// or a worker thread. Single-threaded hosts must arrange cooperative prompt work.
-pub fn runInteractiveCooperative(comptime App: type, alloc: Allocator, launch: *cli_surface.InteractiveLaunch, auth_mode: credentials.AuthMode) !RunOutcome {
-    var app: App = undefined;
-    return runInteractiveWithDeps(App, true, &app, alloc, launch, auth_mode, .{});
-}
-
-fn unavailableCliDispatch(_: ?*anyopaque, _: Allocator, _: []const [:0]const u8, _: cli_surface.Config) anyerror!cli_surface.RunResult {
-    return error.UnknownCliCommand;
 }
 
 /// The exit for an interactive launch whose app could not start.

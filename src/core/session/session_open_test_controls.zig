@@ -14,7 +14,6 @@
 //! builds and the libfx artifacts leave them out.
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const hold_marker = @import("../shared/hold_marker.zig");
 
@@ -40,7 +39,7 @@ fn hold(
     marker_text: []const u8,
     cancel: ?*const std.atomic.Value(bool),
 ) void {
-    if (comptime build_options.libfx or builtin.is_test) return;
+    if (comptime builtin.is_test) return;
     const held = io_mod.getenvAbsolutePath(held_env) orelse return;
     const release = io_mod.getenvAbsolutePath(release_env) orelse return;
     const n = count.fetchAdd(1, .seq_cst) + 1;

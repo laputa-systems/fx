@@ -859,10 +859,7 @@ test "subagent and shell selection follow host capability" {
 
 test "fx's question tool is offered, directly or behind toolbox, only where a question can be answered" {
     const alloc = std.testing.allocator;
-    var host_question = test_ask_user_question;
-    host_question.name = "host_question";
-    host_question.executor_kind = .host;
-    const tools = test_all_tools ++ [_]tool_dispatch.Tool{ test_toolbox, host_question };
+    const tools = test_all_tools ++ [_]tool_dispatch.Tool{test_toolbox};
     const order = test_order ++ [_][]const u8{"toolbox"};
     const set = tool_set_contract.ToolSet{
         .registry = .{ .tools = &tools },
@@ -874,8 +871,6 @@ test "fx's question tool is offered, directly or behind toolbox, only where a qu
         var direct = try buildModelToolProjectionForSet(alloc, set, .{ .questions_answerable = answerable });
         defer direct.deinit(alloc);
         try std.testing.expectEqual(answerable, containsName(direct.advertised_names, "ask_user_question"));
-        // A host's own tool is the host's to offer.
-        try expectContainsName(direct.advertised_names, "host_question");
 
         var on_demand = try buildModelToolProjectionForSet(alloc, set, .{ .questions_answerable = answerable, .behind_toolbox = &behind });
         defer on_demand.deinit(alloc);

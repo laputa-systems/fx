@@ -3,8 +3,6 @@ const std = @import("std");
 pub const active_ms: i32 = 8;
 pub const focused_ms: i32 = 1;
 pub const idle_ms: i32 = 250;
-pub const idle_wasm_ms: i32 = 16;
-
 pub const Facts = struct {
     next_iteration_due: bool = false,
     first_frame_pending: bool = false,

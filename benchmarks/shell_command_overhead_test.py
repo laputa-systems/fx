@@ -128,7 +128,8 @@ def shell_job_problems(workflow: str) -> list[str]:
     """Lists what is wrong with the Shell command overhead job's checkout
     depth and step gates; an empty list means the job is right."""
     start = workflow.index("  shell-command-overhead:\n")
-    end = workflow.index("\n  libfx-ttft:\n", start)
+    following = re.search(r"\n  [a-z][a-z0-9-]*:\n", workflow[start + 1 :])
+    end = start + 1 + following.start() if following else len(workflow)
     steps = workflow[start:end].split("\n      - ")[1:]
     problems = []
     checkout = steps[0]

@@ -2181,7 +2181,6 @@ test "a saved profile reads its prompt from the folder of the source it started 
 }
 
 test "a child started from a mod restores its prompt from that mod only" {
-    if (comptime @import("build_options").libfx) return error.SkipZigTest;
     const mods_mod = @import("../mods/mods.zig");
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);

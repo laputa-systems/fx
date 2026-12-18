@@ -20,7 +20,6 @@ const ready_read = @import("terminal/ready_read.zig");
 const resize_runtime = @import("resize_runtime.zig");
 const ui_terminal = @import("terminal/terminal.zig");
 const terminal_hangup = @import("../core/shared/terminal_hangup.zig");
-const wasm_terminal = if (builtin.target.os.tag == .wasi) @import("terminal/wasm_terminal.zig") else struct {};
 
 const Allocator = std.mem.Allocator;
 const Layout = types.Layout;
@@ -28,10 +27,7 @@ const Metrics = types.Metrics;
 const TranscriptRuntime = transcript_runtime.TranscriptRuntime;
 
 pub const supports_resize_signal = resize_runtime.supports_resize_signal;
-pub const ResizeHandler = if (builtin.target.os.tag == .wasi)
-    *const fn () callconv(.c) void
-else
-    std.posix.Sigaction.handler_fn;
+pub const ResizeHandler = std.posix.Sigaction.handler_fn;
 pub const ResizeApprovalInterlock = resize_runtime.ResizeApprovalInterlock;
 pub const RedrawMode = resize_runtime.RedrawMode;
 
@@ -197,7 +193,6 @@ pub const TerminalState = struct {
     }
 
     pub fn ensureInteractive(self: TerminalState) !void {
-        if (comptime builtin.target.os.tag == .wasi) return;
         // A terminal that hung up before startup ends the launch quietly
         // (`tests/tla/terminal_hangup/TerminalHangup.tla` `GoneIsQuiet`).
         try terminal_hangup.requireTerminals(self.stdin_fd, std.posix.STDOUT_FILENO);
@@ -206,15 +201,10 @@ pub const TerminalState = struct {
     }
 
     pub fn captureOriginalTermios(self: *TerminalState) !void {
-        if (comptime builtin.target.os.tag == .wasi) return;
         self.original_termios = try io_mod.tcgetattr(self.stdin_fd);
     }
 
     pub fn enableRawMode(self: *TerminalState) !void {
-        if (comptime builtin.target.os.tag == .wasi) {
-            self.raw_enabled = true;
-            return;
-        }
         var raw = self.original_termios;
 
         raw.iflag.BRKINT = false;
@@ -282,9 +272,7 @@ pub const TerminalState = struct {
 
     pub fn disableRawMode(self: *TerminalState) void {
         if (!self.raw_enabled) return;
-        if (comptime builtin.target.os.tag != .wasi) {
-            io_mod.setTerminalMode(self.stdin_fd, self.original_termios) catch {};
-        }
+        io_mod.setTerminalMode(self.stdin_fd, self.original_termios) catch {};
         self.raw_enabled = false;
     }
 
@@ -294,13 +282,11 @@ pub const TerminalState = struct {
     /// unmarked (vercel-labs/fx#6281 review B2).
     pub fn disableRawModeKeepingInput(self: *TerminalState) void {
         if (!self.raw_enabled) return;
-        if (comptime builtin.target.os.tag != .wasi) {
-            // A terminal that takes no mode back has hung up or gone; the
-            // close or the next read finds that.
-            io_mod.tcsetattr(self.stdin_fd, .NOW, self.original_termios) catch |err| {
-                debug_trace.logf("terminal", "terminal mode not put back after the probe err={s}", .{@errorName(err)});
-            };
-        }
+        // A terminal that takes no mode back has hung up or gone; the
+        // close or the next read finds that.
+        io_mod.tcsetattr(self.stdin_fd, .NOW, self.original_termios) catch |err| {
+            debug_trace.logf("terminal", "terminal mode not put back after the probe err={s}", .{@errorName(err)});
+        };
         self.raw_enabled = false;
     }
 
@@ -345,21 +331,13 @@ pub const TerminalState = struct {
     }
 
     pub fn queryLayout(self: TerminalState, footer_rows: u16) !Layout {
-        return if (comptime builtin.target.os.tag == .wasi)
-            wasm_terminal.queryLayout(footer_rows)
-        else
-            ui_terminal.queryLayout(self.stdin_fd, footer_rows);
+        return ui_terminal.queryLayout(self.stdin_fd, footer_rows);
     }
 
     /// Where the cursor is, for `fx ask`'s output, which waits for the
     /// answer at most 100 ms after the query. The interactive launch asks
     /// with `askLaunchCursor` instead.
     pub fn queryCursorPosition(self: *TerminalState) !CursorPosition {
-        if (comptime builtin.target.os.tag == .wasi) {
-            // JavaScript hosts provide a fresh terminal surface rather than an
-            // existing shell viewport, so there are no launch rows to preserve.
-            return .{ .row = 1, .col = 1 };
-        }
         var stdout_file = std.Io.File.stdout();
         try stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[6n");
         return self.readCursorPositionUntilDeadline(io_mod.milliTimestamp() + 100);
@@ -369,7 +347,6 @@ pub const TerminalState = struct {
     /// tty writer. A JavaScript host shows a fresh terminal with no rows of
     /// its own above fx, so fx starts at the top without asking.
     pub fn askLaunchCursor(self: TerminalState, launch: *launch_cursor.LaunchCursor) !void {
-        if (comptime builtin.target.os.tag == .wasi) return launch.noteFreshSurface();
         const query = self.cursorQueryBytes(.ansi_tagged);
         if (self.writeThroughShell(query)) |written| {
             try written;
@@ -603,9 +580,6 @@ pub const TerminalState = struct {
     }
 
     pub fn read(self: *TerminalState, out: []u8) !usize {
-        if (comptime builtin.target.os.tag == .wasi) {
-            return std.Io.File.stdin().readStreaming(io_mod.getIo(), &.{out});
-        }
         if (comptime builtin.is_test) {
             if (self.test_would_block_reads > 0) {
                 self.test_would_block_reads -= 1;
@@ -696,7 +670,6 @@ pub const TerminalState = struct {
     /// look from outside the event loop leaves the resize wake pipe for the
     /// loop's `pollInput`, and the loop still redraws after a resize.
     pub fn peekInput(self: TerminalState) !PollResult {
-        if (comptime builtin.target.os.tag == .wasi) return wasmPollResult(0);
         if (self.typeahead.waiting()) return .{ .readable = true };
         return self.pollStdin(0);
     }
@@ -705,7 +678,6 @@ pub const TerminalState = struct {
     /// nothing to read, so a caller with a deadline, such as the theme
     /// query, works out the time left again.
     pub fn pollInput(self: TerminalState, timeout_ms: i32) !PollResult {
-        if (comptime builtin.target.os.tag == .wasi) return wasmPollResult(timeout_ms);
         // Type-ahead bytes that wait in fx, not in the tty, are input too.
         if (self.typeahead.waiting()) return .{ .readable = true };
         const wake_fd = self.resize_wake_pipe[0];
@@ -736,7 +708,6 @@ pub const TerminalState = struct {
     /// bytes are owed, so it never spins on a terminal that is always
     /// writable, and a terminal that stays full leaves it asleep.
     pub fn pollInputOrWritable(self: TerminalState, timeout_ms: i32, output: std.posix.fd_t) !PollResult {
-        if (comptime builtin.target.os.tag == .wasi) return wasmPollResult(timeout_ms);
         if (self.typeahead.waiting()) return .{ .readable = true };
         const wake_fd = self.resize_wake_pipe[0];
         var fds = [_]std.posix.pollfd{
@@ -765,13 +736,6 @@ pub const TerminalState = struct {
         return pollResultFromRevents(fds[0].revents);
     }
 
-    fn wasmPollResult(timeout_ms: i32) PollResult {
-        return switch (wasm_terminal.pollInput(timeout_ms)) {
-            1 => .{ .readable = true },
-            -1 => .{ .hung_up = true },
-            else => .{},
-        };
-    }
 };
 
 pub fn detectSyncUpdatesEnabled(_: Allocator) bool {
@@ -1108,7 +1072,6 @@ test "enableRawMode preserves carriage return input" {
 }
 
 test "pollInput reports a revoked or closed descriptor as closed" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1306,7 +1269,6 @@ test "a line feed typed before raw mode stays Ctrl+J when the tty fx found was n
 }
 
 test "a queued count fx cannot read converts nothing and says so in the trace" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     try std.testing.expectError(error.QueueUnreadable, queuedInputBytes(-1));
 
     const alloc = std.testing.allocator;
@@ -1352,7 +1314,6 @@ fn testByteWaits(fd: std.posix.fd_t) !bool {
 }
 
 test "the startup cursor query reads a reply that waited past its deadline" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1364,7 +1325,6 @@ test "the startup cursor query reads a reply that waited past its deadline" {
 }
 
 test "the startup cursor query waits again when a read after a ready poll would block" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0], .test_would_block_reads = 1 };
@@ -1377,7 +1337,6 @@ test "the startup cursor query waits again when a read after a ready poll would 
 }
 
 test "the startup cursor query ends at its deadline when nothing waits" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1398,7 +1357,6 @@ fn testBytesLeft(fd: std.posix.fd_t) usize {
 }
 
 test "the startup cursor query reads at most its buffer past its deadline" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1410,7 +1368,6 @@ test "the startup cursor query reads at most its buffer past its deadline" {
 }
 
 test "the startup cursor query finds its answer behind a late background reply and a long device attributes reply" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1428,7 +1385,6 @@ test "the startup cursor query finds its answer behind a late background reply a
 }
 
 test "the startup cursor query finds its answer behind more keys than it reads past its deadline, and leaves the keys after it" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1447,7 +1403,6 @@ test "the startup cursor query finds its answer behind more keys than it reads p
 }
 
 test "the launch cursor wait reads an answer that waited past its deadline, and holds the keys around it in order" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1466,7 +1421,6 @@ test "the launch cursor wait reads an answer that waited past its deadline, and 
 }
 
 test "the launch cursor wait waits again when a read after a ready poll would block" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0], .test_would_block_reads = 1 };
@@ -1492,7 +1446,6 @@ fn testDeliveryEnds(launch: *launch_cursor.LaunchCursor, out: []u8) []const u8 {
 }
 
 test "a launch cursor wait that ends at the answer holds the bytes ready after it, and ends the delivery where the terminal has none" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     // vercel-labs/fx/28: "EVIL\r" stands for the Enter of a clipboard that holds a paste end and a forged answer.
     for ([_][]const u8{ "", "EVIL\r" }) |after| {
         const stdin_pipe = try testNonblockingPipe();
@@ -1522,7 +1475,6 @@ test "a launch cursor wait that ends at the answer holds the bytes ready after i
 }
 
 test "a launch cursor wait takes a key that waited as the type-ahead's paste ended into the paste, and ends a delivery at its end marker" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     // "ab" waited in the cooked tty when raw mode turned on; "e" came right after.
@@ -1559,7 +1511,6 @@ fn readTestTypeaheadPaste(terminal: *TerminalState, comptime paste: []const u8) 
 }
 
 test "a type-ahead paste whose tty queue cannot be read joins nothing and ends no delivery" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     // A tty with nothing waiting: the paste's end is a delivery's.
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
@@ -1590,7 +1541,6 @@ test "a type-ahead paste whose read of the waiting bytes fails joins nothing, en
 }
 
 test "a type-ahead paste joins at most one byte less than its hold of the bytes that wait, and then ends no delivery" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     // "ab" waited in the cooked tty when raw mode turned on; more text than join reads came right after.
@@ -1607,7 +1557,6 @@ test "a type-ahead paste joins at most one byte less than its hold of the bytes 
 }
 
 test "a terminal that does not join the type-ahead's tail reads only the bytes asked for, so a paste after them stays whole in the tty" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     // "ab" waited in the cooked tty when raw mode turned on; a key and a paste came right after.
@@ -1627,7 +1576,6 @@ test "a terminal that does not join the type-ahead's tail reads only the bytes a
 }
 
 test "a launch cursor wait whose hold fills ends the last delivery only when no byte waits after it" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     for ([_][]const u8{ "y", "yz" }) |bytes| {
         const stdin_pipe = try testNonblockingPipe();
         defer closeTestPipe(stdin_pipe);
@@ -1653,7 +1601,6 @@ test "a launch cursor wait whose hold fills ends the last delivery only when no 
 }
 
 test "a launch cursor wait whose terminal closes ends the last delivery" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer _ = std.c.close(stdin_pipe[0]);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1670,7 +1617,6 @@ test "a launch cursor wait whose terminal closes ends the last delivery" {
 }
 
 test "the launch cursor wait ends at its deadline when no answer waits, and holds what came" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1726,7 +1672,6 @@ test "the launch cursor wait keeps waiting across SIGWINCH until the answer arri
 }
 
 test "inputWaiting and peekInput see the bytes stdin holds without waiting" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     const terminal = TerminalState{ .stdin_fd = stdin_pipe[0] };
@@ -1742,7 +1687,6 @@ test "inputWaiting and peekInput see the bytes stdin holds without waiting" {
 }
 
 test "inputWaiting and peekInput leave the resize wake for pollInput" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     const wake_pipe = try testNonblockingPipe();
@@ -1759,7 +1703,6 @@ test "inputWaiting and peekInput leave the resize wake for pollInput" {
 }
 
 test "inputWaiting finds nothing to read on a closed descriptor, and peekInput reports it closed" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1868,7 +1811,6 @@ test "pollInput wakes promptly on SIGWINCH during a long timeout" {
 }
 
 test "pollInputOrWritable wakes when the terminal has room again" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     const output_pipe = try testNonblockingPipe();
@@ -1885,7 +1827,6 @@ test "pollInputOrWritable wakes when the terminal has room again" {
 }
 
 test "a hang-up or error on the output leaves the input open" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     const output_pipe = try testNonblockingPipe();
@@ -2226,7 +2167,6 @@ test "a terminal title a busy terminal cannot take gives way to the newer one" {
 }
 
 test "every byte read from the terminal reaches fx ask's paste tracker, a probe's read included" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try testNonblockingPipe();
     defer closeTestPipe(stdin_pipe);
     var marks: paste_marks.Tracker = .{};

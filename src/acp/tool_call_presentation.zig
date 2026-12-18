@@ -11,7 +11,6 @@ const file_mutation_contract = @import("../core/tooling/file_mutation_contract.z
 const text_utils = @import("../core/shared/text_utils.zig");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const builtin_tools = @import("../builtins/tools.zig");
-const host_target = @import("../core/hosts/target.zig");
 const types = @import("../core/shared/types.zig");
 const mcp_tool_words = @import("../core/mcp/tool_words.zig");
 const catalog_state = @import("../core/mcp/catalog_state.zig");
@@ -174,8 +173,6 @@ fn describeTitleOrGeneric(registry: tool_dispatch.Registry, arena: Allocator, ca
 }
 
 pub fn activeToolSet(state: *const server.ServerState) tool_set_contract.ToolSet {
-    if (state.host_tools.tools.len > 0) return state.host_tools.toolSet();
-    if (comptime host_target.is_wasm) return tool_set_contract.empty;
     return if (state.cfg.allowsNativeTools()) builtin_tools.advertisement_set else tool_set_contract.empty;
 }
 

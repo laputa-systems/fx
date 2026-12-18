@@ -1,13 +1,12 @@
 //! Runs `/mods` commands off the UI thread and queues output notices for the
-//! transcript (`RULES.md` R2.1, R3.9). Native builds only (`build_options.libfx`).
+//! transcript (`RULES.md` R2.1, R3.9).
 
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const command_lex = @import("../shell_command/command_lex.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
-const mod_verbs = if (build_options.libfx) struct {} else @import("../mods/verbs.zig");
+const mod_verbs = @import("../mods/verbs.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -47,7 +46,6 @@ pub const State = struct {
     }
 
     pub fn runVerbs(self: *State, home: []const u8, rest: []const u8) !void {
-        if (comptime build_options.libfx) return;
         const a = std.heap.c_allocator;
         var argv = command_lex.tokenize_argv(a, rest) catch |err| switch (err) {
             error.OutOfMemory => return err,

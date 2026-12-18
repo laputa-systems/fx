@@ -13,7 +13,6 @@
 //! setting out: their host supplies the Gateway credential.
 
 const std = @import("std");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const gateway_base_url = @import("../shared/gateway_base_url.zig");
 const key_file_store = @import("key_file.zig");
@@ -329,7 +328,6 @@ pub fn loadKeyFile(alloc: Allocator, name: []const u8) (Allocator.Error || LoadE
 }
 
 fn readKeyFile(alloc: Allocator, name: []const u8) (Allocator.Error || LoadError)![]u8 {
-    if (comptime build_options.libfx) return error.EndpointUnsupported;
     if (io_mod.getenv("FX_AUTH_MODE")) |mode| if (std.mem.eql(u8, mode, "host-managed")) return error.EndpointUnsupported;
     if (!isKeyFileName(name)) return error.EndpointKeyFileNameInvalid;
     if (comptime !key_file_store.supported) return error.EndpointUnsupported;
@@ -341,7 +339,6 @@ fn readKeyFile(alloc: Allocator, name: []const u8) (Allocator.Error || LoadError
 /// `err` as one of this module's load errors, or null.
 pub fn asLoadError(err: anyerror) ?LoadError {
     // libfx leaves the setting out, so none of its errors happen there.
-    if (comptime build_options.libfx) return null;
     inline for (comptime @typeInfo(LoadError).error_set.error_names.?) |name| {
         if (err == @field(anyerror, name)) return @field(LoadError, name);
     }

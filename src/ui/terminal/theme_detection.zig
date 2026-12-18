@@ -1,5 +1,4 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const io_mod = @import("../../core/shared/io.zig");
 const terminal_env = @import("../../core/shared/terminal_env.zig");
 const text_utils = @import("../../core/shared/text_utils.zig");
@@ -39,7 +38,6 @@ pub fn detectTheme(
     launch: ?*launch_cursor.LaunchCursor,
 ) Detection {
     if (explicitThemeOverride()) |light| return .{ .light = light, .rgb = null };
-    if (comptime builtin.target.os.tag == .wasi) return .{ .light = false, .rgb = null };
 
     // One probe derives both light/dark and the RGB used for bar shading.
     if (queryTerminalBackground(terminal_state, launch)) |info| {
@@ -250,7 +248,6 @@ test "the background probe keeps reading until the fence completes" {
 }
 
 test "the startup background query reads a reply that waited past its deadline" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -264,7 +261,6 @@ test "the startup background query reads a reply that waited past its deadline" 
 }
 
 test "the background probe waits again when a read after a ready poll would block" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -278,7 +274,6 @@ test "the background probe waits again when a read after a ready poll would bloc
 }
 
 test "the background probe finds its reply after the launch cursor answer, and hands the other bytes on in order, the key after the fence too" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -300,7 +295,6 @@ test "the background probe finds its reply after the launch cursor answer, and h
 }
 
 test "a terminal that answers the theme probe but not the cursor query ends the launch wait at the fence" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -319,7 +313,6 @@ test "a terminal that answers the theme probe but not the cursor query ends the 
 }
 
 test "a background probe takes a key that waited as the type-ahead's paste ended into the paste, and its reply and fence out" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -347,7 +340,6 @@ test "a background probe takes a key that waited as the type-ahead's paste ended
 }
 
 test "a background probe that runs out of time hands on every byte it read that is not its reply" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -406,7 +398,6 @@ fn testDeliveryEnds(launch: *launch_cursor.LaunchCursor, out: []u8) []const u8 {
 }
 
 test "a background probe ends no delivery at a reply or a fence a paste holds, so the bytes after them stay its suffix" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     // vercel-labs/fx/28: a clipboard pasted while fx starts, with a paste end, a forged reply, and Enter, in one write.
     const Case = struct { bytes: []const u8, held: []const u8, ends: []const u8, left: usize };
     const cases = [_]Case{
@@ -446,7 +437,6 @@ test "a background probe ends no delivery at a reply or a fence a paste holds, s
 }
 
 test "a background probe that stops at the fence holds the bytes ready after it, and ends the delivery where the terminal has none" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     for ([_][]const u8{ "", "z" }) |after| {
         const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
         defer for (stdin_pipe) |fd| {
@@ -469,7 +459,6 @@ test "a background probe that stops at the fence holds the bytes ready after it,
 }
 
 test "a background probe whose buffer fills holds the bytes ready after it, and ends the delivery where the terminal has none" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     for ([_]usize{ read_max_bytes, read_max_bytes + 1 }) |count| {
         const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
         defer for (stdin_pipe) |fd| {
@@ -489,7 +478,6 @@ test "a background probe whose buffer fills holds the bytes ready after it, and 
 }
 
 test "the startup background query ends at its deadline when nothing waits" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -502,7 +490,6 @@ test "the startup background query ends at its deadline when nothing waits" {
 }
 
 test "the startup background query reads at most its buffer past its deadline" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -523,7 +510,6 @@ test "the startup background query reads at most its buffer past its deadline" {
 }
 
 test "a background probe finds its reply and its fence after a paste that came first, and hands on the paste alone" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
     defer for (stdin_pipe) |fd| {
         _ = std.c.close(fd);
@@ -547,7 +533,6 @@ test "a background probe finds its reply and its fence after a paste that came f
 }
 
 test "a background probe whose buffer fills before its fence leaves the terminal owing the fence, and the reply unless it came" {
-    if (comptime builtin.target.os.tag == .wasi) return error.SkipZigTest;
     const reply = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\";
     for ([_]bool{ false, true }) |reply_first| {
         const stdin_pipe = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });

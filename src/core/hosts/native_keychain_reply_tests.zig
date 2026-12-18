@@ -34,7 +34,7 @@ const reply_filler = "4096";
 const reply_filler_bytes = 4096;
 
 test "a Keychain read gives back no block that holds the reply it grew" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const marker = "KEYCHAIN_SESSION_MARK";
@@ -53,7 +53,7 @@ test "a Keychain read gives back no block that holds the reply it grew" {
 }
 
 test "a failed Keychain read gives back no block that holds what the child printed" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const marker = "KEYCHAIN_FAILED_MARK";
@@ -67,7 +67,7 @@ test "a failed Keychain read gives back no block that holds what the child print
 }
 
 test "an empty Keychain read returns nothing and holds nothing" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     var scan: testing_allocator.ReleaseScan = .{ .needle = "KEYCHAIN_EMPTY_MARK" };
@@ -77,7 +77,7 @@ test "an empty Keychain read returns nothing and holds nothing" {
 }
 
 test "a Keychain read that runs out of memory as it trims the newline frees the reply" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     // With a trailing newline the read copies the key out of the reply. That
@@ -106,7 +106,7 @@ test "a Keychain read that runs out of memory as it trims the newline frees the 
 }
 
 test "the Keychain runner gives back no block that holds the reply it grew" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const marker = "KEYCHAIN_RUNNER_MARK";
@@ -126,7 +126,7 @@ test "the Keychain runner gives back no block that holds the reply it grew" {
 }
 
 test "a Keychain reply over the limit gives back no block that holds it" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const marker = "KEYCHAIN_LIMIT_MARK";
@@ -140,7 +140,7 @@ test "a Keychain reply over the limit gives back no block that holds it" {
 }
 
 test "Keychain reads over libc return the reply and leave the marker to the scan" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     // tests/tla/drivers/secret/driver.ts runs this test with scan.c loaded, the
@@ -184,7 +184,7 @@ fn expectMarkerFirst(reply: []const u8, first: []const u8, second: []const u8) !
 }
 
 test "a Keychain read refuses a reply larger than the key cap and wipes it" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     var tmp = std.testing.tmpDir(.{});
@@ -244,7 +244,7 @@ test "a Keychain read refuses a reply larger than the key cap and wipes it" {
 }
 
 test "a Keychain read stops a child that sleeps past the deadline and wipes partial output" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     var tmp = std.testing.tmpDir(.{});

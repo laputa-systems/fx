@@ -1669,34 +1669,3 @@ test "Space on a highlighted connection named vercel is consumed and keeps the t
     try std.testing.expectEqual(@as(usize, 1), picker.draft.provider_column_index);
 }
 
-/// `ColumnTestApp` on the libfx terminal's host profile, where the picker is
-/// unsupported only because the host has no native sign-in.
-const WasmColumnTestApp = struct {
-    alloc: std.mem.Allocator,
-    input_runtime: core_input_runtime.Runtime = .{},
-    provider_selection: provider_runtime.Runtime,
-    auth: ColumnTestApp.TestAuth = .{},
-    main_agent: ColumnTestApp.TestAgent = .{},
-
-    pub const host_profile = runtime_profile.wasm;
-};
-
-test "a host without native sign-in shows no provider column for typed text" {
-    const alloc = std.testing.allocator;
-    comptime std.debug.assert(supported(ColumnTestApp));
-    comptime std.debug.assert(!supported(WasmColumnTestApp));
-    var native_app = ColumnTestApp.init(alloc);
-    defer native_app.deinit();
-    var wasm_app: WasmColumnTestApp = .{ .alloc = alloc, .provider_selection = .{ .alloc = alloc } };
-    defer {
-        wasm_app.input_runtime.deinit(alloc);
-        wasm_app.provider_selection.deinit();
-    }
-
-    for ([_][]const u8{ "/provider ", "/provider gat", "/provider vercel ", "/login " }) |text| {
-        try native_app.input_runtime.textReplacementState().replace(alloc, text);
-        try std.testing.expect(Runtime(ColumnTestApp).columnQuery(&native_app) != null);
-        try wasm_app.input_runtime.textReplacementState().replace(alloc, text);
-        try std.testing.expect(Runtime(WasmColumnTestApp).columnQuery(&wasm_app) == null);
-    }
-}

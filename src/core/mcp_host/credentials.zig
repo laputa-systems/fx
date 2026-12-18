@@ -1356,7 +1356,7 @@ test "the credential file is private, and one this fx can't read is never writte
 
     // A fifo in its place is unreadable the same way, and nothing waits for a
     // writer to open it.
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (comptime builtin.target.os.tag == .windows) return;
     try tmp.dir.deleteFile(testing.io, test_path);
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const fifo = try std.mem.printSentinel(&path_buf, "{s}/{s}", .{ home, test_path }, 0);

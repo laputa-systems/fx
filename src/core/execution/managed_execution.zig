@@ -2,7 +2,6 @@ const std = @import("std");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const builtin = @import("builtin");
-const host_target = @import("../hosts/target.zig");
 const command_admission = @import("../permissions/command_admission.zig");
 const command_contract = @import("command_contract.zig");
 const command_environment = @import("command_environment.zig");
@@ -242,14 +241,12 @@ pub const HostNote = union(enum) {
 
 /// The note a timeout leaves: only a placed command has one, and only with a timeout set.
 fn timeoutNote(placement: command_environment.Placement, timeout_ms: ?usize) ?HostNote {
-    if (comptime host_target.is_wasm) return null;
     if (placement == .local) return null;
     return .{ .timed_out = timeout_ms orelse return null };
 }
 
 /// The note a force stop leaves: only a placed command has one.
 fn forceStopNote(placement: command_environment.Placement) ?HostNote {
-    if (comptime host_target.is_wasm) return null;
     return if (placement == .local) null else .force_stopped;
 }
 
@@ -262,7 +259,6 @@ test "only a placed command leaves the host's timeout and force-stop notes" {
 }
 
 test "a host note goes only to a result that reports the command's end" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -290,7 +286,6 @@ test "a host note goes only to a result that reports the command's end" {
 }
 
 test "detachOutputContext lets a call in progress finish and sends no later call" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     // A call that is still in progress when the detach starts, and a second
     // line printed only after the detach returns. The second line must not
     // reach the target. Nothing here waits on a clock: the probe's callback
@@ -2456,9 +2451,7 @@ fn entryCommandContext(
     if (approved.placement_profile) |name| {
         command_ctx.placement_profile = try owned.dupe(u8, name);
     }
-    if (comptime !host_target.is_wasm) {
-        if (input.sandbox) |source| command_ctx.sandbox = try dupeLaunch(owned, source);
-    }
+    if (input.sandbox) |source| command_ctx.sandbox = try dupeLaunch(owned, source);
     return command_ctx;
 }
 
@@ -2613,22 +2606,18 @@ fn expectStopBeforeStartReportsStopped(route: GatedRoute, mode: Runtime.StopMode
 }
 
 test "a force stop that lands before its command starts reports it stopped" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     try expectStopBeforeStartReportsStopped(.shell, .force);
 }
 
 test "a cooperative stop that lands before its command starts reports it stopped" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     try expectStopBeforeStartReportsStopped(.shell, .cooperative);
 }
 
 test "a stop that lands before a direct command starts reports it stopped" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     try expectStopBeforeStartReportsStopped(.direct, .force);
 }
 
 test "a cooperative stop that lands before a direct command starts reports it stopped" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     try expectStopBeforeStartReportsStopped(.direct, .cooperative);
 }
 
@@ -2650,12 +2639,10 @@ fn expectNoStopCancelBeforeStartLeavesLost(route: GatedRoute) !void {
 }
 
 test "a cancel with no stop before its command starts leaves it lost" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     try expectNoStopCancelBeforeStartLeavesLost(.shell);
 }
 
 test "a cancel with no stop before a direct command starts leaves it lost" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     try expectNoStopCancelBeforeStartLeavesLost(.direct);
 }
 
@@ -2693,7 +2680,6 @@ fn testAuthority(input: StartCapturedInput) command_admission.CommandExecutionAu
 }
 
 test "captured managed execution yields one handle and delivers ordered output once" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = testing_allocator.no_resize;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -2743,7 +2729,7 @@ test "captured managed execution yields one handle and delivers ordered output o
 }
 
 test "process-exit termination joins a command a cancelled foreground wait is already joining" {
-    if (comptime builtin.target.os.tag == .wasi or builtin.target.os.tag == .windows) return;
+    if (comptime builtin.target.os.tag == .windows) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -2843,7 +2829,6 @@ test "process-exit termination joins a command a cancelled foreground wait is al
 }
 
 test "captured stop returns lost when its worker cannot settle" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -2955,7 +2940,6 @@ test "captured stop returns lost when its worker cannot settle" {
 }
 
 test "generated captured execution identities do not depend on provider call ids" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -2991,7 +2975,6 @@ test "generated captured execution identities do not depend on provider call ids
 }
 
 test "captured managed execution capacity rejects before spawn" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3023,7 +3006,6 @@ test "captured managed execution capacity rejects before spawn" {
 }
 
 test "steering yield returns a captured command running and keeps it running" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3102,7 +3084,6 @@ test "steering yield returns a captured command running and keeps it running" {
 }
 
 test "a command that ends inside the steering grace returns its result" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3131,7 +3112,6 @@ test "a command that ends inside the steering grace returns its result" {
 }
 
 test "a captured command's end notice is sent once when the command ends" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     const Notices = struct {
         var count: std.atomic.Value(u32) = .init(0);
@@ -3179,7 +3159,6 @@ test "a captured command's end notice is sent once when the command ends" {
 }
 
 test "a start that is refused or reuses an entry sends its end notice" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     const Notices = struct {
         var count: std.atomic.Value(u32) = .init(0);
@@ -3246,7 +3225,6 @@ fn holdTimedYieldForTest() void {
 }
 
 test "a timed yield returns its command running only after the test hold lets it go" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3285,7 +3263,6 @@ test "a timed yield returns its command running only after the test hold lets it
 }
 
 test "a command that ends before its yield time never reaches the test hold" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3315,7 +3292,6 @@ test "a command that ends before its yield time never reaches the test hold" {
 }
 
 test "cancelling or preempting a run or wait past the quiet limit traces the dropped crossing without command text" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3527,7 +3503,6 @@ const first_output_wait_ms: i64 = 30_000;
 const state_wait_ms = 30_000;
 
 test "captured run returns when its command ends without waiting out the poll" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3557,7 +3532,6 @@ test "captured run returns when its command ends without waiting out the poll" {
 }
 
 test "captured wait returns when its command ends without waiting out the poll" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3592,7 +3566,6 @@ test "captured wait returns when its command ends without waiting out the poll" 
 }
 
 test "captured stop returns when the command settles without waiting out the poll" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3649,7 +3622,6 @@ test "captured stop returns when the command settles without waiting out the pol
 }
 
 test "a shutdown holds each command it stops until it joined it, so a call's last release meanwhile frees nothing it joins" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3713,7 +3685,7 @@ test "a shutdown holds each command it stops until it joined it, so a call's las
 }
 
 test "a stop on the input loop whose background work drains before its await waits as its listed site, never as a stale one" {
-    if (comptime builtin.target.os.tag == .wasi or builtin.single_threaded) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3753,7 +3725,6 @@ test "a stop on the input loop whose background work drains before its await wai
 }
 
 test "a cancel takes only the running commands steering detached in its turn" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3900,7 +3871,6 @@ test "the steering grace falls back to the default for a bad test value" {
 }
 
 test "captured managed execution exposes full output only by opaque replay handle" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();

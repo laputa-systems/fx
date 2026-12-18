@@ -547,7 +547,6 @@ THREAD_STARTS_BEFORE: tuple[tuple[str, str], ...] = (
     ("src/main.zig", "expectCrashReportSkipsBusySubagent"),
     ("src/main.zig", "expectTraceSnapshotSkipsBusySubagent"),
     ("src/main.zig", "start"),
-    ("src/napi_core_main.zig", "createRuntime"),
     ("src/tools/shell/shell.zig", "caseBeforeSlotReserved"),
     ("src/tools/shell/shell.zig", "caseFailsAfterStart"),
     ("src/tools/shell/shell.zig", "caseNamesForgottenTerminal"),
@@ -974,15 +973,7 @@ RULES: dict[str, tuple[FrontDoor | OwnImports | NoReach | Scan | DoorScan | Fiel
     "session-store": (
         NoReach(
             "src/acp",
-            (
-                "src/core/session/libfx_journal.zig",
-                "src/core/session/js_host_session_store.zig",
-                # Its JsHostSessionStore reaches the wasm host's snapshot store too.
-                "src/core/session/session_persistence.zig",
-                # The wasm host's wait for its journal, which fx-core.wasm's
-                # entry gives as `acp_runner.Config.journal_flush`.
-                "src/core/hosts/js_host_journal.zig",
-            ),
+            ("src/core/session/session_persistence.zig",),
             "src/acp reaches a session's store only through its sink (src/core/session/session_sink.zig), so no code "
             "here holds a journal or a snapshot, and every fact a session keeps names its barrier once (RULES.md R6.6). "
             "Call the sink:",
@@ -1042,7 +1033,7 @@ RULES: dict[str, tuple[FrontDoor | OwnImports | NoReach | Scan | DoorScan | Fiel
             store_calls=(
                 "wholeSessionChanged", "wholeSessionCompacted", "commitWasmSessionLocked", "createSnapshot",
                 "loadSnapshot", "listSnapshots", "removeSnapshot", "createLog", "openLog", "openLogStore",
-                "openFromEnv", "preferenceChosen", "snapshot_door", "journal_flush", "js_host_journal",
+                "openFromEnv", "preferenceChosen", "snapshot_door", "journal_flush",
                 "handleNewWasmSession", "handleLoadWasmSession", "handleListWasmSessions", "handleRemoveWasmSession",
             ),
             # The session log store's constructor.

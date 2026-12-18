@@ -1,5 +1,4 @@
 const std = @import("std");
-const build_options = @import("build_options");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const config_runtime = @import("../config/config_runtime.zig");
@@ -1008,7 +1007,6 @@ fn holdBeforeDisableRawMode() void {
     if (builtin.is_test) {
         if (before_disable_raw_test_hook) |hook| hook();
     }
-    if (comptime build_options.libfx) return;
     const controls = shutdownReleaseControls(
         io_mod.getenvAbsolutePath("FX_TEST_SHUTDOWN_RELEASE_HELD"),
         io_mod.getenvAbsolutePath("FX_TEST_SHUTDOWN_RELEASE_RELEASE"),

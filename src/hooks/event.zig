@@ -162,7 +162,7 @@ pub const Capabilities = struct {
 };
 
 /// Which fx front end runs the session.
-pub const Surface = enum { interactive, ask, acp, libfx, subagent };
+pub const Surface = enum { interactive, ask, acp, subagent };
 
 /// Where and when an event happened. Slices are borrowed from the caller for one run.
 pub const Scope = struct {

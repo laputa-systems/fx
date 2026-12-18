@@ -41,7 +41,7 @@ pub fn run(
     owner: live_groups.Owner,
     request: hooks.host.ProcessRequest,
 ) std.mem.Allocator.Error!hooks.host.ProcessResult {
-    if (builtin.target.os.tag == .wasi or builtin.single_threaded) {
+    if (builtin.single_threaded) {
         return .{ .spawn_failed = try alloc.dupe(u8, "this fx build cannot run hook processes") };
     }
     if (request.cancel) |flag| {

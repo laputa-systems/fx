@@ -29,7 +29,6 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const request_recovery = @import("request_recovery.zig");
 const session_adapter = @import("../../session/session_adapter.zig");
 const process_group = @import("../../shared/process_group.zig");
@@ -661,7 +660,7 @@ fn waitForWake(wake_read: std.posix.fd_t, timeout_ms: ?i64) bool {
 /// (`tests/tla/drivers/acp_eof/headless_close.test.ts`). libfx and the unit
 /// tests leave it out, and a build without the controls reads one variable.
 fn holdBeforeFinish() void {
-    if (comptime build_options.libfx or builtin.is_test) return;
+    if (comptime builtin.is_test) return;
     const held = io_mod.getenvAbsolutePath("FX_TEST_CLOSER_FINISH_HELD") orelse return;
     const release = io_mod.getenvAbsolutePath("FX_TEST_CLOSER_FINISH_RELEASE") orelse return;
     hold_marker.write(held, "closer_finish_held") catch return;

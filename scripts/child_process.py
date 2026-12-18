@@ -35,13 +35,12 @@ to the script's group, so the Child passes them on:
   system keeps no order for them. The signals stay held until each one got
   is raised again, so one that comes after the close took the held ones
   runs after all of them (`_replay`). Ctrl-C raises
-  KeyboardInterrupt, a handler of the script's own runs, such as pgso's
-  `cancellation_guard`, and a signal with its default action ends the script.
+  KeyboardInterrupt, a handler of the script's own runs, and a signal with its default action ends the script.
 
 Python runs signal handlers only on the main thread, so all of this holds only
 for a Child there. A Child on another thread swaps no handler and gets a
 signal only when a handler of the script's own on the main thread passes it on
-(`pass_on`), as `cancellation_guard` does; it then stops its group the same
+(`pass_on`); it then stops its group the same
 way, and raises nothing again.
 
 The pump sees the child end without reaping it, by `pidfd_open` on Linux and
@@ -201,9 +200,8 @@ _off_main_lock = threading.RLock()
 
 def pass_on(signum: int) -> None:
     """Tells each Child off the main thread of `signum`, a signal that the
-    main thread got. A handler of the script's own calls it, as pgso's
-    `cancellation_guard` does, since Python gives a signal only to the main
-    thread. A Child is listed only while its wake pipe is open."""
+    main thread got. A handler of the script's own calls it, since Python gives a signal only to
+    the main thread. A Child is listed only while its wake pipe is open."""
     with _off_main_lock:
         for child in _off_main.values():
             with contextlib.suppress(BlockingIOError):

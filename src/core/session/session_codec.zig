@@ -1475,78 +1475,6 @@ pub const StoredImages = struct {
     }
 };
 
-/// Whether writing `user` names an image instead of holding its bytes, which
-/// only the naming format can: one `stored` holds, or one the session
-/// dropped, which keeps only its name with or without a store.
-pub fn namesImages(user: session.UserTurn, stored: ?*const StoredImages) bool {
-    for (user.images) |image| {
-        if (image.droppedFromSession()) return true;
-        if (stored) |names| if (names.holds(image)) return true;
-    }
-    return false;
-}
-
-/// Whether `execution` is written as schema 11, 12, 13, 14 or 15, with
-/// context notes (D93), a saved runtime context (D94), a toolbox record
-/// (D103), a saved turn effort (D106) or saved rules (D93), which an fx from
-/// before them rejects. A journal event, checkpoint, or snapshot that holds
-/// one says so in its own version, so an older reader reports a newer format
-/// instead of a corrupt one. Matches the choice in
-/// `writeExecutionMemoryJsonFrom`.
-pub fn executionUsesNotesSchema(execution: session.ExecutionMemory) bool {
-    return execution.runtime_context != null or execution.context_notes.len > 0 or executionHasToolbox(execution) or executionHasEffort(execution) or execution.sent_rules != null;
-}
-
-pub fn turnUsesNotesSchema(turn: session.HistoryTurn) bool {
-    return switch (turn) {
-        .assistant => |entry| executionUsesNotesSchema(entry.execution),
-        .interrupted => |entry| executionUsesNotesSchema(entry.execution),
-        .compacted_summary => false,
-    };
-}
-
-/// Whether `turn` is written with `steering_handoff`, which an fx from
-/// before handoffs rejects. A journal event or checkpoint that holds one says
-/// so in its own version, so an older reader reports a newer format instead
-/// of a corrupt one. A v2 session log keeps it in an item older fx skips
-/// instead (`session_adapter.zig` `steering_handoff_type`).
-pub fn turnHasSteeringHandoff(turn: session.HistoryTurn) bool {
-    return turn == .interrupted and turn.interrupted.steering_handoff;
-}
-
-pub fn turnNamesImages(turn: session.HistoryTurn, stored: ?*const StoredImages) bool {
-    return switch (turn) {
-        .assistant => |entry| namesImages(entry.user, stored) or executionNamesImages(entry.execution, .{}, stored),
-        .interrupted => |entry| namesImages(entry.user, stored) or executionNamesImages(entry.execution, .{}, stored),
-        .compacted_summary => false,
-    };
-}
-
-/// Whether writing the items of `execution` after `from` names a tool image:
-/// one the host stored, when `stored` is given, or one the session dropped.
-pub fn executionNamesImages(execution: session.ExecutionMemory, from: ExecutionCounts, stored: ?*const StoredImages) bool {
-    for (execution.tool_steps[from.tool_steps..]) |step| for (step.tool_results) |result| {
-        if (toolImagesNameImages(result.tool_images, stored)) return true;
-    };
-    return false;
-}
-
-/// Whether writing `images` names one: one the host stored, when `stored` is
-/// given, or one the session dropped.
-pub fn toolImagesNameImages(images: []const types.ToolImage, stored: ?*const StoredImages) bool {
-    for (images) |image| {
-        if (image.droppedFromSession() or (stored != null and image.name != null)) return true;
-    }
-    return false;
-}
-
-/// Whether writing `checkpoint` names an image; with `delta`, only the
-/// execution items after it, which is all a delta progress writes.
-pub fn checkpointNamesImages(checkpoint: RecoveryCheckpoint, delta: ?ExecutionCounts, stored: ?*const StoredImages) bool {
-    if (delta == null and namesImages(checkpoint.user, stored)) return true;
-    return executionNamesImages(checkpoint.execution, delta orelse .{}, stored);
-}
-
 /// The images a libfx session with an image store keeps: its newest, at most
 /// `max_images` of them holding at most `max_bytes`. An open stages these from
 /// the host's store, with the open turn's, which the window leaves out. Older
@@ -1664,22 +1592,6 @@ pub fn writeHistoryTurn(writer: *std.Io.Writer, turn: session.HistoryTurn) !void
     };
 }
 
-/// Like `writeHistoryTurn`, but appends inline image bytes to `image_blobs`
-/// and writes their indexes. The appended slices borrow from `turn`.
-pub fn writeHistoryTurnWithImageBlobs(
-    writer: *std.Io.Writer,
-    turn: session.HistoryTurn,
-    image_blobs: ImageBlobs,
-) !void {
-    return writeHistoryTurnTo(writer, turn, .{ .blobs = image_blobs });
-}
-
-/// Like `writeHistoryTurn`, but names the images `names.stored` holds
-/// instead of writing their bytes.
-pub fn writeHistoryTurnNamingImages(writer: *std.Io.Writer, turn: session.HistoryTurn, names: ImageNames) !void {
-    return writeHistoryTurnTo(writer, turn, .{ .names = names });
-}
-
 noinline fn writeHistoryTurnTo(writer: *std.Io.Writer, turn: session.HistoryTurn, image_mode: ImageWriteMode) !void {
     switch (turn) {
         .compacted_summary => |entry| {
@@ -1762,17 +1674,7 @@ fn formatLegacyBackgroundAssistant(
 }
 
 pub fn parseHistoryTurn(alloc: Allocator, value: std.json.Value) !session.HistoryTurn {
-    return parseHistoryTurnWithImageBlobs(alloc, value, null);
-}
-
-/// Like `parseHistoryTurn`, but resolves `inline_blob` image references
-/// against `image_blobs`, the raw blob section of a libfx kernel checkpoint.
-pub fn parseHistoryTurnWithImageBlobs(
-    alloc: Allocator,
-    value: std.json.Value,
-    image_blobs: ?*ImageBlobReader,
-) !session.HistoryTurn {
-    return parseHistoryTurnWithImages(alloc, value, .{ .blobs = image_blobs });
+    return parseHistoryTurnWithImages(alloc, value, .{});
 }
 
 /// Like `parseHistoryTurn`, but reads the image bytes a libfx journal or
@@ -2192,12 +2094,6 @@ pub fn writeRecoveryCheckpoint(writer: *std.Io.Writer, checkpoint: RecoveryCheck
     };
 }
 
-/// Like `writeRecoveryCheckpoint`, but names the images `names.stored` holds
-/// instead of writing their bytes.
-pub fn writeRecoveryCheckpointNamingImages(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, names: ImageNames) !void {
-    return writeRecoveryCheckpointFrom(writer, checkpoint, null, .{ .names = names });
-}
-
 /// How many items of each list in an open turn's execution an earlier
 /// progress already holds.
 pub const ExecutionCounts = struct {
@@ -2205,22 +2101,6 @@ pub const ExecutionCounts = struct {
     files: usize = 0,
     steering: usize = 0,
 };
-
-/// `writeRecoveryCheckpoint` without the user's turn, and with only the
-/// execution items after `from`: what a progress adds to the one before it,
-/// which holds the rest.
-pub fn writeRecoveryCheckpointDelta(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, from: ExecutionCounts) !void {
-    return writeRecoveryCheckpointFrom(writer, checkpoint, from, .embed) catch |err| switch (err) {
-        error.OutOfMemory => unreachable,
-        else => |e| return e,
-    };
-}
-
-/// Like `writeRecoveryCheckpointDelta`, but names the tool images the host
-/// stored instead of writing their bytes.
-pub fn writeRecoveryCheckpointDeltaNamingImages(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, from: ExecutionCounts, names: ImageNames) !void {
-    return writeRecoveryCheckpointFrom(writer, checkpoint, from, .{ .names = names });
-}
 
 noinline fn writeRecoveryCheckpointFrom(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, delta: ?ExecutionCounts, image_mode: ImageWriteMode) !void {
     if (checkpoint.disposition == .history_only) return error.InvalidDurableField;
@@ -2999,47 +2879,6 @@ pub const ExecutionHashes = struct {
         return items.len >= prefix.len and std.mem.eql(u64, items[0..prefix.len], prefix);
     }
 };
-
-/// The hashes of `checkpoint`'s user turn and execution items. Allocates in
-/// `alloc`, which owns the result; an arena suits it.
-pub fn executionHashes(alloc: Allocator, checkpoint: RecoveryCheckpoint) !ExecutionHashes {
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeUserTurn(&out.writer, checkpoint.user, .embed);
-    const user = std.hash.Wyhash.hash(0, out.written());
-    const execution = checkpoint.execution;
-    const tool_steps = try alloc.alloc(u64, execution.tool_steps.len);
-    errdefer alloc.free(tool_steps);
-    for (execution.tool_steps, tool_steps) |step, *hash| {
-        out.clearRetainingCapacity();
-        // The turn's execution is rebuilt before each progress, and a result
-        // whose message carries no time is stamped again then, so the
-        // comparison leaves the time out: a progress that extends another
-        // keeps the times it recorded.
-        const results = try alloc.dupe(types.PersistedToolResult, step.tool_results);
-        defer alloc.free(results);
-        for (results) |*result| result.created_at_ms = 0;
-        var stable = step;
-        stable.tool_results = results;
-        try writeExecutionToolStep(&out.writer, stable, .durable, false);
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    const files = try alloc.alloc(u64, execution.files.len);
-    errdefer alloc.free(files);
-    for (execution.files, files) |file, *hash| {
-        out.clearRetainingCapacity();
-        try writeExecutionFileEvidence(&out.writer, file, .durable);
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    const steering = try alloc.alloc(u64, execution.steering.len);
-    errdefer alloc.free(steering);
-    for (execution.steering, steering) |entry, *hash| {
-        out.clearRetainingCapacity();
-        try writeExecutionSteering(&out.writer, entry, .durable);
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    return .{ .user = user, .tool_steps = tool_steps, .files = files, .steering = steering };
-}
 
 fn hasDurableExecutionMemory(execution: session.ExecutionMemory) bool {
     return !execution.isEmpty() or execution.turn_summary != null or execution.runtime_context != null or executionHasToolbox(execution) or executionHasEffort(execution) or execution.sent_rules != null;
@@ -6355,7 +6194,6 @@ test "execution memory codec writes a turn's effort only when the turn saved one
         } else {
             try std.testing.expect(std.mem.find(u8, encoded.written(), "turn_effort") == null);
         }
-        try std.testing.expectEqual(case.effort != null or case.runtime, executionUsesNotesSchema(turn.assistant.execution));
         var parsed = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
         defer parsed.deinit();
         const decoded = try parseHistoryTurn(alloc, parsed.value);
@@ -6457,9 +6295,6 @@ test "a turn's sent rules round-trip at version 15, and a turn without them keep
         try std.testing.expectEqual(@as(usize, 2), kept.copies.len);
         try std.testing.expect(kept.copies[0].seeded and kept.copies[0].text == null);
         try std.testing.expectEqualStrings("sub \"rules\"\n", kept.copies[1].text.?);
-        // A journal event or checkpoint that holds the turn says so in its own
-        // version.
-        try std.testing.expect(turnUsesNotesSchema(turn));
     }
 
     // An interrupted turn with nothing else saves its rules too.
@@ -7519,34 +7354,20 @@ test "inline image bytes round trip through the history turn codec" {
         .user = .{ .text = @constCast("look [Image #2]\n[Image #3]"), .images = &images },
         .assistant = @constCast("done"),
     } };
-    for ([_]bool{ false, true }) |raw| {
-        var encoded: std.Io.Writer.Allocating = .init(alloc);
-        defer encoded.deinit();
-        var blobs: std.ArrayList([]const u8) = .empty;
-        defer blobs.deinit(alloc);
-        if (raw) {
-            try writeHistoryTurnWithImageBlobs(&encoded.writer, turn, .{ .alloc = alloc, .items = &blobs });
-            try std.testing.expect(std.mem.find(u8, encoded.written(), "\"inline_blob\":0") != null);
-            try std.testing.expect(std.mem.find(u8, encoded.written(), "\"inline_data\"") == null);
-            try std.testing.expectEqual(@as(usize, 1), blobs.items.len);
-            try std.testing.expectEqualStrings(png, blobs.items[0]);
-        } else {
-            try writeHistoryTurn(&encoded.writer, turn);
-            try std.testing.expect(std.mem.find(u8, encoded.written(), "\"inline_data\":{") != null);
-        }
-        try std.testing.expect(std.mem.find(u8, encoded.written(), "\"snapshot_path\":null") != null);
-        try std.testing.expect(std.mem.find(u8, encoded.written(), "\"source_ref\":\"host:original\"") != null);
+    var encoded: std.Io.Writer.Allocating = .init(alloc);
+    defer encoded.deinit();
+    try writeHistoryTurn(&encoded.writer, turn);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"inline_data\":{") != null);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"snapshot_path\":null") != null);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"source_ref\":\"host:original\"") != null);
 
-        var parsed_value = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
-        defer parsed_value.deinit();
-        var reader = ImageBlobReader{ .blobs = blobs.items };
-        const decoded = try parseHistoryTurnWithImageBlobs(alloc, parsed_value.value, if (raw) &reader else null);
-        defer types.freeHistoryTurn(alloc, decoded);
-        try expectUserTurnEqual(turn.assistant.user, decoded.assistant.user);
-        try std.testing.expect(decoded.assistant.user.images[0].inline_data.?.ptr != images[0].inline_data.?.ptr);
-        try std.testing.expect(decoded.assistant.user.images[0].source_ref.?.ptr != images[0].source_ref.?.ptr);
-        try std.testing.expect(reader.consumedAll());
-    }
+    var parsed_value = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
+    defer parsed_value.deinit();
+    const decoded = try parseHistoryTurn(alloc, parsed_value.value);
+    defer types.freeHistoryTurn(alloc, decoded);
+    try expectUserTurnEqual(turn.assistant.user, decoded.assistant.user);
+    try std.testing.expect(decoded.assistant.user.images[0].inline_data.?.ptr != images[0].inline_data.?.ptr);
+    try std.testing.expect(decoded.assistant.user.images[0].source_ref.?.ptr != images[0].source_ref.?.ptr);
 }
 
 test "the image window keeps the newest images that fit, and drops every older one" {
@@ -7624,25 +7445,16 @@ test "inline image parsing rejects missing digest and mismatched bytes" {
             .user = .{ .text = @constCast("[Image #1]"), .images = &images },
             .assistant = @constCast("done"),
         } };
-        for ([_]bool{ false, true }) |raw| {
-            var encoded: std.Io.Writer.Allocating = .init(alloc);
-            defer encoded.deinit();
-            var blobs: std.ArrayList([]const u8) = .empty;
-            defer blobs.deinit(alloc);
-            if (raw) {
-                try writeHistoryTurnWithImageBlobs(&encoded.writer, turn, .{ .alloc = alloc, .items = &blobs });
-            } else {
-                try writeHistoryTurn(&encoded.writer, turn);
-            }
-            var parsed_value = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
-            defer parsed_value.deinit();
-            var reader = ImageBlobReader{ .blobs = blobs.items };
-            if (should_fail) {
-                try std.testing.expectError(error.InvalidSessionFormat, parseHistoryTurnWithImageBlobs(alloc, parsed_value.value, if (raw) &reader else null));
-            } else {
-                const decoded = try parseHistoryTurnWithImageBlobs(alloc, parsed_value.value, if (raw) &reader else null);
-                types.freeHistoryTurn(alloc, decoded);
-            }
+        var encoded: std.Io.Writer.Allocating = .init(alloc);
+        defer encoded.deinit();
+        try writeHistoryTurn(&encoded.writer, turn);
+        var parsed_value = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
+        defer parsed_value.deinit();
+        if (should_fail) {
+            try std.testing.expectError(error.InvalidSessionFormat, parseHistoryTurn(alloc, parsed_value.value));
+        } else {
+            const decoded = try parseHistoryTurn(alloc, parsed_value.value);
+            types.freeHistoryTurn(alloc, decoded);
         }
     }
 }

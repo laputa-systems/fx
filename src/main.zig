@@ -8,15 +8,6 @@ const hooks_host = @import("core/hooks_host/hooks_host.zig");
 const self_exe = @import("core/shared/self_exe.zig");
 const profile_paths = @import("core/shared/profile_paths.zig");
 const terminal_env = @import("core/shared/terminal_env.zig");
-const pgso_inflate = @import("core/shared/pgso_inflate.zig");
-
-comptime {
-    if (!build_options.libfx) {
-        _ = &pgso_inflate.__pgso_inflate_once;
-        _ = &pgso_inflate.__pgso_inflate_once_ro;
-        _ = &pgso_inflate.__pgso_patch_ptrs;
-    }
-}
 
 pub const version = @import("version.zig").version;
 
@@ -51,11 +42,8 @@ pub const std_options: std.Options = .{
 const app_lifecycle = @import("core/app/app_lifecycle.zig");
 const provider_runtime = @import("core/app/provider_runtime.zig");
 const auth_runtime = @import("core/auth/auth_runtime.zig");
-const command_auth = if (build_options.libfx) struct {} else @import("core/auth/command_auth.zig");
-const api_key_validator = @import("core/auth/api_key_validator.zig");
+const command_auth = @import("core/auth/command_auth.zig");
 const oauth_transport = @import("core/auth/oauth_transport.zig");
-const js_host_auth = @import("core/auth/js_host_auth.zig");
-const js_host_clipboard = @import("core/hosts/js_host_clipboard.zig");
 const credentials = @import("core/auth/credentials.zig");
 const secret = @import("core/auth/secret.zig");
 const model_cache_runtime = @import("core/app/model_cache_runtime.zig");
@@ -63,7 +51,6 @@ const personal_shortcut_runtime = @import("core/app/personal_shortcut_runtime.zi
 const usage = @import("usage/usage.zig");
 const usage_host = @import("core/app/usage_host.zig");
 const app_auth_runtime = @import("core/app/app_auth_runtime.zig");
-const app_host_config_runtime = @import("core/app/app_host_config_runtime.zig");
 const app_entry_runtime = @import("core/app/app_entry_runtime.zig");
 const crash_panic = @import("core/app/crash_panic.zig");
 const acp_runner = @import("core/cli/acp_runner.zig");
@@ -109,7 +96,6 @@ const agent_steps = @import("core/config/agent_steps.zig");
 const config_runtime = @import("core/config/config_runtime.zig");
 const model_provider = @import("core/config/model_provider.zig");
 const fleet_profile = @import("core/config/fleet_profile.zig");
-const js_host_prompt_history = @import("core/session/js_host_prompt_history.zig");
 const model_capabilities = @import("core/config/model_capabilities.zig");
 const prompt_policy = @import("core/config/prompt_policy.zig");
 const builtin_commands = @import("builtins/commands.zig");
@@ -119,8 +105,6 @@ const builtin_gateway = @import("builtins/provider_host.zig");
 const builtin_providers = @import("builtins/providers.zig");
 const gateway_provider = @import("core/gateway/gateway_provider.zig");
 const provider_set = @import("core/gateway/provider_set.zig");
-const provider_catalog = @import("core/auth/provider_catalog.zig");
-const vercel_model_policy = @import("gateway/vercel_model_policy.zig");
 const model_catalog = @import("core/gateway/model_catalog.zig");
 const agent_stream_provider = @import("core/agent/stream_provider.zig");
 const builtin_hooks = @import("builtins/hooks.zig");
@@ -129,9 +113,6 @@ const builtin_modes = @import("builtins/modes.zig");
 const builtin_skills = @import("builtins/skills.zig");
 const host = @import("core/hosts/host.zig");
 const host_runtime_profile = @import("core/hosts/runtime_profile.zig");
-const js_host_url_opener = @import("core/hosts/js_host_url_opener.zig");
-const js_host_workspace = @import("core/hosts/js_host_workspace.zig");
-const host_target = @import("core/hosts/target.zig");
 const native_host = @import("core/hosts/native.zig");
 const debug_trace = @import("core/shared/debug_trace.zig");
 const loop_trace = @import("core/shared/loop_trace.zig");
@@ -148,7 +129,7 @@ const app_skills_install_job_runtime = @import("core/app/app_skills_install_job_
 const status_note = @import("core/output/status_note.zig");
 const app_folder_trust_runtime = @import("core/app/app_folder_trust_runtime.zig");
 const app_hook_gate_runtime = @import("core/app/app_hook_gate_runtime.zig");
-const app_mods_runtime = if (build_options.libfx) struct {} else @import("core/app/app_mods_runtime.zig");
+const app_mods_runtime = @import("core/app/app_mods_runtime.zig");
 const skill_commands = @import("core/skills/skill_commands.zig");
 const skill_runtime = @import("core/skills/skill_runtime.zig");
 const cli_surface = @import("core/cli/cli_surface.zig");
@@ -173,7 +154,6 @@ const permission_auto_classifier = @import("core/permissions/auto_classifier.zig
 const agent_runtime = @import("core/agent/agent_runtime.zig");
 const assistant_presentation = @import("core/agent/assistant_presentation.zig");
 const shell_process_provider = @import("tools/shell/process_provider.zig");
-const process_provider = @import("core/execution/process_provider.zig");
 const terminal_client_runtime = @import("core/terminal/client.zig");
 const terminal_native_session = @import("core/terminal/native_session.zig");
 const mcp_owner = mcp_host.owner;
@@ -183,8 +163,6 @@ const session_child_store = @import("core/session/session_child_store.zig");
 const session_persistence = @import("core/session/session_persistence.zig");
 const builtin_tools = @import("builtins/tools.zig");
 const shell_projection = @import("builtins/shell_projection.zig");
-const browser_workspace_tools = @import("builtins/browser_workspace_tools.zig");
-const browser_capabilities = @import("core/hosts/browser_capabilities.zig");
 const tool_admission = @import("core/tooling/tool_admission.zig");
 const tool_projection = @import("core/tooling/tool_projection.zig");
 const command_output_content = @import("core/tooling/command_output_content.zig");
@@ -200,8 +178,6 @@ const question_prompt = @import("core/agent/question_prompt.zig");
 const wait_card = @import("core/agent/wait_card.zig");
 const input_completion_runtime = @import("core/app/input_completion_runtime.zig");
 const http_pool = @import("core/shared/http_pool.zig");
-const js_host_stream_provider = @import("gateway/js_host_stream_provider.zig");
-const js_host_model_catalog = @import("gateway/js_host_model_catalog.zig");
 const url_opener = @import("core/hosts/url_opener.zig");
 const event_loop = @import("ui/event_loop.zig");
 const loop_timeout = @import("ui/loop_timeout.zig");
@@ -423,26 +399,11 @@ test "skill submit snapshot keeps display spans exact while agent bindings dedup
 
 var resize_interlock = shell_runtime.ResizeApprovalInterlock{};
 const default_context_registry = context_contract.Registry{ .default_provider = builtin_context.provider };
-const WorkspaceHostRuntime = if (host_target.is_wasm) js_host_workspace.Runtime else struct {};
-const UserHooksSlot = if (host_target.is_wasm) void else ?hooks_host.Runtime;
 const selected_host_profile = host_runtime_profile.host;
-const app_api_key_validator = if (host_target.is_wasm)
-    api_key_validator.unavailable_provider
-else
-    builtin_gateway.api_key_validator;
-const app_oauth_transport = if (selected_host_profile.js_host_auth)
-    js_host_auth.oauth_provider
-else if (selected_host_profile.native_auth)
+const app_oauth_transport = if (selected_host_profile.native_auth)
     builtin_gateway.oauth_transport_provider
 else
     oauth_transport.unavailable_provider;
-const app_secret_store = if (host_target.is_wasm)
-    host.unavailable_secret_store
-else
-    native_host.secret_store;
-const wasm_skill_root_policy: @import("core/skills/skill_contract.zig").RootPolicy = .{
-    .managed_root_source = null,
-};
 const App = struct {
     pub const app_version = version;
     pub const host_profile = selected_host_profile;
@@ -454,7 +415,6 @@ const App = struct {
     const Self = @This();
     const AgentAppRuntime = app_agent_runtime.Runtime(Self);
     const AuthAppRuntime = app_auth_runtime.Runtime(Self);
-    const HostConfigAppRuntime = app_host_config_runtime.Runtime(Self);
     const BootstrapAppRuntime = app_bootstrap_runtime.Runtime(Self);
     const ProfileAppRuntime = app_profile_runtime.Runtime(Self);
     const InputAppRuntime = app_input_runtime.Runtime(Self);
@@ -478,11 +438,7 @@ const App = struct {
 
     /// Ctrl+V and `/paste` call this where fx cannot read the clipboard itself.
     pub fn requestTerminalClipboardImage(self: *Self) !void {
-        if (comptime host_target.is_wasm) {
-            return;
-        } else {
-            try TerminalClipboardAppRuntime.request(self);
-        }
+        try TerminalClipboardAppRuntime.request(self);
     }
 
     /// Whether the terminal has shown paste-event support, which Ctrl+V needs
@@ -491,22 +447,8 @@ const App = struct {
         return self.terminal_input_runtime.pasteEventsProven();
     }
 
-    pub fn contextRegistry(self: *const Self) context_contract.Registry {
-        var registry = default_context_registry;
-        if (comptime host_profile.js_host_workspace) {
-            registry.instruction_files = self.workspace_host.instructionFiles();
-        }
-        return registry;
-    }
-
-    pub fn workspaceHostInfo(self: *const Self) ?*const js_host_workspace.Info {
-        if (comptime host_profile.js_host_workspace) return self.workspace_host.info();
-        return null;
-    }
-
-    pub fn workspaceExecutor(self: *const Self) ?js_host_workspace.Executor {
-        if (comptime host_profile.js_host_workspace) return self.workspace_host.executor();
-        return null;
+    pub fn contextRegistry(_: *const Self) context_contract.Registry {
+        return default_context_registry;
     }
 
     pub fn promptPolicy(_: *const Self, agent: *const agents.Agent) prompt_policy.Policy {
@@ -529,8 +471,6 @@ const App = struct {
     pub fn urlOpener(_: *const Self) host.UrlOpener {
         return if (comptime host_profile.url_opening)
             url_opener.native_opener
-        else if (comptime host_profile.js_host_url_open)
-            js_host_url_opener.opener
         else
             host.unavailable_url_opener;
     }
@@ -573,38 +513,6 @@ const App = struct {
         return self.providerSet().select(provider).credits;
     }
 
-    pub fn cooperativeTransportPulse(self: *Self, agent: *agents.Agent) !void {
-        if (comptime !host_target.is_wasm) return;
-        // The turn runs on this stack, so fx exits only once it returns. Each
-        // step below can ask to exit, by input or by a command it replays,
-        // so the turn stops whichever step asked, as a native exit's
-        // `requestShutdown` does.
-        defer if (self.should_exit) agent.worker.requestShutdown();
-        try self.endHeldTerminalReplies();
-        if (try event_loop.pump_ready_input(
-            &self.terminal,
-            &self.should_exit,
-            RenderAppRuntime.eventLoopCallbacks(self),
-        )) |exit_cause| {
-            if (exit_cause == .input_closed) self.should_exit = true;
-            return;
-        }
-        // As the loop's fact collection does: armed gestures expire, a stalled
-        // paste ends, and the decoder ends a quiet sequence, such as a lone Esc.
-        const input_now_ms = io_mod.milliTimestamp();
-        try InputAppRuntime.expireTerminalInputGestures(self, self.screenAgent(), input_now_ms);
-        try InputAppRuntime.endStalledContinuation(self, self.screenAgent(), input_now_ms);
-        try InputAppRuntime.routeQuietTerminalAction(
-            self,
-            input_now_ms,
-            input_escape_timeout_ms,
-            input_limits,
-            max_prompt_history,
-        );
-        try self.pulseWorkerEvents(agent);
-        try self.flushRequestedFrame();
-    }
-
     /// The worker's part of a cooperative pulse: drains the agent's events,
     /// and while a save on the turn's stack waits for a finished turn's
     /// commit (`WorkerRuntime.saveHeld`), flushes pending reply text as the
@@ -644,8 +552,6 @@ const App = struct {
     pub fn clipboard(_: *const Self) host.Clipboard {
         return if (comptime host_profile.clipboard)
             native_host.clipboard
-        else if (comptime host_profile.js_host_clipboard)
-            js_host_clipboard.clipboard
         else
             host.unavailable_clipboard;
     }
@@ -702,10 +608,8 @@ const App = struct {
     /// Flushes pending monitor record changes while the session still holds its
     /// writer lock, keeping the record and logs when monitors were active.
     pub fn flushMonitorRecordForSession(self: *Self, agent: *agents.Agent, session_id: []const u8) void {
-        if (comptime !host_target.is_wasm) {
-            if (self.runsMonitors(agent)) {
-                MonitorAppRuntime.flushForClose(self, agent, session_id);
-            }
+        if (self.runsMonitors(agent)) {
+            MonitorAppRuntime.flushForClose(self, agent, session_id);
         }
     }
 
@@ -721,9 +625,9 @@ const App = struct {
     terminal: TerminalState = .{ .joins_typeahead_tail = true },
 
     auth: auth_runtime.Runtime = auth_runtime.Runtime.init(
-        app_api_key_validator,
+        builtin_gateway.api_key_validator,
         app_oauth_transport,
-        app_secret_store,
+        native_host.secret_store,
     ),
     /// Names the Rex session after the main chat's title, in a Rex tab.
     rex_rename: rex_rename.Renamer = .{},
@@ -737,7 +641,6 @@ const App = struct {
     /// Whether the credential's team has Token Pass: the check that asks.
     workspace_root: []u8 = &.{},
     workspace_identity: statusline_identity.Runtime = .{},
-    workspace_host: WorkspaceHostRuntime = .{},
     workspace: app_workspace_runtime.State = .{},
     permission_engine: PermissionEngine = .{},
     permission_state: app_permission_runtime.State = .{},
@@ -749,8 +652,8 @@ const App = struct {
     web_search_models_path: []const u8 = builtin_gateway.models_path,
     lifecycle_runtime: hooks.Runtime = hooks.Runtime.init(std.heap.c_allocator),
     lifecycle_view: hooks.RuntimeView = hooks.RuntimeView.empty(),
-    /// The user's hooks runtime for this process, or null when hooks are off or on Wasm.
-    user_hooks: UserHooksSlot = if (host_target.is_wasm) {} else null,
+    /// The user's hooks runtime for this process, or null when hooks are off.
+    user_hooks: ?hooks_host.Runtime = null,
     notifications: builtin_hooks.notifications.State = .{},
     herdr: builtin_hooks.Client = .{},
     program_status: ui_program_status.Reporter = .{},
@@ -885,7 +788,7 @@ const App = struct {
     status_note: status_note.Note = .{},
     /// A setting change waiting for its ConfigChange hooks (app_hook_gate_runtime.zig).
     hook_gate: app_hook_gate_runtime.State = .{},
-    mods: if (build_options.libfx) struct {} else app_mods_runtime.State = .{},
+    mods: app_mods_runtime.State = .{},
     theme_source: @import("core/themes/themes.zig").Source = .{},
     /// Every theme `/theme` and live mode flips applied, kept until exit
     /// (app_render_runtime.zig `redrawInTheme`).
@@ -944,47 +847,26 @@ const App = struct {
             .input_runtime = undefined,
             .shell = TranscriptRuntime.init(),
             .lifecycle_runtime = hooks.Runtime.init(alloc),
-            .terminal_client = terminal_client_runtime.Runtime.init(if (comptime host_target.is_wasm)
-                process_provider.unavailable_provider
-            else
-                shell_process_provider.provider),
+            .terminal_client = terminal_client_runtime.Runtime.init(shell_process_provider.provider),
 
             .main_agent = .{ .session_persistence = undefined, .session = undefined },
         };
         auth_runtime.Runtime.initIntoWithMode(
             &app.auth,
-            app_api_key_validator,
+            builtin_gateway.api_key_validator,
             app_oauth_transport,
-            app_secret_store,
+            native_host.secret_store,
             auth_mode,
         );
         app.usage_dashboard = usage.Dashboard.init(
             std.heap.c_allocator,
             usage_host.host(io_mod.homeDir() orelse ""),
         );
-        if (comptime !host_profile.cooperative_agent) {
-            if (io_mod.homeDir()) |home| app.model_cache.keepCopiesUnder(home);
-        }
+        if (io_mod.homeDir()) |home| app.model_cache.keepCopiesUnder(home);
         app_session_runtime.initPersistence(&app.main_agent.session_persistence);
         InputRuntime.initInto(&app.input_runtime);
         SessionRuntime.initInto(&app.main_agent.session, max_history_turns);
         app.main_agent.worker.trace_agent = "main";
-        if (comptime host_profile.js_host_workspace) {
-            app.workspace_host = js_host_workspace.Runtime.init(alloc) catch |err| blk: {
-                if (err != error.WorkspaceUnavailable) {
-                    debug_trace.logf("workspace", "js host workspace unavailable err={s}", .{@errorName(err)});
-                }
-                break :blk .{};
-            };
-        }
-        if (comptime host_profile.js_host_prompt_history) {
-            if (js_host_prompt_history.available()) {
-                _ = app.prompt_history.initializeWithProvider(
-                    app.prompt_history.enabled,
-                    js_host_prompt_history.provider,
-                );
-            }
-        }
         app.shell.notebook.max_transcript_bytes = max_transcript_bytes;
         if (launch.requested_resume) |target| {
             app.requested_resume = target;
@@ -994,10 +876,8 @@ const App = struct {
         // A copy: a failed init runs again on the same launch.
         app.launch_args = try cli_surface.dupeArgs(alloc, launch.modifiers.relaunch_args);
         errdefer cli_surface.freeArgs(alloc, app.launch_args);
-        if (comptime !host_target.is_wasm) {
-            try app.control.configure(alloc, launch.modifiers.control_dir, launch.modifiers.control_key_input);
-            ControlAppRuntime.adoptHandoffState(&app);
-        }
+        try app.control.configure(alloc, launch.modifiers.control_dir, launch.modifiers.control_key_input);
+        ControlAppRuntime.adoptHandoffState(&app);
         errdefer app.control.deinit(alloc);
         // The `fx "<prompt>"` prompt is the first instance's.
         app.main_agent.submission.launch_prompt = launch.initial_prompt;
@@ -1035,8 +915,8 @@ const App = struct {
             default_max_agent_steps,
             handle_sigwinch,
             .{
-                .load_mcp_host = if (comptime host_target.is_wasm) null else builtin_mcp.loadHost,
-                .skill_root_policy = if (comptime host_target.is_wasm) wasm_skill_root_policy else builtin_skills.root_policy,
+                .load_mcp_host = builtin_mcp.loadHost,
+                .skill_root_policy = builtin_skills.root_policy,
                 .terminal_title = app.terminalTitle(),
             },
             .{
@@ -1065,9 +945,7 @@ const App = struct {
             launch.modifiers.additional_directories,
             launch.modifiers.saved_directories_suppressed,
         );
-        if (comptime !host_target.is_wasm) {
-            app.provider_selection.ensureGatewayHttpPool();
-        }
+        app.provider_selection.ensureGatewayHttpPool();
         app.context_limits.applyCommandLine(launch.modifiers.context_limit_overrides);
         app.toolbox_behind = config_runtime.tool_placement.behindToolbox(app.tool_placement, launch.modifiers.tool_placement_overrides);
         // The launch profile narrowed main's tools before the tools behind
@@ -1078,7 +956,7 @@ const App = struct {
                 try ProfileAppRuntime.narrowProfileTools(&app, &app.main_agent, builtin_tools.advertisement_set);
             }
         }
-        if (comptime host_profile.durable_sessions or host_profile.js_host_sessions) {
+        if (comptime host_profile.durable_sessions) {
             if (app.requested_resume != null) {
                 const group_restore = SessionAppRuntime.resumeRequestedSession(&app, &app.main_agent) catch |err| {
                     // Why a v1 session could not be converted, for the exit message (D61).
@@ -1096,17 +974,8 @@ const App = struct {
                 SessionAppRuntime.queueInterruptedTurnHint(&app);
             }
         }
-        try HostConfigAppRuntime.restore(&app, &app.main_agent, builtin_modes.registry);
         SessionAppRuntime.syncTerminalTitle(&app, &app.main_agent);
         return app;
-    }
-
-    pub fn persistAcceptedModel(self: *App, model: []const u8) !void {
-        HostConfigAppRuntime.persistModel(self, model);
-    }
-
-    pub fn persistAcceptedPermissionMode(self: *App, mode: PermissionMode) !void {
-        HostConfigAppRuntime.persistPermissionMode(self, mode);
     }
 
     pub fn configureNotifications(self: *App, agent: *agents.Agent) !void {
@@ -1116,17 +985,11 @@ const App = struct {
         try NotificationAppRuntime.configure(self);
     }
 
-    pub fn installCooperativePulse(_: *App, agent: *agents.Agent) void {
-        app_callbacks.Bindings(App).installCooperativePulse(agent);
-    }
-
     pub fn rebindAfterInit(self: *App, agent: *agents.Agent) void {
         SessionAppRuntime.rebindAfterMove(self, agent);
         // The phase lives in the app, so main's worker can point at it only
         // at the app's final address.
         AgentsAppRuntime.shareRestartPhase(self, agent);
-        // The pulse points at main's agent, so it waits for the final address too.
-        self.installCooperativePulse(agent);
         self.auth.picker_opening = .{ .context = self, .run = closeComposerMenusForAuthPicker };
         // The bootstrap set the one tty writer on `init`'s local app. Left
         // there, every terminal query, mode, and title would change the
@@ -1136,9 +999,6 @@ const App = struct {
         }
         // The WebAssembly terminal runs `/usage` fetches in its event loop,
         // which they pulse through the app while they wait.
-        if (comptime host_target.is_wasm) {
-            self.usage_dashboard.host = usage_host.cooperativeHost(App, self, self.usage_dashboard.host.home);
-        }
         self.checkNoPointerIntoInitLocal();
     }
 
@@ -1417,7 +1277,6 @@ const App = struct {
     /// Reads `--control-key-fd` once, before the app starts: a start can run
     /// twice, and the fd is closed after the read.
     pub fn readControlKeyInput(alloc: std.mem.Allocator, modifiers: *cli_surface.LaunchModifiers) !void {
-        if (comptime host_target.is_wasm) return;
         const fd = modifiers.control_key_fd orelse return;
         if (modifiers.control_key_input != null) return;
         modifiers.control_key_input = try app_control_runtime.readKeyInputAtStartup(alloc, fd);
@@ -1455,7 +1314,7 @@ const App = struct {
         self.mcp.cancelReload();
         // Before any session closes, so no Intercom record outlives its chat's writer lock
         // (`tests/tla/intercom/IntercomDiscovery.tla` Quit).
-        if (comptime host_profile.durable_sessions and !host_target.is_wasm) IntercomAppRuntime.withdrawAll(self);
+        if (comptime host_profile.durable_sessions) IntercomAppRuntime.withdrawAll(self);
         // Failed startups (no TTY, too small) never earn a shutdown report.
         const was_interactive = self.holdsTerminal();
         // The exit's last words are a fact of its start, so all they depend
@@ -1488,9 +1347,7 @@ const App = struct {
             .resume_line = if (resume_id) |id| ui_render.formatOwnResumeHandoff(&resume_line_buffer, id) catch null else null,
         });
         const handover_ms = closer.exitHandoverMs() orelse io_mod.awakeMilliTimestamp();
-        if (comptime !host_target.is_wasm) {
-            if (self.user_hooks) |*rt| rt.setExitDeadline(handover_ms);
-        }
+        if (self.user_hooks) |*rt| rt.setExitDeadline(handover_ms);
         // Hand the terminal back first; nothing below renders. Keep close
         // handlers installed until the exit's own save and stop
         // (`TuiClose.tla` CloseSavesRequest).
@@ -1577,13 +1434,11 @@ const App = struct {
         self.auth.waitForExit(self.alloc, handover_ms);
         shutdown_trace.begin("hook_job_join");
         self.hook_gate.deinit();
-        if (comptime !host_target.is_wasm) {
-            // The check above holds the hook runtime, so the runtime ends after it. Its deinit ends the SessionEnd
-            // hooks of the sessions still open, within the exit's deadline, and stops the hook processes still
-            // running, such as a SessionEnd hook from /new (R3.9).
-            if (self.user_hooks) |*rt| rt.deinit();
-            self.user_hooks = null;
-        }
+        // The check above holds the hook runtime, so the runtime ends after it. Its deinit ends the SessionEnd
+        // hooks of the sessions still open, within the exit's deadline, and stops the hook processes still
+        // running, such as a SessionEnd hook from /new (R3.9).
+        if (self.user_hooks) |*rt| rt.deinit();
+        self.user_hooks = null;
         self.hook_job.deinit();
         // The `/trace` job that its cancel above did not end gets until the
         // handover, then is left: its git and `ps` stop with every other
@@ -1774,13 +1629,11 @@ const App = struct {
         self.folder_trust.deinit();
         shutdown_trace.begin("mcp_children_terminate");
         self.mcp.deinit();
-        if (comptime !build_options.libfx) {
-            // It waits up to 2 s for the `/mods` jobs that run on their own threads, such as a git fetch, to
-            // stop. Mod MCP servers stop in the MCP step above.
-            shutdown_trace.begin("mods_stop");
-            self.mods.deinit();
-            self.theme_source.deinit(self.alloc);
-        }
+        // It waits up to 2 s for the `/mods` jobs that run on their own threads, such as a git fetch, to
+        // stop. Mod MCP servers stop in the MCP step above.
+        shutdown_trace.begin("mods_stop");
+        self.mods.deinit();
+        self.theme_source.deinit(self.alloc);
         RenderAppRuntime.releaseAppliedThemes(self);
         self.launch_completion.deinit();
         self.theme_catalog.deinit(self.alloc);
@@ -1792,11 +1645,9 @@ const App = struct {
         self.file_index.deinit(std.heap.c_allocator);
         shutdown_trace.begin("hook_runtimes_stop");
         self.lifecycle_runtime.deinit();
-        if (comptime !host_target.is_wasm) {
-            // The check holds the hook runtime, so it ends first (cancel, then join).
-            self.hook_gate.deinit();
-            if (self.user_hooks) |*rt| rt.deinit();
-        }
+        // The check holds the hook runtime, so it ends first (cancel, then join).
+        self.hook_gate.deinit();
+        if (self.user_hooks) |*rt| rt.deinit();
 
         shutdown_trace.begin("credentials_save");
         self.auth.deinit(self.alloc);
@@ -1913,9 +1764,7 @@ const App = struct {
     }
 
     pub fn startPromptCredentialPrewarm(self: *App) void {
-        if (comptime !host_target.is_wasm) {
-            AuthAppRuntime.startPromptCredentialPrewarm(self);
-        }
+        AuthAppRuntime.startPromptCredentialPrewarm(self);
     }
 
     pub fn collectPendingPromptCredential(
@@ -2008,12 +1857,9 @@ const App = struct {
         return self.shell.owedOutputHandle();
     }
 
-    pub fn loopPollTimeoutMs(ctx: *anyopaque, default_timeout_ms: i32) i32 {
+    pub fn loopPollTimeoutMs(ctx: *anyopaque, _: i32) i32 {
         const self: *App = @ptrCast(@alignCast(ctx));
-        if (comptime !host_target.is_wasm) {
-            return self.armedPollTimeout(loop_timeout.timeoutMs(self.loopTimeoutFacts()));
-        }
-        return if (self.pacer.hasPending()) default_timeout_ms else loop_timeout.idle_wasm_ms;
+        return self.armedPollTimeout(loop_timeout.timeoutMs(self.loopTimeoutFacts()));
     }
 
     // Keep batching the middle of a stream and ordinary command frames.
@@ -2180,18 +2026,6 @@ const App = struct {
         return self.screenAgent().session_persistence.pending_input_restore.needsFastPoll();
     }
 
-    fn processNextCooperativePrompt(self: *App, agent: *agents.Agent) !void {
-        if (comptime !host_target.is_wasm) return;
-        defer SessionAppRuntime.finishDeferredSessionInputReplay(self, agent);
-        try app_process_runtime.Runtime(App).processNextCooperativePrompt(
-            self,
-            agent,
-            app_callbacks.Bindings(App).workerEventHandlers(agent),
-            flushRequestedFrame,
-        );
-        try SessionAppRuntime.settlePendingLiveSessionTransition(self, agent);
-    }
-
     fn flushRequestedFrame(self: *App) !void {
         try RenderAppRuntime.flushRequestedFrame(self, self.screenAgent());
     }
@@ -2279,7 +2113,7 @@ const App = struct {
     /// startup, before the App reaches the address a fetch thread may hold.
     /// Cooperative hosts fetch inline and skip it.
     fn noteModelCatalogActivity(self: *App) void {
-        if (comptime !host_profile.cooperative_agent) self.startModelCacheWarmup();
+        self.startModelCacheWarmup();
     }
 
     pub fn adoptPendingUserPrompt(
@@ -2467,12 +2301,10 @@ const App = struct {
     /// Answers the question a stopped turn left open with an answer waiting
     /// in the control dir, before the turn goes on.
     pub fn takeResumedAskAnswer(self: *App, agent: *agents.Agent, execution: *types.ExecutionMemory) ?app_control_runtime.ResumedAnswer {
-        if (comptime host_target.is_wasm) return null;
         return ControlAppRuntime.takeResumedAnswer(self, agent, execution);
     }
 
     pub fn settleResumedAskAnswer(self: *App, answer: app_control_runtime.ResumedAnswer, applied: bool) void {
-        if (comptime host_target.is_wasm) return;
         ControlAppRuntime.settleResumedAnswer(self, answer, applied);
     }
 
@@ -2900,22 +2732,22 @@ const App = struct {
     }
 
     pub fn runModVerbs(self: *App, rest: []const u8) !void {
-        if (comptime build_options.libfx or !host_profile.mods) return;
+        if (comptime !host_profile.mods) return;
         try self.mods.runVerbs(io_mod.homeDir() orelse "", rest);
     }
 
-    pub fn takeModNotices(self: *App) if (build_options.libfx) []struct { text: []u8, warning: bool } else []app_mods_runtime.ModNotice {
-        if (comptime build_options.libfx or !host_profile.mods) return &.{};
+    pub fn takeModNotices(self: *App) []app_mods_runtime.ModNotice {
+        if (comptime !host_profile.mods) return &.{};
         return self.mods.takeNotices();
     }
 
     pub fn takeModSkillsRefresh(self: *App) bool {
-        if (comptime build_options.libfx or !host_profile.mods) return false;
+        if (comptime !host_profile.mods) return false;
         return self.mods.takeSkillsRefresh();
     }
 
     pub fn takeModMcpReload(self: *App) bool {
-        if (comptime build_options.libfx or !host_profile.mods) return false;
+        if (comptime !host_profile.mods) return false;
         return self.mods.takeMcpReload();
     }
 
@@ -3026,20 +2858,11 @@ const App = struct {
     }
 
     pub fn mcpMenuTools(self: *App, arena: Allocator, servers: []const []const u8, rules: types.PermissionRuleSet) []const toolbox.ServerTools {
-        // The browser terminal runs no MCP servers, so it holds no tool list,
-        // and wasm32 cannot read the runtime's 64-bit list counters.
-        if (comptime host_target.is_wasm) return &.{};
         return self.mcp.menuTools(arena, servers, rules);
     }
 
-    fn effectiveToolSet(self: *const App, agent: *const agents.Agent) tool_set_contract.ToolSet {
-        if (comptime host_profile.tools) {
-            return agent.profile_tools orelse builtin_tools.advertisement_set;
-        }
-        return browser_workspace_tools.selectToolSet(
-            false,
-            self.workspaceHostInfo() != null,
-        );
+    fn effectiveToolSet(_: *const App, agent: *const agents.Agent) tool_set_contract.ToolSet {
+        return agent.profile_tools orelse builtin_tools.advertisement_set;
     }
 
     pub fn toolRegistry(self: *const App, agent: *const agents.Agent) tool_dispatch.Registry {
@@ -3052,9 +2875,8 @@ const App = struct {
 
     /// fx's tools before any agent profile narrows them: what a profile that
     /// sets tools chooses from.
-    pub fn baseToolSet(self: *const App) tool_set_contract.ToolSet {
-        if (comptime host_profile.tools) return builtin_tools.advertisement_set;
-        return browser_workspace_tools.selectToolSet(false, self.workspaceHostInfo() != null);
+    pub fn baseToolSet(_: *const App) tool_set_contract.ToolSet {
+        return builtin_tools.advertisement_set;
     }
 
     pub fn wireMcp(self: *App, tc: *tool_runtime.Context) void {
@@ -3117,7 +2939,7 @@ const App = struct {
     /// Whether `agent` runs monitors: every open top-level TUI instance does,
     /// while subagents and a closed first instance never get the tool.
     pub fn runsMonitors(self: *const App, agent: *const agents.Agent) bool {
-        return !host_target.is_wasm and app_monitor_runtime.agentRunsMonitors(
+        return app_monitor_runtime.agentRunsMonitors(
             self.monitor_enabled,
             agent.role,
             agent == &self.main_agent,
@@ -3276,7 +3098,6 @@ const App = struct {
         self: *App,
         pending: *input_submit_runtime.PendingSubmission,
     ) !input_submit_runtime.PendingSkillRefresh {
-        if (comptime host_target.is_wasm) return .current;
         const generation = pending.skill_refresh_generation orelse blk: {
             const requested = try self.requestSkillsRefresh();
             pending.skill_refresh_generation = requested;
@@ -3306,7 +3127,6 @@ const App = struct {
     /// The draft refresh that a prompt installed now waits on, or null when
     /// it needs one of its own.
     pub fn takeDraftSkillRefresh(self: *App) ?u64 {
-        if (comptime host_target.is_wasm) return null;
         return self.skills.takeDraftRefresh(self.anyAgentLoopActive());
     }
 
@@ -3340,23 +3160,6 @@ const App = struct {
 
     pub fn providerSet(self: *const App) provider_set.Set {
         if (self.provider_selection.model_requests_blocked) return .{ .gateway = .{}, .codex = .{}, .grok = .{}, .google = .{} };
-        if (comptime host_target.is_wasm) {
-            return provider_set.gateway_only(.{
-                .capabilities = .{
-                    .gateway_prompt_caching = true,
-                    .vision_fallback = host_profile.tools,
-                },
-                .presentation = provider_catalog.find(.gateway),
-                .auth_strategy = .vercel,
-                .fallback_model_capabilities_fn = vercel_model_policy.capabilitiesForModel,
-                .agent_stream = js_host_stream_provider.provider(),
-                .model_catalog = js_host_model_catalog.provider,
-                .permission_reviewer = if (comptime host_profile.tools)
-                    @import("builtins/gateway.zig").permission_reviewer.provider
-                else
-                    null,
-            });
-        }
         var providers = builtin_providers.native;
         providers.definitions = self.provider_selection.definitions.definitions;
         if (self.provider_selection.gateway_http_pool) |pool| providers.useGatewayHttpPool(pool);
@@ -3490,30 +3293,18 @@ const App = struct {
     }
 
     fn loadModelCatalog(self: *App, trigger: model_cache_runtime.LoadTrigger) void {
-        if (comptime host_profile.cooperative_agent) {
-            // Cooperative hosts fetch inline, so only stale catalogs reload there.
-            if (self.auth.credentialNeedsRefresh()) {
-                debug_trace.logf("auth", "model_cache_warmup_deferred reason=credential_refresh_required", .{});
-                return;
-            }
-            self.model_cache.loadCooperative(
-                js_host_model_catalog.provider,
-                self.auth.modelCatalogAccess(),
-            );
-        } else {
-            // Warming without the launch credential would fetch the catalog
-            // twice; the credential's arrival starts the warmup instead.
-            if (AuthAppRuntime.startupCredentialPending(self)) {
-                debug_trace.logf("auth", "model_cache_warmup_deferred reason=startup_credential_pending", .{});
-                return;
-            }
-            self.model_cache.startWarmupWithSharedSignIn(
-                self.providerSet().select(provider_runtime.provider(self)).model_catalog orelse return,
-                self.auth.modelCatalogAccess(),
-                trigger,
-                self.auth.backgroundSignIn(),
-            );
+        // Warming without the launch credential would fetch the catalog
+        // twice; the credential's arrival starts the warmup instead.
+        if (AuthAppRuntime.startupCredentialPending(self)) {
+            debug_trace.logf("auth", "model_cache_warmup_deferred reason=startup_credential_pending", .{});
+            return;
         }
+        self.model_cache.startWarmupWithSharedSignIn(
+            self.providerSet().select(provider_runtime.provider(self)).model_catalog orelse return,
+            self.auth.modelCatalogAccess(),
+            trigger,
+            self.auth.backgroundSignIn(),
+        );
     }
 
     pub fn ensureModelCache(self: *App) void {
@@ -3738,14 +3529,10 @@ const App = struct {
         return self.model_cache.catalogModelCompletion(model);
     }
 
-    pub fn pushText(self: *App, agent: *agents.Agent, text: []const u8) !void {
+    pub fn pushText(_: *App, agent: *agents.Agent, text: []const u8) !void {
         try agent.worker.pushEvent(std.heap.c_allocator, .{ .assistant_presentation = .{
             .text = @constCast(text),
         } });
-        if (comptime host_profile.cooperative_agent) {
-            try WorkerAppRuntime.tick(self, agent, app_callbacks.Bindings(App).workerEventHandlers(agent));
-            try self.flushRequestedFrame();
-        }
     }
 
     pub fn processQueuedWork(self: *App, agent: *agents.Agent, work: WorkItem, failure_provenance: *?@import("core/output/compaction_activity.zig").ErrorProvenance) !void {
@@ -3773,14 +3560,6 @@ const App = struct {
     }
 
     pub fn executeToolCall(self: *App, agent: *agents.Agent, request: agent_runtime.ToolExecutionRequest) !ToolExecutionResult {
-        if (comptime !host_profile.tools) {
-            if (comptime !host_profile.js_host_workspace) {
-                return agent_runtime.unavailableHostToolResult(request.result_allocator);
-            }
-            if (self.workspaceHostInfo() == null) {
-                return agent_runtime.unavailableHostToolResult(request.result_allocator);
-            }
-        }
         return AgentAppRuntime.executeToolCall(self, agent, request, &ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, builtin_gateway.retry_count, builtin_gateway.defaultChatUrl());
     }
 
@@ -3831,12 +3610,6 @@ const App = struct {
 
     pub fn appendStaticContextMessage(self: *App, agent: *agents.Agent, arena: Allocator, messages: *std.ArrayList(ChatMessage)) !void {
         try AgentAppRuntime.appendStaticContextMessage(self, agent, arena, messages, &ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, builtin_gateway.retry_count, builtin_gateway.defaultChatUrl());
-        if (comptime host_target.is_wasm) {
-            try messages.append(arena, .{
-                .role = .system,
-                .content = browser_capabilities.model_context,
-            });
-        }
     }
 
     pub fn writeTranscript(self: *App, text: []const u8, record: bool) !void {
@@ -4516,17 +4289,15 @@ const App = struct {
         const self: *App = @ptrCast(@alignCast(ctx));
         if (!try WorkerAppRuntime.authorizeInteractiveAdmission(self, self.screenAgent())) return;
 
-        if (comptime !host_target.is_wasm) {
-            if (self.file_index.joinThreadIfDone(std.heap.c_allocator)) {
-                self.shell.render_requests.request(.footer);
-            }
-            switch (try self.pollSkillsRefresh()) {
-                .none, .unchanged => {},
-                .adopted, .failed => self.shell.render_requests.request(.footer),
-            }
-            try app_commands.Handlers(App).collectSkillsRefreshFacts(self, self.screenAgent());
-            self.collectDraftSkillRefresh();
+        if (self.file_index.joinThreadIfDone(std.heap.c_allocator)) {
+            self.shell.render_requests.request(.footer);
         }
+        switch (try self.pollSkillsRefresh()) {
+            .none, .unchanged => {},
+            .adopted, .failed => self.shell.render_requests.request(.footer),
+        }
+        try app_commands.Handlers(App).collectSkillsRefreshFacts(self, self.screenAgent());
+        self.collectDraftSkillRefresh();
         if (comptime host_profile.native_auth) {
             // Settle a deferred launch credential before admitting prompts.
             try AuthAppRuntime.collectStartupCredentialFacts(self);
@@ -4545,23 +4316,21 @@ const App = struct {
         try AgentsAppRuntime.visitHiddenWaitingPrompts(self, {}, collectHiddenPendingSubmissionInContext);
         try InputSubmitRuntime.collectLaunchPromptFacts(self, max_prompt_history);
         InputAppRuntime.collectFilePickerFacts(self, self.screenAgent());
-        if (comptime !host_target.is_wasm) try InputAppRuntime.collectClipboardImageFacts(self);
+        try InputAppRuntime.collectClipboardImageFacts(self);
         try InputAppRuntime.collectComposerClipboardFacts(self);
 
         try self.collectThemeFacts();
         self.collectBracketedPasteFacts();
         if (self.status_note.expire(io_mod.milliTimestamp())) self.shell.render_requests.request(.footer);
-        if (comptime !host_target.is_wasm) try TerminalClipboardAppRuntime.collectFacts(self);
+        try TerminalClipboardAppRuntime.collectFacts(self);
 
         app_permission_runtime.Runtime(App).tick(
             self,
             app_permission_runtime.monotonicMillis(),
         );
         InstancesAppRuntime.syncRecord(self);
-        if (comptime host_profile.durable_sessions and !host_target.is_wasm) IntercomAppRuntime.sync(self);
-        if (comptime !host_target.is_wasm) {
-            ControlAppRuntime.tick(self);
-        }
+        if (comptime host_profile.durable_sessions) IntercomAppRuntime.sync(self);
+        ControlAppRuntime.tick(self);
 
         if (try self.model_cache.pollLoadTransition(self.input_runtime.edit_state.input.items)) {
             RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
@@ -4581,7 +4350,7 @@ const App = struct {
         if (try app_commands.Handlers(App).collectInfoPanelFacts(self)) {
             RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
         }
-        if (comptime !build_options.libfx) try app_commands.Handlers(App).collectModFacts(self);
+        try app_commands.Handlers(App).collectModFacts(self);
         try app_commands.Handlers(App).collectMcpHostFacts(self, self.screenAgent());
         try app_commands.Handlers(App).collectHookVerbFacts(self);
         try app_commands.Handlers(App).collectFolderTrustFacts(self);
@@ -4595,7 +4364,7 @@ const App = struct {
             RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
         }
         try app_commands.Handlers(App).collectShellSnapshotFacts(self);
-        if (comptime host_profile.native_auth or host_profile.js_host_auth) {
+        if (comptime host_profile.native_auth) {
             try AuthAppRuntime.collectProviderPreparationFacts(self, self.signInAgentFor(self.screenAgent()));
             try AuthAppRuntime.collectSourceInventoryFacts(self, self.screenAgent());
             try AuthAppRuntime.collectSignInFacts(self, self.signInAgentFor(self.screenAgent()));
@@ -4605,7 +4374,6 @@ const App = struct {
             try AuthAppRuntime.collectRemoteRevocationFacts(self);
             try AuthAppRuntime.collectTeamListFacts(self);
         }
-        try self.processNextCooperativePrompt(self.screenAgent());
 
         const cols_before_resize = self.shell.layout.cols;
         if (self.terminal_input_runtime.native_clear_probe.active() or
@@ -4637,18 +4405,16 @@ const App = struct {
             self.input_runtime.vertical_navigation.reset();
         }
 
-        if (comptime !host_target.is_wasm) {
-            try SessionAppRuntime.pollSessionPicker(self, self.screenAgent());
-            if (try AgentsAppRuntime.pollSessionTitles(self)) {
-                RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
-            }
-            // A parent's `close` leaves its subagent's agent for the loop to drop.
-            const dropped = AgentsAppRuntime.dropClosedSubagents(self) catch |err| blk: {
-                debug_trace.logf("host", "closed subagents not dropped err={s}", .{@errorName(err)});
-                break :blk false;
-            };
-            if (dropped) RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
+        try SessionAppRuntime.pollSessionPicker(self, self.screenAgent());
+        if (try AgentsAppRuntime.pollSessionTitles(self)) {
+            RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
         }
+        // A parent's `close` leaves its subagent's agent for the loop to drop.
+        const dropped = AgentsAppRuntime.dropClosedSubagents(self) catch |err| blk: {
+            debug_trace.logf("host", "closed subagents not dropped err={s}", .{@errorName(err)});
+            break :blk false;
+        };
+        if (dropped) RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
         if (self.shell.transcript_archive_request) |back| {
             // A Ctrl+O page needs an older compaction cycle from the log,
             // which a background thread reads.
@@ -4726,9 +4492,7 @@ const App = struct {
         // (`messageStartedBy`), so it stays right when that turn's end is
         // handled first.
         AgentsAppRuntime.takePosts(self);
-        if (comptime !host_target.is_wasm) {
-            if (self.monitor_enabled) MonitorAppRuntime.tick(self);
-        }
+        if (self.monitor_enabled) MonitorAppRuntime.tick(self);
         const drain = loop_trace.span(.drain);
         try self.tickAgentsInOnePass(app_worker_runtime.interactive_drain_budget_ns);
         drain.end();
@@ -5066,17 +4830,13 @@ const App = struct {
         agent: *agents.Agent,
         handlers: app_worker_runtime.WorkerEventHandlers,
     ) anyerror!void {
-        if (comptime host_target.is_wasm) {
-            try WorkerAppRuntime.tick(self, agent, handlers);
-        } else {
-            // Past the budget the drain puts the rest back, so the loop reads
-            // keys and paints before applying them.
-            const allowance: app_worker_runtime.DrainAllowance = if (self.drain_pass) |pass|
-                pass.allowanceFor(io_mod.nanoTimestamp(), @intFromPtr(agent))
-            else
-                .{ .budget_ns = app_worker_runtime.interactive_drain_budget_ns };
-            try WorkerAppRuntime.tickWithinAllowance(self, agent, handlers, allowance);
-        }
+        // Past the budget the drain puts the rest back, so the loop reads
+        // keys and paints before applying them.
+        const allowance: app_worker_runtime.DrainAllowance = if (self.drain_pass) |pass|
+            pass.allowanceFor(io_mod.nanoTimestamp(), @intFromPtr(agent))
+        else
+            .{ .budget_ns = app_worker_runtime.interactive_drain_budget_ns };
+        try WorkerAppRuntime.tickWithinAllowance(self, agent, handlers, allowance);
     }
 
     /// Ticks the agent on screen, then every hidden agent in its own context,
@@ -5124,19 +4884,15 @@ const App = struct {
         if (self.terminal_input_runtime.native_clear_probe.active()) return;
         _ = self.admitPendingResizeSignal("post_input");
         InputAppRuntime.prepareFilePicker(self, self.screenAgent());
-        if (comptime !host_target.is_wasm) {
-            if (self.shell.sessionScrollbackHandoffPending()) {
-                try SessionAppRuntime.settlePendingLiveSessionTransition(self, self.screenAgent());
-                if (self.shell.sessionScrollbackHandoffPending()) return;
-            }
+        if (self.shell.sessionScrollbackHandoffPending()) {
+            try SessionAppRuntime.settlePendingLiveSessionTransition(self, self.screenAgent());
+            if (self.shell.sessionScrollbackHandoffPending()) return;
         }
         _ = try InputAppRuntime.flushDeferredSessionInput(self, input_limits, max_prompt_history);
         if (self.should_exit) return;
         if (!InputAppRuntime.holdFrameForFileListing(self, self.screenAgent(), app_permission_runtime.monotonicMillis())) try self.flushRequestedFrame();
-        if (comptime !host_target.is_wasm) {
-            try SessionAppRuntime.settlePendingLiveSessionTransition(self, self.screenAgent());
-            if (try InputAppRuntime.flushDeferredSessionInput(self, input_limits, max_prompt_history)) try self.flushRequestedFrame();
-        }
+        try SessionAppRuntime.settlePendingLiveSessionTransition(self, self.screenAgent());
+        if (try InputAppRuntime.flushDeferredSessionInput(self, input_limits, max_prompt_history)) try self.flushRequestedFrame();
     }
 
     pub fn admitPendingApprovalResize(self: *App) bool {
@@ -5241,17 +4997,14 @@ const App = struct {
     fn handleThemeMonitorByte(self: *App, byte: u8) !void {
         const now_ms = io_mod.milliTimestamp();
         const monitor = &self.terminal_input_runtime.terminal_theme_monitor;
-        if (comptime !host_target.is_wasm) {
-            monitor.expectClipboardReply(self.terminal_input_runtime.terminal_clipboard_reader.pending());
-        }
+        monitor.expectClipboardReply(self.terminal_input_runtime.terminal_clipboard_reader.pending());
         self.noteOwnBackground();
         switch (monitor.feed(byte, now_ms)) {
             .pending, .consumed => {},
-            // The WebAssembly hosts never ask for the clipboard.
-            .clipboard_packet => if (comptime !host_target.is_wasm) {
+            .clipboard_packet => {
                 self.terminal_input_runtime.terminal_clipboard_reader.beginPacket(self.alloc, now_ms);
             },
-            .clipboard_mode => |support| if (comptime !host_target.is_wasm) {
+            .clipboard_mode => |support| {
                 self.terminal_input_runtime.terminal_clipboard_reader.noteModeReport(self.alloc, support, now_ms);
             },
             .image_support => |draws| {
@@ -5290,13 +5043,11 @@ const App = struct {
         // A clipboard reply takes its bytes before anything else, so none of
         // it reaches the composer. A byte it declines is ordinary input.
         const clipboard_reader = &self.terminal_input_runtime.terminal_clipboard_reader;
-        if (comptime !host_target.is_wasm) {
-            if (clipboard_reader.ownsInput() and clipboard_reader.feedOwnedByte(
-                self.alloc,
-                byte,
-                io_mod.milliTimestamp(),
-            )) return;
-        }
+        if (clipboard_reader.ownsInput() and clipboard_reader.feedOwnedByte(
+            self.alloc,
+            byte,
+            io_mod.milliTimestamp(),
+        )) return;
 
         switch (ui_input.terminalInputOwner(
             &self.terminal_input_runtime.terminal_theme_monitor,
@@ -5348,46 +5099,8 @@ const App = struct {
 };
 
 comptime {
-    if (!builtin.is_test and !host_target.is_wasm) {
+    if (!builtin.is_test) {
         @export(&main, .{ .name = "main" });
-    }
-}
-
-pub fn runWasmTerminal(init: std.process.Init) !void {
-    if (comptime !host_target.is_wasm or build_options.wasm_surface != .term) {
-        @compileError("runWasmTerminal requires -Dwasm-surface=term");
-    }
-    io_mod.setIo(init.io);
-    io_mod.setEnvironMap(init.environ_map);
-    const alloc = std.heap.c_allocator;
-    var args = try std.process.Args.Iterator.initAllocator(init.minimal.args, alloc);
-    defer args.deinit();
-    _ = args.skip();
-    var cli_args: std.ArrayList([:0]const u8) = .empty;
-    defer cli_args.deinit(alloc);
-    while (args.next()) |arg| try cli_args.append(alloc, arg);
-
-    const parsed = try cli_surface.parseInteractiveLaunch(
-        alloc,
-        cli_args.items,
-        builtin_commands.topLevelRegistry(),
-    );
-    var launch = switch (parsed) {
-        .interactive => |value| value,
-        .noninteractive => |value| {
-            var noninteractive = value;
-            defer noninteractive.deinit(alloc);
-            return error.WasmTerminalInteractiveLaunchRequired;
-        },
-    };
-    defer launch.deinit(alloc);
-    if (launch.requested_resume) |*target| {
-        if (try cli_surface.resolveResumeFolder(alloc, target)) |_| return error.WasmTerminalResumeFolderRefused;
-    }
-    const outcome = try app_entry_runtime.runInteractiveCooperative(App, alloc, &launch, .local);
-    switch (outcome) {
-        .returned => {},
-        .exit => |code| if (code != 0) return error.WasmTerminalExited,
     }
 }
 
@@ -5611,11 +5324,11 @@ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_arg
     switch (before) {
         .interactive => |launch| runInteractiveToExit(alloc, raw_args, raw_env, launch, auth_mode),
         .returned => {
-            if (comptime !build_options.libfx) command_auth.shutdown();
+            command_auth.shutdown();
             exitFast(0);
         },
         .exit => |code| {
-            if (comptime !build_options.libfx) command_auth.shutdown();
+            command_auth.shutdown();
             exitFast(code);
         },
     }
@@ -5779,7 +5492,7 @@ fn writeStderrFast(text: []const u8) !void {
 }
 
 fn exitFast(code: u8) noreturn {
-    if (comptime builtin.link_libc and builtin.target.os.tag != .windows and builtin.target.os.tag != .wasi) {
+    if (comptime builtin.link_libc and builtin.target.os.tag != .windows) {
         std.c._exit(@intCast(code));
     }
     std.process.exit(code);
@@ -7148,8 +6861,6 @@ test "interactive app keeps notification handlers registered for live preference
 
 test "native app preserves the built-in tool set without workspace metadata" {
     var app = App{ .alloc = std.testing.allocator };
-    try std.testing.expect(app.workspaceHostInfo() == null);
-
     const registry = app.toolRegistry(app.screenAgent());
     try std.testing.expect(registry.tools.ptr == builtin_tools.registry.tools.ptr);
     try std.testing.expectEqual(builtin_tools.registry.tools.len, registry.tools.len);
@@ -7271,8 +6982,7 @@ fn emptyEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
 }
 
 fn runAcpServer(_: ?*anyopaque, alloc: Allocator, cfg: acp_runner.Config) anyerror!void {
-    // Only the `fx acp` command installs the signal handlers. The libfx addon starts the server through
-    // `acp_server.runWithTransport` (napi_core_main.zig) and never reaches this function (R1.4, R3.9).
+    // Only the `fx acp` command installs the signal handlers.
     // SIGTERM, SIGHUP, and SIGINT close fx: the closer saves every request in flight marked clean, then
     // stops the hook groups and ends fx by the signal (`tests/tla/recovery/HeadlessClose.tla`).
     // Every close asks the MCP servers to end before it kills them.
@@ -7298,14 +7008,7 @@ fn handleSigWinchNative(_: std.posix.SIG) callconv(.c) void {
     shell_runtime.notifyResizeWakePipe();
 }
 
-fn handleSigWinchWeb() callconv(.c) void {
-    resize_interlock.noteResizeSignal();
-}
-
-const handle_sigwinch: app_lifecycle.ResizeHandler = if (host_target.is_wasm)
-    handleSigWinchWeb
-else
-    handleSigWinchNative;
+const handle_sigwinch: app_lifecycle.ResizeHandler = handleSigWinchNative;
 
 test "interactive startup does not begin with synthetic resize pending" {
     try std.testing.expect(!resize_interlock.resizePending());
@@ -8638,8 +8341,6 @@ test {
     // Every file with named tests, so a test build filtered by name still
     // compiles them (scripts/unit_test_shards.py).
     _ = @import("unit_test_files.zig");
-    _ = @import("core/agent/runtime/journal.zig");
-    _ = @import("core/session/libfx_journal.zig");
     _ = @import("mcp/mcp.zig");
     _ = @import("hooks/hooks.zig");
     _ = @import("core/hooks_host/hooks_host.zig");
@@ -8661,7 +8362,6 @@ test {
     _ = @import("core/quiesce/quiesce.zig");
     _ = @import("core/continuation/continuation.zig");
     _ = @import("core/team_readiness/team_readiness.zig");
-    _ = @import("napi_fetch_state.zig");
     _ = @import("core/config/model_provider.zig");
     _ = @import("core/config/configured_provider.zig");
     _ = @import("core/shortcuts/shortcuts.zig");
@@ -8672,7 +8372,6 @@ test {
     _ = provider_runtime;
     _ = @import("acp/prompt.zig");
     _ = @import("acp/server.zig");
-    _ = @import("acp/libfx_hooks.zig");
     _ = @import("acp/types.zig");
     _ = @import("protocol/spec/schemas.zig");
     _ = @import("core/mcp_host/model.zig");
@@ -8937,11 +8636,6 @@ test {
     _ = @import("core/tooling/tool_dispatch.zig");
     _ = @import("core/tooling/tool_set.zig");
     _ = @import("core/tooling/control_names.zig");
-    _ = @import("core/hosts/js_host_workspace.zig");
-    _ = @import("core/hosts/js_host_clipboard.zig");
-    _ = @import("core/hosts/js_host_url_opener.zig");
-    _ = @import("core/session/js_host_prompt_history.zig");
-    _ = @import("core/hosts/browser_capabilities.zig");
     _ = @import("core/tooling/tool_args.zig");
     _ = @import("core/tooling/tool_result_errors.zig");
     _ = @import("core/tooling/shell_result_notice.zig");
@@ -8954,7 +8648,6 @@ test {
     _ = @import("builtins/providers.zig");
     _ = @import("builtins/tools.zig");
     _ = @import("tools/agent/ask_user_question.zig");
-    _ = @import("builtins/browser_workspace_tools.zig");
     _ = @import("core/tooling/model_request_budget.zig");
     _ = @import("core/tooling/web_fetch_runtime.zig");
     _ = @import("core/tooling/web_search_policy.zig");
@@ -9000,7 +8693,6 @@ test {
     _ = @import("core/shared/open_job.zig");
     _ = @import("gateway/vercel_failure_diagnostics.zig");
     _ = @import("gateway/host_model_catalog.zig");
-    _ = @import("gateway/js_host_model_catalog.zig");
     _ = @import("gateway/host_openai_codex.zig");
     _ = @import("gateway/host_xai_grok.zig");
     _ = @import("gateway/host_google_gemini.zig");

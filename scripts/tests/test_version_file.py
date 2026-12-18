@@ -37,25 +37,16 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 VERSION_FILE = REPO_ROOT / "src" / "version.zig"
 MAIN_FILE = REPO_ROOT / "src" / "main.zig"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
-READER_PATHS = (".github", "scripts", "sdk", "tests", ".fx", "build.zig", "AGENTS.md", "CONTRIBUTING.md")
+READER_PATHS = (".github", "scripts", "tests", ".fx", "build.zig", "AGENTS.md", "CONTRIBUTING.md")
 STRICT_VERSION_LINE = re.compile(r'^pub const version = "(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)";$', re.M)
 # The only lines that may name src/main.zig beside the version: the readers
-# that can run on a tree from before src/version.zig, such as a libfx publish
-# from the v0.0.19 tag (#5013), try src/version.zig first and fall back to
-# src/main.zig, and the tests that build such old trees.
+# that can run on a tree from before src/version.zig try src/version.zig
+# first and fall back to src/main.zig.
 FALLBACK_LINES = frozenset({
-    (".github/workflows/publish-libfx.yml",
-     "# A tag from before src/version.zig existed, such as v0.0.19, keeps the version in src/main.zig."),
-    (".github/workflows/publish-libfx.yml",
-     "if [ -f src/version.zig ]; then VERSION_FILE=src/version.zig; else VERSION_FILE=src/main.zig; fi"),
     (".github/workflows/release.yml",
      "# A push from before src/version.zig existed kept it in src/main.zig."),
     (".github/workflows/release.yml",
      '''PREVIOUS=$({ git show "${BEFORE_SHA}:src/version.zig" 2>/dev/null || git show "${BEFORE_SHA}:src/main.zig" 2>/dev/null; } | grep 'pub const version' | head -1 | sed 's/.*"\\(.*\\)".*/\\1/' || true)'''),
-    ("scripts/tests/test_macos_signing.py",
-     '''f"  'show before:src/main.zig') printf 'pub const version = \\"{previous}\\";\\\\n' ;;\\n"'''),
-    ("scripts/tests/test_publish_libfx.py",
-     '''version in src/main.zig, and a manual stable publish from it still runs."""'''),
 })
 
 

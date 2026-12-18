@@ -1,16 +1,14 @@
 const std = @import("std");
-const build_options = @import("build_options");
 const agent_steps = @import("agent_steps.zig");
 const auto_compact_percent = @import("auto_compact_percent.zig");
-const command_auth = if (build_options.libfx) struct {} else @import("../auth/command_auth.zig");
-const mods = if (build_options.libfx) struct {} else @import("../mods/mods.zig");
+const command_auth = @import("../auth/command_auth.zig");
+const mods = @import("../mods/mods.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const child_env = @import("../child_env/child_env.zig");
 const error_words = @import("../shared/error_words.zig");
 const experiments = @import("experiments.zig");
 const io_mod = @import("../shared/io.zig");
-const host_target = @import("../hosts/target.zig");
-const net_proxy = if (build_options.libfx) struct {} else @import("../shared/net_proxy.zig");
+const net_proxy = @import("../shared/net_proxy.zig");
 const fleet_profile = @import("fleet_profile.zig");
 const provider_order = @import("../shared/provider_order.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -699,7 +697,6 @@ pub fn loadConfiguredProviders(alloc: Allocator) !configured_provider.Registry {
             try settings_reg.?.requireFleetApproved();
         }
     }
-    if (comptime build_options.libfx) return settings_reg orelse .{};
     const mods_root = try modsDirFromPaths(alloc, paths);
     defer if (mods_root) |path| alloc.free(path);
     const merged = (try mergeProfileAndModProviders(alloc, settings_reg, mods_root, null)) orelse configured_provider.Registry{};
@@ -729,7 +726,6 @@ fn mergeProfileAndModProviders(
     mods_root_path: ?[]const u8,
     diagnostics: ?*std.ArrayList(ConfigDiagnostic),
 ) !?configured_provider.Registry {
-    if (comptime build_options.libfx) return settings_providers;
     var settings_reg = settings_providers;
     errdefer if (settings_reg) |*reg| reg.deinit(alloc);
 
@@ -947,7 +943,6 @@ pub fn configuredProviderMessage(alloc: Allocator, err: anyerror) Allocator.Erro
         return try alloc.dupe(u8, "fx hit its custom-connection limit; restart fx to clear older connections");
     }
     if (err == error.ConfiguredCommandAuthFailed) {
-        if (comptime build_options.libfx) return null;
         return commandAuthFailureMessage(alloc);
     }
     return null;
@@ -1389,7 +1384,7 @@ pub fn loadMergedSettingsDetailedFor(
 
     if (user_root) |parsed| try appendOlderToolPlacementNote(alloc, &diagnostics, parsed.value, workspace_root);
 
-    if (comptime !build_options.libfx) {
+    {
         const mods_root = if (home_dir) |home| try profile_paths.modsDir(alloc, home) else null;
         defer if (mods_root) |path| alloc.free(path);
         settings.providers = try mergeProfileAndModProviders(alloc, settings.providers, mods_root, &diagnostics);
@@ -1437,11 +1432,9 @@ pub fn loadMergedSettingsDetailedFor(
     while (refused_overrides.next()) |override| {
         try diagnostics.append(alloc, .{ .layer = .user, .cause = refusedCause(override) });
     }
-    if (comptime !build_options.libfx) {
-        if (try net_proxy.ignoredProxyNote(alloc, io_mod.getenv)) |text| {
-            errdefer alloc.free(text);
-            try diagnostics.append(alloc, .{ .layer = .user, .cause = .unsupported_proxy, .message = text });
-        }
+    if (try net_proxy.ignoredProxyNote(alloc, io_mod.getenv)) |text| {
+        errdefer alloc.free(text);
+        try diagnostics.append(alloc, .{ .layer = .user, .cause = .unsupported_proxy, .message = text });
     }
 
     return .{
@@ -2174,7 +2167,7 @@ fn loadMergedSettingsFromPathsFor(alloc: Allocator, paths: Paths, default_provid
         try mergeSettingsFile(&settings, alloc, paths.workspace_settings);
     }
 
-    if (comptime !build_options.libfx) {
+    {
         const mods_root = try modsDirFromPaths(alloc, paths);
         defer if (mods_root) |path| alloc.free(path);
         settings.providers = try mergeProfileAndModProviders(alloc, settings.providers, mods_root, null);
@@ -2642,9 +2635,7 @@ fn parseSettingsValueForLayer(
         if (root.object.get("shortcuts")) |value| try parseShortcutsSetting(alloc, &settings, value);
         // libfx has no profile and never turns on live steering
         // (`experiments.on`), so it leaves the Fast Talker settings out.
-        if (!build_options.libfx) {
-            if (root.object.get(fast_talker.key)) |value| settings.fast_talker = try fast_talker.parse(alloc, value);
-        }
+        if (root.object.get(fast_talker.key)) |value| settings.fast_talker = try fast_talker.parse(alloc, value);
     }
     if (layer != .project) try parseProfileOnlyFields(
         &settings,
@@ -2962,11 +2953,9 @@ fn parseProfileOnlyFields(
                 settings.experimental_respond_style_short = value.bool;
             }
             // The browser build has no monitor tool, so it reads no such setting.
-            if (comptime !host_target.is_wasm) {
-                if (experimental_value.object.get("monitor")) |value| {
-                    if (value != .bool) return error.InvalidExperimentalMonitorType;
-                    settings.experimental_monitor = value.bool;
-                }
+            if (experimental_value.object.get("monitor")) |value| {
+                if (value != .bool) return error.InvalidExperimentalMonitorType;
+                settings.experimental_monitor = value.bool;
             }
         }
     }
@@ -6352,7 +6341,6 @@ test "modelNotSelectedMessage names the connection and both ways to recover" {
 }
 
 test "a mod connection's unset header names the header, its connection, and the mod to fix" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -6373,7 +6361,6 @@ test "a mod connection's unset header names the header, its connection, and the 
 }
 
 test "headers on a settings and a mod connection name settings.json or its mod, and FX_HOME moves the name" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7218,7 +7205,6 @@ fn hasDiagnosticContaining(diagnostics: []const ConfigDiagnostic, needle: []cons
 }
 
 test "mods merge with settings: settings win, two-mod clash drops both, off/broken/.. skipped, and all loaders agree" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7308,7 +7294,6 @@ test "mods merge with settings: settings win, two-mod clash drops both, off/brok
 }
 
 test "a mod's bare and absolute helper commands keep their text and run in the mod's folder" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     for ([_][]const u8{ "my-helper", "/usr/bin/env" }) |command| {
         var tmp = std.testing.tmpDir(.{});
@@ -7338,7 +7323,6 @@ test "a mod's bare and absolute helper commands keep their text and run in the m
 }
 
 test "with experimental.mods off, every loader keeps the settings providers and no mod provider or mod diagnostic" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7387,7 +7371,6 @@ test "with experimental.mods off, every loader keeps the settings providers and 
 }
 
 test "mod provider binding_identity stays stable across unchanged update and changes when provider changes" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

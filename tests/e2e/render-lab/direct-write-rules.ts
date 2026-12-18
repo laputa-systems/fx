@@ -31,7 +31,6 @@ export const allowlist: AllowRule[] = [
   rule("src/core/app/app_lifecycle.zig", "abnormalExitHandlerWithRestore", /(?:fixed_descriptor|raw_fd_write)/, "crash_recovery", "async-signal-safe terminal restoration"),
   rule("src/core/app/app_lifecycle.zig", "writeExitScreen", /fixed_fd_write/, "crash_recovery", "the exit screen's one async-signal-safe writer: the stopping line and its erase, and a cut's terminal give-back and last words"),
   rule("src/core/app/app_lifecycle.zig", "exitCutFinish", /^fixed_fd_write$/, "crash_recovery", "restart failure on stderr after the shutdown deadline and terminal restore"),
-  rule("src/core/hosts/wasm_panic.zig", "panicToStderr", /debug_print/, "crash_recovery", "WASM panic message before trap"),
   rule("src/ui/shell_runtime.zig", "ensureInteractive", /fixed_descriptor/, "terminal_probe", "TTY capability probe"),
   rule("src/ui/shell_runtime.zig", "(?:query|requestResize)CursorPosition", /stdio_(?:acquisition|write)/, "terminal_probe", "cursor-position query"),
   rule("src/ui/shell_runtime.zig", "askLaunchCursor", /stdio_(?:acquisition|write)/, "terminal_probe", "launch cursor-position query before the shell has a writer"),

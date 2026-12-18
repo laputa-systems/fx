@@ -1,7 +1,6 @@
 const std = @import("std");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
-const build_options = @import("build_options");
 const agents = @import("../agents/agents.zig");
 const composer_menu = @import("composer_menu.zig");
 const composer_clipboard = @import("composer_clipboard.zig");
@@ -38,7 +37,6 @@ const picker_state = @import("../input/picker_state.zig");
 const config_runtime = @import("../config/config_runtime.zig");
 const fleet_profile = @import("../config/fleet_profile.zig");
 const runner = @import("../runner/runner.zig");
-const host_target = @import("../hosts/target.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const core_input_runtime = @import("../input/runtime.zig");
 const settings_catalog = @import("../config/settings_catalog.zig");
@@ -281,10 +279,6 @@ fn handleSandboxCommand(app: anytype, rest: []const u8) !void {
         return;
     }
     // fx in WebAssembly has no remote runner, so it carries none of the setup code.
-    if (comptime host_target.is_wasm) {
-        try app.writeDomainNotice(.{ .topic = "sandbox", .tone = .neutral, .body = "Remote commands are not available in this build of fx." }, true);
-        return;
-    }
     const App = @TypeOf(app.*);
     // The profile is read now, not at startup, so `fx config set` takes effect without a restart.
     var settings = (if (comptime @hasField(App, "home_dir"))
@@ -2644,17 +2638,12 @@ fn namedThemeLoads(app: anytype, name: []const u8) !bool {
 /// Saves `/theme`'s choice as the `theme` setting, and says what keeps it
 /// from showing now or at the next start.
 fn saveThemeChoice(app: anytype, parsed: themes.Value) !void {
-    const App = @TypeOf(app.*);
-    // A host that owns configuration, such as a browser, has no settings
-    // file, so the theme lasts for this session there.
-    if (comptime !runtime_profile.allows(App, .js_host_config)) {
-        const patch: config_runtime.UserSettingsPatch = .{ .theme = parsed.text() };
-        var attempt = config_runtime.attemptUserPreferences(app.alloc, patch);
-        defer attempt.deinit(app.alloc);
-        switch (attempt) {
-            .failure => |failure| try session_commands.reportUserSettingsFailure(app, "theme", failure.err, failure.cleanup, true),
-            .outcome => |outcome| _ = try session_commands.reportUserSettingsCommit(app, "theme", patch, outcome, null, false),
-        }
+    const patch: config_runtime.UserSettingsPatch = .{ .theme = parsed.text() };
+    var attempt = config_runtime.attemptUserPreferences(app.alloc, patch);
+    defer attempt.deinit(app.alloc);
+    switch (attempt) {
+        .failure => |failure| try session_commands.reportUserSettingsFailure(app, "theme", failure.err, failure.cleanup, true),
+        .outcome => |outcome| _ = try session_commands.reportUserSettingsCommit(app, "theme", patch, outcome, null, false),
     }
 
     if (terminal_env.noColor()) {
@@ -4070,39 +4059,6 @@ test "/version command writes the bare version" {
     try std.testing.expectEqualStrings("0.0.17", app.notice_body.items);
 }
 
-test "/trust writes unavailable warning notice when MCP capability is disabled" {
-    const WasmTrustApp = struct {
-        pub const host_profile = runtime_profile.wasm;
-
-        alloc: std.mem.Allocator,
-        notice_topic: ?[]const u8 = null,
-        notice_tone: ?types.NoticeTone = null,
-        notice_body: std.ArrayList(u8) = .empty,
-
-        fn deinit(self: *@This()) void {
-            self.notice_body.deinit(self.alloc);
-        }
-
-        pub fn writeDomainNotice(self: *@This(), notice: types.SemanticNotice, _: bool) !void {
-            self.notice_topic = notice.topic;
-            self.notice_tone = notice.tone;
-            try self.notice_body.appendSlice(self.alloc, notice.body);
-        }
-    };
-
-    var app = WasmTrustApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    try Handlers(WasmTrustApp).commandTrustFolder(@ptrCast(&app), "");
-
-    try std.testing.expectEqualStrings("mcp", app.notice_topic.?);
-    try std.testing.expectEqual(types.NoticeTone.warning, app.notice_tone.?);
-    try std.testing.expectEqualStrings(
-        "MCP servers are unavailable in this host; the embedding app provides MCP tools.",
-        app.notice_body.items,
-    );
-}
-
 test "collectMcpHostFacts emits startup trust notice once with empty topic when MCP is allowed" {
     const FakeApp = struct {
         alloc: std.mem.Allocator,
@@ -4479,9 +4435,8 @@ test "sandbox setup command ignores malformed workspace .fx.json" {
 }
 
 const ThemeCommandTestApp = struct {
-    pub const host_profile = runtime_profile.wasm;
-
     alloc: std.mem.Allocator,
+    workspace_root: []const u8 = ".",
     notices: std.ArrayList(u8) = .empty,
 
     fn deinit(self: *ThemeCommandTestApp) void {
@@ -4573,7 +4528,6 @@ test "/theme says fx shows its own colors while the active name does not load" {
 }
 
 test "/theme accepts a theme from an enabled mod" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const mods = @import("../mods/mods.zig");
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);

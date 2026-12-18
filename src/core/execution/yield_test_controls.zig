@@ -8,7 +8,6 @@
 //! the controls, so the libfx artifacts leave them out.
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const hold_marker = @import("../shared/hold_marker.zig");
 
@@ -29,7 +28,6 @@ pub fn holdTimedYield() void {
         if (test_hold) |hold| hold();
         return;
     }
-    if (comptime build_options.libfx) return;
     const held = io_mod.getenvAbsolutePath("FX_TEST_SHELL_YIELD_HELD") orelse return;
     const release = io_mod.getenvAbsolutePath("FX_TEST_SHELL_YIELD_RELEASE") orelse return;
     // A marker that cannot be written skips the hold; the test that set the

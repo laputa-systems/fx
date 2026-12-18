@@ -12,7 +12,6 @@
 const std = @import("std");
 const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 
 const release_env_key = "FX_TEST_AUTHORITATIVE_START_RELEASE";
@@ -36,7 +35,7 @@ pub const Hold = struct {
     /// filesystem I/O unless enabled against an isolated test Gateway, and
     /// disables itself permanently once released or expired.
     pub fn shouldHold(self: *Hold) bool {
-        if (comptime build_options.libfx or builtin.is_test) return false;
+        if (comptime builtin.is_test) return false;
         if (self.state == .disabled) return false;
         return self.shouldHoldWith(
             io_mod.getenvAbsolutePath(release_env_key),

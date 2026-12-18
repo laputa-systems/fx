@@ -4,7 +4,6 @@ const fmt_rt = @import("../shared/fmt_rt.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
-const host_target = @import("../hosts/target.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
 const provider_order = @import("../shared/provider_order.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -1541,17 +1540,15 @@ fn applyUserPatchToRoot(
     }
 
     // The browser build has no monitor tool, so it writes no such setting.
-    if (comptime !host_target.is_wasm) {
-        if (patch.experimental_monitor) |enabled| {
-            var experimental = if (root.object.getPtr("experimental")) |value| blk: {
-                if (value.* != .object) return error.InvalidSettingsFormat;
-                break :blk value;
-            } else blk: {
-                try root.object.put(arena, "experimental", .{ .object = .empty });
-                break :blk root.object.getPtr("experimental").?;
-            };
-            application.changed = try putBool(arena, &experimental.object, "monitor", enabled) or application.changed;
-        }
+    if (patch.experimental_monitor) |enabled| {
+        var experimental = if (root.object.getPtr("experimental")) |value| blk: {
+            if (value.* != .object) return error.InvalidSettingsFormat;
+            break :blk value;
+        } else blk: {
+            try root.object.put(arena, "experimental", .{ .object = .empty });
+            break :blk root.object.getPtr("experimental").?;
+        };
+        application.changed = try putBool(arena, &experimental.object, "monitor", enabled) or application.changed;
     }
 
     if (patch.statusline_item) |item_patch| {
