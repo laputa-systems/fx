@@ -190,7 +190,6 @@ fn credentialCheckHolds(provider: model_provider.ProviderId, held: HeldCredentia
     if (!model_provider.authorizesCredential(provider, held.source)) return false;
     if (provider != .configured) return true;
     if (view == .off_screen) return false;
-    if (held.source == .host_managed) return true;
     const resolved_for = held.configured_for orelse return false;
     return resolved_for.eql(provider);
 }
@@ -206,7 +205,7 @@ test "a configured prompt's credential check on screen holds only while the cred
     try std.testing.expect(!credentialCheckHolds(connection, .{ .source = .configured, .configured_for = other }, .on_screen));
     try std.testing.expect(!credentialCheckHolds(connection, .{ .source = .configured }, .on_screen));
     try std.testing.expect(credentialCheckHolds(connection, .{ .source = .configured, .configured_for = connection }, .on_screen));
-    try std.testing.expect(credentialCheckHolds(connection, .{ .source = .host_managed }, .on_screen));
+    try std.testing.expect(!credentialCheckHolds(connection, .{ .source = .host_managed }, .on_screen));
     try std.testing.expect(!credentialCheckHolds(connection, .{ .source = .host_managed }, .off_screen));
 }
 
