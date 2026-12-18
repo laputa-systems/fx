@@ -114,7 +114,7 @@ fn stream(raw: ?*anyopaque, alloc: Allocator, request: stream_provider.ModelRequ
 const FakeTransport = @import("host_transport_testing.zig").FakeTransport;
 
 const test_provider =
-    \\{"local":{"protocol":"openai-chat-completions","base_url":"https://models.example/v1/","auth":{"type":"none"},
+    \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},
     \\"model_metadata":{"local-model":{"context_window":8192,"supports_tool_use":true}}}}
 ;
 
@@ -147,7 +147,7 @@ test "host chat completions posts the CLI's request to the provider's base URL w
 
     try std.testing.expectEqual(@as(usize, 1), fake.calls);
     try std.testing.expectEqualStrings("POST", fake.methods[0]);
-    try std.testing.expectEqualStrings("https://models.example/v1/chat/completions", fake.urls[0]);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8000/v1/chat/completions", fake.urls[0]);
     try std.testing.expectEqualStrings(
         "[{\"name\":\"content-type\",\"value\":\"application/json\"},{\"name\":\"accept\",\"value\":\"text/event-stream\"}]",
         fake.headers[0],
@@ -249,7 +249,7 @@ test "host chat completions serves only its own provider and lists the declared 
     try std.testing.expectEqualStrings("local-model", listed.catalog.items[0].id);
 
     var moved = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"https://elsewhere.example/v1","auth":{"type":"none"}}}
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}}}
     );
     defer moved.deinit(alloc);
     try std.testing.expect(bundle(&context, &moved.definitions[0]).agent_stream == null);
@@ -263,18 +263,16 @@ test "host chat completions context refuses settings it cannot honor" {
     for ([_][]const u8{
         \\{}
         ,
-        \\{"one":{"protocol":"openai-chat-completions","base_url":"https://a.example/v1","auth":{"type":"none"}},
-        \\"two":{"protocol":"openai-chat-completions","base_url":"https://b.example/v1","auth":{"type":"none"}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}},
+        \\"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}}}
         ,
-        \\{"keyed":{"protocol":"openai-chat-completions","base_url":"https://a.example/v1","auth":{"type":"bearer","env":"PROVIDER_KEY"}}}
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"bearer","env":"PROVIDER_KEY"}}}
         ,
-        \\{"other":{"protocol":"openai-responses","base_url":"https://a.example/v1","auth":{"type":"none"}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"headers":{"X-Org":{"env":"ORG"}}}}
         ,
-        \\{"headed":{"protocol":"openai-chat-completions","base_url":"https://a.example/v1","auth":{"type":"none"},"headers":{"X-Org":{"env":"ORG"}}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"fetch_models":true}}
         ,
-        \\{"listed":{"protocol":"openai-chat-completions","base_url":"https://a.example/v1","auth":{"type":"none"},"fetch_models":true}}
-        ,
-        \\{"bounded":{"protocol":"openai-chat-completions","base_url":"https://a.example/v1","auth":{"type":"none"},"timeouts":{"stall_ms":1000}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"timeouts":{"stall_ms":1000}}}
     }) |json| {
         try std.testing.expectError(error.InvalidConfiguredProvider, Context.init(alloc, fake.transport(), json));
     }

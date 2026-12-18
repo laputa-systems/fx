@@ -12,11 +12,11 @@ const runtime_gateway_step = @import("gateway_step.zig");
 const compactor = @import("../../compactor/compactor.zig");
 const model_capabilities = @import("../../config/model_capabilities.zig");
 const model_provider = @import("../../config/model_provider.zig");
-const token_pass_team = @import("../../gateway/token_pass_team.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
 const gateway_error_format = @import("../../shared/gateway_error_format.zig");
 const text_utils = @import("../../shared/text_utils.zig");
 const types = @import("../../shared/types.zig");
+const test_providers = @import("../../shared/test_providers.zig");
 const session_usage = @import("../../session_usage/session_usage.zig");
 const io_mod = @import("../../shared/io.zig");
 const secret = @import("../../auth/secret.zig");
@@ -468,9 +468,6 @@ pub const CompactorCaller = struct {
             .provider = self.provider,
             .credential_source = self.credential_source,
             .sends_after_conversation = self.conversation != null,
-            // A Token Pass conversation of a team with Token Pass retries its
-            // summary on Token Pass.
-            .fallback_model = if (self.provider == .gateway) token_pass_team.compactionFallback(self.model) else null,
             .provider_compaction = if (self.provider == .gateway) self.stream_provider.providerCompaction(self.model) else null,
         };
     }
@@ -1026,21 +1023,11 @@ test "a compactor records each completed request with its provider source and re
     };
     const Fake = struct {
         calls: usize = 0,
-        reject_unauthorized: bool = false,
 
         fn stream(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.ModelRequest) !runtime_gateway_step.StreamResult {
             const self: *@This() = @ptrCast(@alignCast(raw.?));
             try request.admission.admit();
             self.calls += 1;
-            if (self.reject_unauthorized and self.calls == 1) {
-                return .{ .failed = .{
-                    .kind = .unauthorized,
-                    .http_status = .unauthorized,
-                    .detail = try alloc.dupe(u8, "{\"error\":\"expired\"}"),
-                    .renews_credential_on_replay = true,
-                    .ownership = .owned,
-                } };
-            }
             return .{ .completed = .{
                 .completion = .{
                     .content = try alloc.dupe(u8, "notes"),
@@ -1073,16 +1060,16 @@ test "a compactor records each completed request with its provider source and re
         .cancel_flag = &cancel,
         .trace_ctx = .{},
     };
-    for ([_]bool{ false, true }) |reject_unauthorized| {
-        var fake: Fake = .{ .reject_unauthorized = reject_unauthorized };
+    {
+        var fake: Fake = .{};
         var sink: Sink = .{};
         var total: types.Usage = .{};
         var summary_model: CompactorCaller = .{
             .stream_provider = .{ .context = &fake, .stream_fn = Fake.stream },
-            .provider = .gateway,
+            .provider = test_providers.omlx,
             .model = "m",
             .api_key = "fixture-key",
-            .credential_source = .ai_gateway_api_key,
+            .credential_source = .configured,
             .retry_count = 0,
             .capabilities_context = &fake,
             .capabilities_fn = Fake.capabilities,
@@ -1096,8 +1083,8 @@ test "a compactor records each completed request with its provider source and re
         try testing.expectEqualStrings("notes", reply.text);
         try testing.expectEqual(@as(usize, 1), sink.count);
         const source = sink.replies[0].source orelse return error.TestExpectedCompactorSource;
-        try testing.expectEqualStrings("gateway", source.provider);
-        try testing.expectEqual(@as(?session_usage.Billing, .metered), source.billing);
+        try testing.expectEqualStrings("omlx", source.provider);
+        try testing.expectEqual(@as(?session_usage.Billing, null), source.billing);
         try testing.expectEqualStrings("gen_compact", source.request_id.?);
         try testing.expectEqual(@as(?u64, 500), sink.replies[0].usage.input_tokens);
         try testing.expectEqual(@as(?u64, 5), sink.replies[0].usage.reasoning_tokens);
@@ -1162,230 +1149,6 @@ test "a compactor request carries host-managed authority without secret bytes an
         try testing.expectEqual(types.CredentialSource.host_managed, fake.credential_source.?);
         try testing.expect(fake.secret == null);
         try testing.expectEqual(calls, pulse.calls);
-    }
-}
-
-test "a compaction request rejected with 401 is sent once more with the sign-in renewed as for an agent turn" {
-    const testing = std.testing;
-    const support = @import("tests/support.zig");
-    const Fake = struct {
-        sends: usize = 0,
-        last_key: [32]u8 = undefined,
-        last_key_len: usize = 0,
-        reject_all: bool = false,
-
-        fn stream(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.ModelRequest) !runtime_gateway_step.StreamResult {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            try request.admission.admit();
-            const key = request.credential.secret().?;
-            @memcpy(self.last_key[0..key.len], key);
-            self.last_key_len = key.len;
-            self.sends += 1;
-            if (self.reject_all or std.mem.eql(u8, key, "launch-key")) return .{ .failed = .{
-                .kind = .unauthorized,
-                .http_status = .unauthorized,
-                .detail = try alloc.dupe(u8, "{\"error\":\"expired\"}"),
-                .ownership = .owned,
-            } };
-            return .{ .completed = .{
-                .completion = .{ .content = try alloc.dupe(u8, "notes"), .finish_reason = .stop },
-                .ownership = .owned,
-            } };
-        }
-
-        fn lastKey(self: *const @This()) []const u8 {
-            return self.last_key[0..self.last_key_len];
-        }
-
-        fn capabilities(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
-            return .{};
-        }
-    };
-    const Case = struct {
-        tokens: []const []const u8,
-        modes: []const runtime_deps.CredentialRefreshMode,
-        sends: usize,
-        renewed: ?[]const u8,
-        /// The credential the caller holds after the send, its own copy.
-        kept: ?[]const u8 = null,
-    };
-    const cases = [_]Case{
-        // Another fx renewed the sign-in: its stored token, and no refresh.
-        .{ .tokens = &.{"stored-key"}, .modes = &.{.reload}, .sends = 2, .renewed = "stored-key" },
-        // The store still holds the rejected token: one forced refresh.
-        .{ .tokens = &.{ "launch-key", "forced-key" }, .modes = &.{ .reload, .force }, .sends = 2, .renewed = "forced-key" },
-        // Nothing to renew to: the 401 stands after one send.
-        .{ .tokens = &.{}, .modes = &.{.reload}, .sends = 1, .renewed = null },
-        // The store holds the rejected token and the forced refresh gives
-        // nothing: the 401 stands, and the caller keeps its own copy of the
-        // stored token, since the host's reload can free the one it borrowed.
-        .{ .tokens = &.{"launch-key"}, .modes = &.{ .reload, .force }, .sends = 1, .renewed = null, .kept = "launch-key" },
-    };
-    var cancel = std.atomic.Value(bool).init(false);
-    const call: compactor.Call = .{ .model = "m", .reasoning = types.ReasoningEffort.literal("none"), .system = "s", .user = "u", .max_bytes = 1024, .cancel_flag = &cancel, .trace_ctx = .{} };
-    for (cases) |case| {
-        var fake: Fake = .{};
-        var hooks = support.FakeAgentRuntimeDeps.init(testing.allocator);
-        defer hooks.deinit();
-        hooks.credential_refresh_tokens = case.tokens;
-        const deps = hooks.deps();
-        var summary_model: CompactorCaller = .{
-            .stream_provider = .{ .context = &fake, .stream_fn = Fake.stream },
-            .provider = .gateway,
-            .model = "m",
-            .api_key = "launch-key",
-            .credential_source = .fx_login,
-            .retry_count = 0,
-            .capabilities_context = &fake,
-            .capabilities_fn = Fake.capabilities,
-            .renewal_deps = &deps,
-        };
-        defer summary_model.deinit();
-        const caller = summary_model.caller();
-
-        const reply = try caller.vtable.send(caller.context, testing.allocator, call);
-        try testing.expectEqual(case.sends, fake.sends);
-        try testing.expectEqualSlices(runtime_deps.CredentialRefreshMode, case.modes, hooks.credential_refresh_modes.items);
-        if (case.renewed) |key| {
-            defer testing.allocator.free(reply.text);
-            try testing.expectEqualStrings("notes", reply.text);
-            try testing.expectEqualStrings(key, fake.lastKey());
-        } else {
-            defer testing.allocator.free(reply.failed.detail);
-            try testing.expect(reply.failed.reason == .provider);
-        }
-        if (case.kept) |key| {
-            const kept = summary_model.renewed.?;
-            try testing.expectEqual(runtime_deps.CredentialRefreshMode.reload, kept.mode);
-            try testing.expectEqualStrings(key, kept.credential.token);
-            try testing.expectEqual(kept.credential.token.ptr, summary_model.api_key.ptr);
-        }
-    }
-
-    // A compaction renews once: a later 401 is not renewed again.
-    var fake: Fake = .{ .reject_all = true };
-    var hooks = support.FakeAgentRuntimeDeps.init(testing.allocator);
-    defer hooks.deinit();
-    hooks.credential_refresh_tokens = &.{ "stored-key", "another-key" };
-    const deps = hooks.deps();
-    var summary_model: CompactorCaller = .{
-        .stream_provider = .{ .context = &fake, .stream_fn = Fake.stream },
-        .provider = .gateway,
-        .model = "m",
-        .api_key = "launch-key",
-        .credential_source = .fx_login,
-        .retry_count = 0,
-        .capabilities_context = &fake,
-        .capabilities_fn = Fake.capabilities,
-        .renewal_deps = &deps,
-    };
-    defer summary_model.deinit();
-    const caller = summary_model.caller();
-    for (0..2) |_| {
-        const reply = try caller.vtable.send(caller.context, testing.allocator, call);
-        testing.allocator.free(reply.failed.detail);
-    }
-    try testing.expectEqual(@as(usize, 3), fake.sends);
-    try testing.expectEqualSlices(runtime_deps.CredentialRefreshMode, &.{.reload}, hooks.credential_refresh_modes.items);
-}
-
-test "a provider compaction request rejected with 401 is sent once more with the sign-in renewed" {
-    const testing = std.testing;
-    const support = @import("tests/support.zig");
-    const Fake = struct {
-        sends: usize = 0,
-        last_key: [32]u8 = undefined,
-        last_key_len: usize = 0,
-
-        fn stream(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.ModelRequest) !runtime_gateway_step.StreamResult {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            try request.admission.admit();
-            const key = request.credential.secret().?;
-            @memcpy(self.last_key[0..key.len], key);
-            self.last_key_len = key.len;
-            self.sends += 1;
-            if (std.mem.eql(u8, key, "launch-key")) return .{ .failed = .{
-                .kind = .unauthorized,
-                .http_status = .unauthorized,
-                .detail = try alloc.dupe(u8, "{\"error\":\"expired\"}"),
-                .ownership = .owned,
-            } };
-            return .{ .completed = .{
-                .completion = .{
-                    .content = try alloc.dupe(u8, "block summary"),
-                    .finish_reason = .stop,
-                    .provider_state_json = try alloc.dupe(u8, "[{\"type\":\"text\"}]"),
-                },
-                .ownership = .owned,
-            } };
-        }
-
-        fn capabilities(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
-            return .{};
-        }
-
-        fn providerCompaction(_: []const u8) ?model_capabilities.ProviderCompaction {
-            return .anthropic;
-        }
-
-        fn holdsBlock(_: Allocator, _: model_capabilities.ProviderCompaction, _: []const u8, _: []const u8) bool {
-            return true;
-        }
-    };
-    const Case = struct { tokens: []const []const u8, sends: usize, block: bool };
-    const cases = [_]Case{
-        // Another fx renewed the sign-in: the block comes back on its token.
-        .{ .tokens = &.{"stored-key"}, .sends = 2, .block = true },
-        // Nothing to renew to: the 401 stands, and fx writes its own summary.
-        .{ .tokens = &.{}, .sends = 1, .block = false },
-    };
-    const instructions = [_]types.ChatMessage{.{ .role = .system, .content = "the agent's instructions" }};
-    const history = [_]types.ChatMessage{ .{ .role = .user, .content = "fix the build" }, .{ .role = .assistant, .content = "Fixed." } };
-    var cancel = std.atomic.Value(bool).init(false);
-    for (cases) |case| {
-        var fake: Fake = .{};
-        var hooks = support.FakeAgentRuntimeDeps.init(testing.allocator);
-        defer hooks.deinit();
-        hooks.credential_refresh_tokens = case.tokens;
-        const deps = hooks.deps();
-        var summary_model: CompactorCaller = .{
-            .stream_provider = .{
-                .context = &fake,
-                .stream_fn = Fake.stream,
-                .provider_compaction_fn = Fake.providerCompaction,
-                .holds_compaction_block_fn = Fake.holdsBlock,
-            },
-            .provider = .gateway,
-            .model = "m",
-            .api_key = "launch-key",
-            .credential_source = .fx_login,
-            .retry_count = 0,
-            .capabilities_context = &fake,
-            .capabilities_fn = Fake.capabilities,
-            .renewal_deps = &deps,
-            .conversation = .{ .model = "m", .instructions = &instructions, .messages = &history, .tools = .{ .advertised_names = &.{"shell"} }, .tool_choice = .auto, .provider_options = .{} },
-        };
-        defer summary_model.deinit();
-        const caller = summary_model.caller();
-        const reply = try caller.vtable.compact_with_provider.?(caller.context, testing.allocator, .{ .older = null, .cancel_flag = &cancel, .trace_ctx = .{} });
-        try testing.expectEqual(case.sends, fake.sends);
-        switch (reply) {
-            .block => |block| {
-                defer {
-                    testing.allocator.free(block.provider);
-                    testing.allocator.free(block.text);
-                    testing.allocator.free(block.parts_json);
-                }
-                try testing.expect(case.block);
-                try testing.expectEqualStrings("block summary", block.text);
-                try testing.expectEqualStrings("stored-key", fake.last_key[0..fake.last_key_len]);
-            },
-            .failed => |failure| {
-                defer testing.allocator.free(failure.detail);
-                try testing.expect(!case.block);
-                try testing.expectEqualStrings("kind=unauthorized", failure.detail);
-            },
-        }
     }
 }
 

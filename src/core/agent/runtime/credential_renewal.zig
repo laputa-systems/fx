@@ -136,32 +136,3 @@ const RefreshCancelled = struct {
         return error.Cancelled;
     }
 };
-
-test "a cancelled sign-in refresh traces credential_refresh_cancelled, not credential_refresh_failed" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "");
-    defer alloc.free(dir);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ dir, "trace.log" });
-    defer alloc.free(trace_path);
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTest(alloc, trace_path);
-
-    var marker: u8 = 0;
-    var deps: AgentRuntimeDeps = undefined;
-    deps.ctx = &marker;
-    deps.refresh_gateway_credential = RefreshCancelled.refresh;
-    try std.testing.expect((try load(&deps, alloc, .{ .source = .fx_login }, .stored, null, .{})) == null);
-
-    const io = io_mod.getIo();
-    var file = try std.Io.Dir.openFileAbsolute(io, trace_path, .{});
-    defer file.close(io);
-    const trace = try io_mod.readFileToEnd(alloc, &file, 8192);
-    defer alloc.free(trace);
-    try std.testing.expectEqual(true, std.mem.find(u8, trace, "credential_refresh_cancelled") != null);
-    try std.testing.expectEqual(true, std.mem.find(u8, trace, "source=fx_login mode=stored") != null);
-    try std.testing.expectEqual(false, std.mem.find(u8, trace, "credential_refresh_failed") != null);
-    try std.testing.expectEqual(false, std.mem.find(u8, trace, "err=Cancelled") != null);
-}

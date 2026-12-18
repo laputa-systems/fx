@@ -268,10 +268,8 @@ pub fn parseRuntimeCredentialSource(text: []const u8) ?CredentialSource {
 }
 
 test "credential source round trips through its persisted name" {
-    for (std.meta.tags(CredentialSource)) |source| {
-        if (source == .host_managed or source == .configured) continue;
-        try std.testing.expectEqual(source, parseCredentialSource(fleet_profile.tagName(source)).?);
-    }
+    try std.testing.expectEqual(CredentialSource.stored_key, parseCredentialSource(fleet_profile.tagName(CredentialSource.stored_key)).?);
+    try std.testing.expect(parseCredentialSource(fleet_profile.tagName(CredentialSource.fx_login)) == null);
     try std.testing.expect(parseCredentialSource("keychain") == null);
 }
 

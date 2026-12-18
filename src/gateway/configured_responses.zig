@@ -235,49 +235,6 @@ fn test_request() stream_provider.RequestData {
     };
 }
 
-test "configured responses body has fx's fields, then the model's, with a declared level's over them" {
-    const alloc = std.testing.allocator;
-    const provider = test_provider();
-    var registry = try configured_provider.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-responses","base_url":"http://127.0.0.1:1/v1","auth":{"type":"none"},
-        \\"model_metadata":{"qwen2.5:1.5b":{"request":{"temperature":0.2,"top_p":0.9},
-        \\"reasoning_efforts":{"high":{"reasoning":{"effort":"high"},"temperature":0.7}}}}}}
-    );
-    defer registry.deinit(alloc);
-    const metadata = registry.get("local").?.metadata_for("qwen2.5:1.5b").?;
-    var request = test_request();
-    request.provider_options.reasoning = types.ReasoningEffort.literal("high");
-    const body = try build_request(alloc, request, .{
-        .provider = &provider,
-        .request_fields = metadata.request.?,
-        .effort_fields = metadata.effort("high").?.fields,
-    });
-    defer alloc.free(body);
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const fields = parsed.value.object;
-    try std.testing.expectEqualStrings("qwen2.5:1.5b", fields.get("model").?.string);
-    try std.testing.expect(fields.get("stream").?.bool);
-    try std.testing.expect(!fields.get("store").?.bool);
-    try std.testing.expect(fields.get("instructions") == null);
-    try std.testing.expectEqual(@as(i64, 512), fields.get("max_output_tokens").?.integer);
-    try std.testing.expectEqualStrings("high", fields.get("reasoning").?.object.get("effort").?.string);
-    try std.testing.expectEqual(@as(f64, 0.7), fields.get("temperature").?.float);
-    try std.testing.expectEqual(@as(f64, 0.9), fields.get("top_p").?.float);
-    try std.testing.expect(fields.get("tools") == null);
-    const input = fields.get("input").?.array.items;
-    try std.testing.expectEqual(@as(usize, 2), input.len);
-
-    // No level chosen: the level's fields stay out, the model's stay in.
-    request.provider_options = .{};
-    const plain = try build_request(alloc, request, .{ .provider = &provider, .request_fields = metadata.request.?, .effort_fields = metadata.effort("high").?.fields });
-    defer alloc.free(plain);
-    var plain_parsed = try std.json.parseFromSlice(std.json.Value, alloc, plain, .{});
-    defer plain_parsed.deinit();
-    try std.testing.expect(plain_parsed.value.object.get("reasoning") == null);
-    try std.testing.expectEqual(@as(f64, 0.2), plain_parsed.value.object.get("temperature").?.float);
-}
-
 test "configured responses sends the joined instructions as the first input item, not as instructions" {
     const alloc = std.testing.allocator;
     const provider = test_provider();

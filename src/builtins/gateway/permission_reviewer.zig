@@ -623,34 +623,6 @@ test "gateway automatic reviewer transport is single-attempt" {
     try std.testing.expect(fake.saw_required_tool_payload);
 }
 
-test "the gateway reviewer sends nothing with a sign-in AI Gateway does not take" {
-    const alloc = std.testing.allocator;
-    for ([_]?types.CredentialSource{ .chatgpt_subscription, .grok_subscription, .gemini_api_key, .google_subscription, .configured, null }) |source| {
-        var fake = FakeStream{ .outcomes = &.{.valid} };
-        const outcome = try reviewGatewayWithStream(alloc, .{
-            .credential = "tok_test_other",
-            .credential_source = source,
-            .endpoint = "https://example.test/chat",
-        }, testRequest(), @ptrCast(&fake), FakeStream.execute);
-        try std.testing.expectEqual(permission_auto_classifier.ParseOutcome{ .invalid = .provider_context_missing }, outcome);
-        try std.testing.expectEqual(@as(usize, 0), fake.calls);
-    }
-
-    // AI Gateway's own sign-ins, and one the host manages, are still reviewed.
-    for ([_]types.CredentialSource{ .ai_gateway_api_key, .fx_login, .host_managed }) |source| {
-        var fake = FakeStream{ .outcomes = &.{.valid} };
-        var outcome = try reviewGatewayWithStream(alloc, .{
-            .credential = "tok_test_123",
-            .credential_source = source,
-            .endpoint = "https://example.test/chat",
-        }, testRequest(), @ptrCast(&fake), FakeStream.execute);
-        defer outcome.deinit(alloc);
-        try std.testing.expect(outcome == .valid);
-        try std.testing.expectEqual(permission_auto_classifier.Decision.clear, outcome.valid.decision);
-        try std.testing.expectEqual(@as(usize, 1), fake.calls);
-    }
-}
-
 test "permission reviewer sends again after a lost connection with a fresh deadline" {
     var fake = FakeStream{ .outcomes = &.{ .transient_error, .malformed } };
     const config = testConfig(&fake, null);

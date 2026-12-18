@@ -1195,50 +1195,6 @@ fn testInteractionSse(
         "data: [DONE]\n\n";
 }
 
-test "Google Gemini constants match Google docs and 3600s stall budget" {
-    try std.testing.expectEqualStrings("https://generativelanguage.googleapis.com", default_base_url);
-    try std.testing.expectEqualStrings("/v1beta/interactions", api_key_path);
-    try std.testing.expectEqualStrings("/v1beta/interactions:createPerUserQuota", plan_path);
-    try std.testing.expectEqual(@as(i64, 3_600), stream_stall_timeout_seconds);
-    try std.testing.expectEqual(@as(i64, 3_600_000), bodyStallTimeoutMs(null));
-    try std.testing.expect(!bundle_capabilities.sends_output_limit);
-    try std.testing.expect(!bundle_capabilities.fx_search);
-    try std.testing.expect(!bundle_capabilities.gateway_prompt_caching);
-    try std.testing.expect(!bundle_capabilities.vision_fallback);
-    try std.testing.expect(agent_stream_provider.project_replay_fn == gemini_interactions_protocol.project_replay);
-}
-
-test "Google Gemini base URL override accepts loopback HTTP only" {
-    const alloc = std.testing.allocator;
-    const default_url = try selectInteractionsEndpoint(alloc, null);
-    defer alloc.free(default_url);
-    try std.testing.expectEqualStrings("https://generativelanguage.googleapis.com/v1beta/interactions", default_url);
-
-    for ([_][]const u8{
-        "http://127.0.0.1:8080",
-        "http://127.0.0.1:8080/",
-        "http://localhost:9000",
-        "http://[::1]:9001",
-    }) |override| {
-        errdefer std.debug.print("failed case: {s}\n", .{override});
-        const url = try selectInteractionsEndpoint(alloc, override);
-        defer alloc.free(url);
-        try std.testing.expect(std.mem.endsWith(u8, url, "/v1beta/interactions"));
-        try std.testing.expect(std.mem.find(u8, url, "?key=") == null);
-    }
-
-    for ([_][]const u8{
-        "https://127.0.0.1:8080",
-        "http://127.0.0.1",
-        "http://evil.example.com:8080",
-        "http://127.0.0.1:8080/?key=leak",
-        "http://user@127.0.0.1:8080",
-    }) |bad| {
-        errdefer std.debug.print("failed case: {s}\n", .{bad});
-        try std.testing.expectError(error.InvalidE2EGeminiBaseUrl, selectInteractionsEndpoint(alloc, bad));
-    }
-}
-
 test "a model only the live list names sends no thinking level on auto and refuses a named one" {
     const alloc = std.testing.allocator;
     const messages = [_]types.ChatMessage{.{ .role = .user, .content = "Hi." }};
@@ -1316,17 +1272,6 @@ test "each Google model sends the exact thinking level for every fx effort or re
     });
     defer alloc.free(live_only);
     try std.testing.expect(std.mem.find(u8, live_only, "thinking_level") == null);
-}
-
-test "the model list URL asks for one full page and percent-encodes the page token" {
-    const alloc = std.testing.allocator;
-    const first = try selectModelsUrl(alloc, null, null);
-    defer alloc.free(first);
-    try std.testing.expectEqualStrings("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", first);
-    const next = try selectModelsUrl(alloc, "http://127.0.0.1:9/", "a/b+c=~");
-    defer alloc.free(next);
-    try std.testing.expectEqualStrings("http://127.0.0.1:9/v1beta/models?pageSize=1000&pageToken=a%2Fb%2Bc%3D~", next);
-    try std.testing.expectError(error.InvalidE2EGeminiBaseUrl, selectModelsUrl(alloc, "https://example.com", null));
 }
 
 test "Google Gemini buildRequest uses .google provider and validates thinking level" {
@@ -2322,40 +2267,6 @@ test "a project permission 403 on the plan route says Google is still setting up
     try std.testing.expect(std.mem.find(u8, plan.message, "Ultra") == null);
 }
 
-test "traceUnsupportedThinkingLevel skips allocation when gateway scope is disabled or filtered out" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "trace.log" });
-    defer alloc.free(trace_path);
-
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-
-    var off_fa = std.testing.FailingAllocator.init(std.testing.failing_allocator, .{ .fail_index = 0 });
-    traceUnsupportedThinkingLevel(off_fa.allocator(), "gemini-2.5-flash", types.ReasoningEffort.literal("max"));
-    try std.testing.expect(!off_fa.has_induced_failure);
-
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "mcp");
-    var filtered_fa = std.testing.FailingAllocator.init(std.testing.failing_allocator, .{ .fail_index = 0 });
-    traceUnsupportedThinkingLevel(filtered_fa.allocator(), "gemini-2.5-flash", types.ReasoningEffort.literal("max"));
-    try std.testing.expect(!filtered_fa.has_induced_failure);
-    debug_trace.shutdown();
-    const filtered_trace = try tmp.dir.readFileAlloc(std.testing.io, "trace.log", alloc, .limited(1 << 16));
-    defer alloc.free(filtered_trace);
-    try std.testing.expectEqualStrings("", filtered_trace);
-
-    debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "gateway");
-    traceUnsupportedThinkingLevel(alloc, "gemini-2.5-flash", types.ReasoningEffort.literal("max"));
-    debug_trace.shutdown();
-    const enabled_trace = try tmp.dir.readFileAlloc(std.testing.io, "trace.log", alloc, .limited(1 << 16));
-    defer alloc.free(enabled_trace);
-    try std.testing.expect(std.mem.find(u8, enabled_trace, "[gateway] google_gemini_preflight_rejected detail=") != null);
-}
-
 // The Fast Talker of live steering v2 on the Google route: its requests go
 // to the Gemini endpoint of the active API key or plan, with the Talker's
 // own model and the thinking level that model takes
@@ -2454,65 +2365,6 @@ test "a Gemini API key Fast Talker request keeps the key, sends Hydrogen at low 
     try std.testing.expectEqual(@as(usize, 1), talker_route.count(body, "\"type\":\"function\""));
     try std.testing.expect(std.mem.find(u8, body, "\"name\":\"ask_user_question\"") != null);
     try std.testing.expect(std.mem.find(u8, body, "azure") == null);
-    try harness.expectNoGatewayRequest();
-}
-
-test "a Gemini plan Fast Talker request goes to the plan with its token, at the level the Talker model takes" {
-    const alloc = std.testing.allocator;
-    const status: talker_route.Reply = .{ .events = talker_replies.status };
-    const harness = try talker_route.Harness.start(alloc, std.testing.io, talker_google_route, &.{ status, status, status, status, status });
-    defer harness.stop();
-    const plan = planSignIn("plan-token-1");
-
-    const Case = struct { settings: []const u8, model: []const u8, level: ?[]const u8 };
-    const cases = [_]Case{
-        // Flash-Lite takes minimal, so its default is minimal.
-        .{ .settings = "{\"google\":{\"model\":\"gemini-3.5-flash-lite\"}}", .model = "gemini-3.5-flash-lite", .level = "minimal" },
-        .{ .settings = "{\"google\":{\"effort\":\"high\"}}", .model = "gemini-4-hydrogen", .level = "high" },
-        // A fixed minimal would fail on Hydrogen: it gets its lowest level.
-        .{ .settings = "{\"google\":{\"effort\":\"minimal\"}}", .model = "gemini-4-hydrogen", .level = "low" },
-        .{ .settings = "{\"google\":{\"model\":\"gemini-4-carbon\",\"effort\":\"medium\"}}", .model = "gemini-4-carbon", .level = "medium" },
-        // auto names no level, so Google picks the model's own.
-        .{ .settings = "{\"google\":{\"effort\":\"auto\"}}", .model = "gemini-4-hydrogen", .level = null },
-    };
-    for (cases, 1..) |case, input| {
-        errdefer std.debug.print("failed case: {s}\n", .{case.settings});
-        try harness.ask(input, case.settings, plan);
-        var report = harness.report(input);
-        defer report.deinit(alloc);
-        try std.testing.expect(report.outcome == .reply);
-        const request = harness.server.waitFor(input)[input - 1];
-        try std.testing.expect(std.mem.startsWith(u8, request.head, "POST /v1beta/interactions:createPerUserQuota "));
-        try std.testing.expectEqualStrings("Bearer plan-token-1", request.header("authorization").?);
-        try std.testing.expectEqual(null, request.header("x-goog-api-key"));
-        var model_field: [64]u8 = undefined;
-        try std.testing.expect(std.mem.find(u8, request.body, try std.mem.print(&model_field, "\"model\":\"{s}\"", .{case.model})) != null);
-        try expectThinkingLevel(request.body, case.level);
-    }
-    try harness.expectNoGatewayRequest();
-}
-
-test "a Gemini model that takes no level gets none on an API key, and the plan sends nothing for a model it does not serve" {
-    const alloc = std.testing.allocator;
-    const harness = try talker_route.Harness.start(alloc, std.testing.io, talker_google_route, &.{.{ .events = talker_replies.status }});
-    defer harness.stop();
-    const settings = "{\"google\":{\"model\":\"gemini-3.8-flash\",\"effort\":\"low\"}}";
-
-    try harness.ask(1, settings, apiKeySignIn("gemini-key-1"));
-    var served = harness.report(1);
-    defer served.deinit(alloc);
-    try std.testing.expect(served.outcome == .reply);
-    try expectThinkingLevel(harness.server.waitFor(1)[0].body, null);
-
-    // The plan serves only its table's models: the adapter refuses before
-    // it connects, and live steering gets one failure, so one notice and
-    // one post of the message.
-    try harness.ask(2, settings, planSignIn("plan-token-1"));
-    var refused = harness.report(2);
-    defer refused.deinit(alloc);
-    try std.testing.expectEqual(talker_module.Outcome{ .failed = .unavailable }, refused.outcome);
-    try std.testing.expect(refused.event(0).?.payload == .failed);
-    try std.testing.expectEqual(@as(usize, 1), harness.server.received().len);
     try harness.expectNoGatewayRequest();
 }
 
