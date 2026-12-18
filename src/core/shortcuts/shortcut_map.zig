@@ -8,6 +8,7 @@
 const std = @import("std");
 const key_chord = @import("chord.zig");
 const model_provider = @import("../config/model_provider.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const durable_model = @import("../shared/durable_model.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
@@ -282,7 +283,7 @@ fn fillPreset(object: std.json.ObjectMap, problem: *Problem, out: ?*Preset) Pars
     const provider_value = object.get("provider") orelse return fail(problem, "provider", error.MissingField);
     if (provider_value != .string) return fail(problem, "provider", error.InvalidProvider);
     const provider = model_provider.parse(provider_value.string) orelse return fail(problem, "provider", error.InvalidProvider);
-    if (provider == .configured) return fail(problem, "provider", error.InvalidProvider);
+    if (!fleet_profile.approvedConfiguredId(provider.label())) return fail(problem, "provider", error.InvalidProvider);
 
     const model_value = object.get("model") orelse return fail(problem, "model", error.MissingField);
     if (model_value != .string) return fail(problem, "model", error.InvalidModel);
@@ -305,7 +306,7 @@ fn writePreset(
     fast_mode: bool,
     out: ?*Preset,
 ) ParseError!void {
-    if (provider == .configured) return error.InvalidProvider;
+    if (!fleet_profile.approvedConfiguredId(provider.label())) return error.InvalidProvider;
     durable_model.validate(model_text) catch return error.InvalidModel;
     if (!text_utils.isTerminalSafe(model_text)) return error.InvalidModel;
 
@@ -338,7 +339,7 @@ fn chordOf(text: []const u8) Chord {
 }
 
 const valid_text =
-    \\{"ctrl+1":{"provider":"gateway","model":"openai/gpt-5","effort":"high","fast_mode":true},"alt+m":"/model"}
+    \\{"ctrl+1":{"provider":"omlx","model":"openai/gpt-5","effort":"high","fast_mode":true},"alt+m":"/model"}
 ;
 
 test "a chord parses the terminal keys with modifiers, in any case and modifier order" {
@@ -373,7 +374,7 @@ test "map reads both action kinds and finds each chord" {
     try std.testing.expectEqualStrings("openai/gpt-5", preset.model());
     try std.testing.expectEqualStrings("high", preset.effort.label());
     try std.testing.expect(preset.fast_mode);
-    try std.testing.expect(preset.provider == .gateway);
+    try std.testing.expect(preset.provider.eql(model_provider.parse("omlx").?));
 
     const alt_m = map.find(chordOf("alt+m")).?;
     try std.testing.expectEqualStrings("/model", alt_m.action.command.text());
@@ -405,7 +406,7 @@ test "one bad entry rejects the whole map" {
         \\{"alt+m":5}
     ));
     try std.testing.expectError(error.UnknownField, parseMapText(
-        \\{"alt+m":{"action":"open_model_picker","provider":"gateway"}}
+        \\{"alt+m":{"action":"open_model_picker","provider":"omlx"}}
     ));
 }
 
@@ -414,37 +415,42 @@ test "a preset needs provider, model, effort, and fast_mode" {
         \\{"ctrl+1":{"model":"m","effort":"high","fast_mode":true}}
     ));
     try std.testing.expectError(error.MissingField, parseMapText(
-        \\{"ctrl+1":{"provider":"gateway","effort":"high","fast_mode":true}}
+        \\{"ctrl+1":{"provider":"omlx","effort":"high","fast_mode":true}}
     ));
     try std.testing.expectError(error.MissingField, parseMapText(
-        \\{"ctrl+1":{"provider":"gateway","model":"m","fast_mode":true}}
+        \\{"ctrl+1":{"provider":"omlx","model":"m","fast_mode":true}}
     ));
     try std.testing.expectError(error.MissingField, parseMapText(
-        \\{"ctrl+1":{"provider":"gateway","model":"m","effort":"high"}}
+        \\{"ctrl+1":{"provider":"omlx","model":"m","effort":"high"}}
     ));
 }
 
 test "a preset rejects unknown fields and bad values" {
     try std.testing.expectError(error.UnknownField, parseMapText(
-        \\{"ctrl+1":{"provider":"gateway","model":"m","effort":"high","fast_mode":true,"ultrafast_mode":true}}
+        \\{"ctrl+1":{"provider":"omlx","model":"m","effort":"high","fast_mode":true,"ultrafast_mode":true}}
     ));
     try std.testing.expectError(error.InvalidProvider, parseMapText(
         \\{"ctrl+1":{"provider":"nope provider","model":"m","effort":"high","fast_mode":true}}
     ));
+    for ([_][]const u8{ "gateway", "codex", "grok", "google" }) |retired| {
+        const text = try std.fmt.allocPrint(std.testing.allocator, "{{\"ctrl+1\":{{\"provider\":\"{s}\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":true}}}}", .{retired});
+        defer std.testing.allocator.free(text);
+        try std.testing.expectError(error.InvalidProvider, parseMapText(text));
+    }
     try std.testing.expectError(error.InvalidModel, parseMapText(
-        \\{"ctrl+1":{"provider":"gateway","model":"","effort":"high","fast_mode":true}}
+        \\{"ctrl+1":{"provider":"omlx","model":"","effort":"high","fast_mode":true}}
     ));
     try std.testing.expectError(error.InvalidEffort, parseMapText(
-        \\{"ctrl+1":{"provider":"gateway","model":"m","effort":"high level","fast_mode":true}}
+        \\{"ctrl+1":{"provider":"omlx","model":"m","effort":"high level","fast_mode":true}}
     ));
     try std.testing.expectError(error.InvalidFastMode, parseMapText(
-        \\{"ctrl+1":{"provider":"gateway","model":"m","effort":"high","fast_mode":"yes"}}
+        \\{"ctrl+1":{"provider":"omlx","model":"m","effort":"high","fast_mode":"yes"}}
     ));
 }
 
 test "the retired action field is refused, so no object is read as an action" {
     try std.testing.expectError(error.UnknownField, parseMapText(
-        \\{"ctrl+1":{"action":"select_model","provider":"gateway","model":"m","effort":"high","fast_mode":true}}
+        \\{"ctrl+1":{"action":"select_model","provider":"omlx","model":"m","effort":"high","fast_mode":true}}
     ));
     try std.testing.expectError(error.UnknownField, parseMapText(
         \\{"ctrl+2":{"action":"command","command":"/fast"}}
@@ -485,7 +491,7 @@ test "a map holds exactly max_entries distinct chords" {
 test "a preset longer than the model limit is rejected" {
     const long_model = @as([durable_model.max_bytes + 1]u8, @splat('m'));
     const text = std.fmt.comptimePrint(
-        "{{\"ctrl+1\":{{\"provider\":\"gateway\",\"model\":\"{s}\",\"effort\":\"high\",\"fast_mode\":true}}}}",
+        "{{\"ctrl+1\":{{\"provider\":\"omlx\",\"model\":\"{s}\",\"effort\":\"high\",\"fast_mode\":true}}}}",
         .{long_model[0..]},
     );
     try std.testing.expectError(error.InvalidModel, parseMapText(text));
@@ -526,7 +532,7 @@ test "a shortcut value is a string or a preset object, nothing else" {
     try std.testing.expectError(error.InvalidAction, parseMapText("{\"ctrl+2\":[\"/fast\"]}"));
     try std.testing.expectError(error.InvalidAction, parseMapText("{\"ctrl+2\":null}"));
     try std.testing.expectError(error.MissingField, parseMapText(
-        \\{"ctrl+2":{"provider":"gateway"}}
+        \\{"ctrl+2":{"provider":"omlx"}}
     ));
 }
 
@@ -583,7 +589,7 @@ test "shortcut map parses or is refused on fuzzed bytes" {
             "{\"alt+m\":\"/model\"}",
             "{\"alt+m\":\"/model\",\"ctrl+u\":\"/permissions ask\"}",
             "{\"ctrl+c\":\"/fast\"}",
-            "{\"ctrl+1\":{\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":true}}",
+            "{\"ctrl+1\":{\"provider\":\"omlx\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":true}}",
             "\xff\x00{",
         }) ++ @import("fuzz_corpus").shortcut_map.*),
     });
@@ -654,7 +660,7 @@ fn expectMapLaws(map: *const Map) !void {
                 try std.testing.expect(text_utils.isTerminalSafe(command.text()));
             },
             .select_model => |preset| {
-                try std.testing.expect(preset.provider != .configured);
+                try std.testing.expect(fleet_profile.approvedConfiguredId(preset.provider.label()));
                 try std.testing.expect(preset.model().len <= max_model_bytes);
                 try durable_model.validate(preset.model());
                 try std.testing.expect(text_utils.isTerminalSafe(preset.model()));

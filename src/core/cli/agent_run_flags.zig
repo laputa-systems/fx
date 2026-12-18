@@ -166,9 +166,9 @@ test "a flag's value rule starts with the flag it is for" {
         for (tag, name[0..tag.len]) |byte, *out| out.* = if (byte == '_') '-' else byte;
         try std.testing.expect(std.mem.startsWith(u8, rule, "--"));
         try std.testing.expect(std.mem.startsWith(u8, rule[2..], name[0..tag.len]));
-        try std.testing.expect(std.mem.startsWith(u8, rule[2 + tag.len ..], " is unavailable in this build profile"));
+        try std.testing.expectEqual(fleetUnavailable(flag), std.mem.startsWith(u8, rule[2 + tag.len ..], " is unavailable in this build profile"));
     }
-    try std.testing.expectEqual(@as(usize, 8 ), rules);
+    try std.testing.expectEqual(@as(usize, 7), rules);
 }
 
 test "fleet profile rejects retired provider flags and admits only approved connections" {
