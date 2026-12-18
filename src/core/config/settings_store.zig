@@ -132,7 +132,6 @@ pub const UserSettingsPatch = struct {
     auto_compact_percent: ?u8 = null,
     provider_strict: ?bool = null,
     context: ?bool = null,
-    cache_warming: ?bool = null,
     rex_session_rename: ?bool = null,
     message_background: ?bool = null,
     /// `experimental.sandbox_execution`, the profile-only switch for sandboxed shell runs.
@@ -197,7 +196,6 @@ pub const UserSettingsPatch = struct {
             self.auto_compact_percent == null and
             self.provider_strict == null and
             self.context == null and
-            self.cache_warming == null and
             self.rex_session_rename == null and
             self.message_background == null and
             self.experimental_sandbox_execution == null and
@@ -1261,11 +1259,9 @@ test "plain preference patches write their keys and report no change when equal"
         .auto_compact_percent = 70,
         .provider_strict = true,
         .context = false,
-        .cache_warming = false,
     };
     const first = try applyUserPatchToRoot(arena.allocator(), &root, patch);
     try std.testing.expect(first.changed);
-    try std.testing.expect(!root.object.get("cache_warming").?.bool);
     try std.testing.expectEqual(false, root.object.get("rex_resume_rule").?.bool);
     try std.testing.expectEqual(@as(i64, 40), root.object.get("max_agent_steps").?.integer);
     try std.testing.expectEqual(@as(i64, 4096), root.object.get("max_tool_result_bytes").?.integer);
@@ -1580,7 +1576,6 @@ fn applyUserPatchToRoot(
     if (patch.auto_compact_percent) |value| application.changed = try putInteger(arena, &root.object, "auto_compact_percent", value) or application.changed;
     if (patch.provider_strict) |value| application.changed = try putBool(arena, &root.object, "provider_strict", value) or application.changed;
     if (patch.context) |value| application.changed = try putBool(arena, &root.object, "context", value) or application.changed;
-    if (patch.cache_warming) |value| application.changed = try putBool(arena, &root.object, "cache_warming", value) or application.changed;
     if (patch.rex_session_rename) |value| application.changed = try putBool(arena, &root.object, "rex_session_rename", value) or application.changed;
     if (patch.message_background) |value| application.changed = try putBool(arena, &root.object, "message_background", value) or application.changed;
     if (patch.tool_placement) |entry| {
@@ -1804,7 +1799,7 @@ fn cleanupLegacyWorkspacePreferences(
 /// The settings paths a patch writes whose workspace copies go too, beyond the
 /// `/settings` cleanup above. `sound` copies go only for `fx config`: `/sound`
 /// keeps a workspace's sound, and its notice says that value wins there.
-fn configWrittenPaths(patch: UserSettingsPatch) [16]?[]const u8 {
+fn configWrittenPaths(patch: UserSettingsPatch) [15]?[]const u8 {
     const fx_config = patch.from_fx_config;
     return .{
         if (fx_config and patch.notification_turn_end != null) "sound.turn_end" else null,
@@ -1819,7 +1814,6 @@ fn configWrittenPaths(patch: UserSettingsPatch) [16]?[]const u8 {
         if (patch.auto_compact_percent != null) "auto_compact_percent" else null,
         if (patch.provider_strict != null) "provider_strict" else null,
         if (patch.context != null) "context" else null,
-        if (patch.cache_warming != null) "cache_warming" else null,
         if (patch.rex_session_rename != null) "rex_session_rename" else null,
         if (patch.message_background != null) "message_background" else null,
         patch.remove,

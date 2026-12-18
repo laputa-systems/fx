@@ -8,7 +8,6 @@ const shell_snapshot = @import("../../../terminal/shell_snapshot.zig");
 const permission_auto_classifier = @import("../../../permissions/auto_classifier.zig");
 const types = @import("../../../shared/types.zig");
 const session_usage = @import("../../../session_usage/session_usage.zig");
-const cache_warmer = @import("../cache_warmer.zig");
 const permissions = @import("../../../permissions/permissions.zig");
 const worker_runtime = @import("../../worker_runtime.zig");
 const builtin_context = @import("../../../../builtins/context.zig");
@@ -630,7 +629,6 @@ pub const FakeAgentRuntimeDeps = struct {
     context_enabled: bool = false,
     image_folder_rules: bool = false,
     root_permission_mode: ?PermissionMode = null,
-    cache_warmer: ?*cache_warmer.Warmer = null,
     /// The error `push_event` returns after it frees the event, as a host
     /// whose queue is out of memory does.
     push_event_error: ?anyerror = null,
@@ -1257,7 +1255,6 @@ pub const FakeAgentRuntimeDeps = struct {
             .record_tool_call_rejected = recordRejected,
             .record_tool_call_failed = recordFailed,
             .report_inner_tool_usage = reportCapturedInnerToolUsage,
-            .cache_warmer = self.cache_warmer,
             .record_usage = if (self.record_usages) recordUsage else null,
         };
     }

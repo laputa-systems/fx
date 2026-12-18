@@ -108,8 +108,6 @@ pub const Settings = struct {
     statusline_session: ?bool = null,
     statusline_workspace: ?bool = null,
     session_titles: ?bool = null,
-    /// Ping a waiting Claude conversation's prompt cache so it stays alive.
-    cache_warming: ?bool = null,
     /// Name the Rex session after the chat's title. Profile-only.
     rex_session_rename: ?bool = null,
     /// Fill the background behind sent messages. Profile-only.
@@ -219,7 +217,6 @@ pub const ConfigSources = struct {
     statusline_context: ConfigSource = .compiled_default,
     statusline_session: ConfigSource = .compiled_default,
     session_titles: ConfigSource = .compiled_default,
-    cache_warming: ConfigSource = .compiled_default,
     rex_session_rename: ConfigSource = .compiled_default,
     message_background: ConfigSource = .compiled_default,
     notification_turn_end: ConfigSource = .compiled_default,
@@ -1685,7 +1682,6 @@ fn updateConfigSources(sources: *ConfigSources, settings: Settings, source: Conf
     if (settings.slash_menu_categories != null) sources.slash_menu_categories = source;
     if (settings.collapse_tool_calls != null) sources.collapse_tool_calls = source;
     if (settings.session_titles != null) sources.session_titles = source;
-    if (settings.cache_warming != null) sources.cache_warming = source;
     if (settings.rex_session_rename != null) sources.rex_session_rename = source;
     if (settings.message_background != null) sources.message_background = source;
     if (settings.prompt_history_enabled != null) sources.prompt_history_enabled = source;
@@ -2799,11 +2795,6 @@ fn parseProfileOnlyFields(
         settings.session_titles = value.bool;
     }
 
-    if (root.object.get("cache_warming")) |value| {
-        if (value != .bool) return error.InvalidCacheWarmingType;
-        settings.cache_warming = value.bool;
-    }
-
     if (root.object.get("rex_session_rename")) |value| {
         if (value != .bool) return error.InvalidRexSessionRenameType;
         settings.rex_session_rename = value.bool;
@@ -3181,7 +3172,6 @@ fn mergeSettings(target: *Settings, incoming: *Settings, alloc: Allocator) !void
     if (incoming.slash_menu_categories) |value| target.slash_menu_categories = value;
     if (incoming.collapse_tool_calls) |value| target.collapse_tool_calls = value;
     if (incoming.session_titles) |value| target.session_titles = value;
-    if (incoming.cache_warming) |value| target.cache_warming = value;
     if (incoming.rex_session_rename) |value| target.rex_session_rename = value;
     if (incoming.message_background) |value| target.message_background = value;
     if (incoming.rex_resume_rule) |value| target.rex_resume_rule = value;

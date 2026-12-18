@@ -2,7 +2,6 @@
   "src/acp/server.zig": 3,
   "src/builtins/gateway/typesafe_permission_reviewer.zig": 1,
   "src/builtins/mcp.zig": 1,
-  "src/core/agent/runtime/cache_warmer.zig": 6,
   "src/core/agent/runtime/execution_memory.zig": 1,
   "src/core/agent/runtime/parallel_execution.zig": 1,
   "src/core/agent/runtime/tests/finalization_flow.zig": 1,

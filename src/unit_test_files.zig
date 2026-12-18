@@ -47,8 +47,6 @@ test {
     _ = @import("core/agent/question_prompt.zig");
     _ = @import("core/agent/runtime/agent.zig");
     _ = @import("core/agent/runtime/assistant_stream.zig");
-    _ = @import("core/agent/runtime/cache_warmer.zig");
-    _ = @import("core/agent/runtime/cache_warming.zig");
     _ = @import("core/agent/runtime/closer.zig");
     _ = @import("core/agent/runtime/compaction_note.zig");
     _ = @import("core/agent/runtime/config.zig");

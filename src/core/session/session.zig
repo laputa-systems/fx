@@ -4,7 +4,6 @@ const agent_frame = @import("../shared/agent_frame.zig");
 const recovery_prompt = @import("../shared/recovery_prompt.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const kernel_agent = @import("../agent/runtime/agent.zig");
-const cache_warmer = @import("../agent/runtime/cache_warmer.zig");
 const core_types = @import("../shared/types.zig");
 const history_range = @import("../shared/history_range.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -1500,10 +1499,6 @@ fn collectShellIdsWithKey(alloc: Allocator, text: []const u8, key: []const u8, o
 
 pub const SessionRuntime = struct {
     agent: kernel_agent.Agent = .{},
-    /// Keeps this conversation's Claude prompt cache warm while it waits;
-    /// created by its first use. Every history rewrite disarms it, since
-    /// the next request no longer starts with the armed one.
-    cache_warmer: ?*cache_warmer.Warmer = null,
     context_notice_hashes: std.AutoHashMapUnmanaged(u64, void) = .empty,
     context_notice_lock: std.Io.Mutex = .init,
     web_fetch_artifacts: WebFetchArtifactState = .none,
@@ -1538,7 +1533,6 @@ pub const SessionRuntime = struct {
     }
 
     pub fn deinit(self: *SessionRuntime, alloc: Allocator) void {
-        self.closeCacheWarmer();
         self.clearWebFetchArtifacts();
         self.permission_state.deinit(alloc);
         self.agent.deinit(alloc);
@@ -1559,39 +1553,6 @@ pub const SessionRuntime = struct {
     pub fn returnStaleShellHandles(self: *SessionRuntime, turn_id: u64) void {
         self.has_stale_shell_handles = true;
         debug_trace.logf("session", "stale shell handles note returned from dropped prompt turn_id={d}", .{turn_id});
-    }
-
-    /// The conversation's cache warmer, created on first use. Null on
-    /// WebAssembly, which has no threads, or when it cannot be created.
-    pub fn cacheWarmer(self: *SessionRuntime) ?*cache_warmer.Warmer {
-        if (self.cache_warmer == null) {
-            self.cache_warmer = cache_warmer.Warmer.create() catch |err| {
-                debug_trace.logf("cache_warming", "event=unavailable err={s}", .{@errorName(err)});
-                return null;
-            };
-        }
-        return self.cache_warmer;
-    }
-
-    /// Stops the warmer and its pings. The warmer is created again if the
-    /// conversation is used after this.
-    pub fn closeCacheWarmer(self: *SessionRuntime) void {
-        const warmer = self.cache_warmer orelse return;
-        self.cache_warmer = null;
-        warmer.destroy();
-    }
-
-    /// `closeCacheWarmer` for an agent's close on the input loop: warming
-    /// stops at once, and its task is never waited for there
-    /// (`cache_warmer.Warmer.leave`).
-    pub fn leaveCacheWarmer(self: *SessionRuntime) void {
-        const warmer = self.cache_warmer orelse return;
-        self.cache_warmer = null;
-        warmer.leave();
-    }
-
-    fn disarmCacheWarming(self: *SessionRuntime, why: []const u8) void {
-        if (self.cache_warmer) |warmer| warmer.disarm(why);
     }
 
     pub fn reset(self: *SessionRuntime, alloc: Allocator) void {
@@ -1780,7 +1741,6 @@ pub const SessionRuntime = struct {
     };
 
     pub fn clearHistory(self: *SessionRuntime, alloc: Allocator) void {
-        self.disarmCacheWarming("history_cleared");
         self.agent.clearHistory(alloc);
         self.unversioned_history_len = 0;
     }
@@ -1795,7 +1755,6 @@ pub const SessionRuntime = struct {
         const unversioned = self.unversioned_history_len > len;
         // The turn that takes its place is this process's own.
         self.unversioned_history_len = @min(self.unversioned_history_len, len);
-        self.disarmCacheWarming("history_turn_taken");
         return .{ .turn = turn, .unversioned = unversioned };
     }
 
@@ -1889,7 +1848,6 @@ pub const SessionRuntime = struct {
         var turn = prepared;
         core_types.dropSavedExecution(alloc, &turn);
         if (isCurrentCompactionCheckpoint(turn)) {
-            self.disarmCacheWarming("history_compacted");
             // This compaction did what a pending `/compact` asked for, as in
             // `commitCompactedHistory`, so the next turn does not compact again.
             self.agent.requested_compaction = null;
@@ -1908,7 +1866,6 @@ pub const SessionRuntime = struct {
     /// Takes ownership of a fully prepared replacement only after durable commit.
     pub fn commitCompactedHistory(self: *SessionRuntime, alloc: Allocator, history: []HistoryTurn) void {
         const uncertain = self.unversioned_history_len != 0;
-        self.disarmCacheWarming("history_compacted");
         // This compaction did what a pending `/compact` asked for, so the
         // next turn does not compact again.
         self.agent.requested_compaction = null;

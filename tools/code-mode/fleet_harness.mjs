@@ -166,7 +166,7 @@ export async function createFleetFxHarness(binary, { scratchBase = process.env.T
     const modelMetadata = Object.fromEntries(["fixture-model", "deepseek-v4.1-flash"].map(id => [id, { context_window: 32768, max_output_tokens: 2048,
       supports_tool_use: true, reasoning_efforts: { high: { reasoning_effort: "high" } } }]));
     const baseSettings = {
-      cache_warming: false, session_titles: false, max_agent_steps: 30, context: false,
+      session_titles: false, max_agent_steps: 30, context: false,
       provider: "omlx", models: { omlx: "fixture-model" },
       providers: { omlx: { protocol: "openai-chat-completions", base_url: fleetProviderUrl, auth: { type: "none" },
         model_metadata: modelMetadata } },

@@ -103,13 +103,13 @@ const scope_blob: []const u8 = "session\x00auth\x00mcp\x00input\x00core\x00hooks
     "clipboard\x00scroll\x00recovery\x00monitor\x00theme\x00full_transcript_cache\x00" ++
     "terminal_host\x00route_pass\x00config\x00ui_activity\x00resize\x00mcp-call\x00" ++
     "restart\x00render\x00frame_plan\x00shell\x00images\x00keychain\x00" ++
-    "cache_warming\x00catalog\x00remote run\x00pacer\x00doctor\x00context\x00" ++
+    "catalog\x00remote run\x00pacer\x00doctor\x00context\x00" ++
     "notifications\x00full_transcript\x00profile\x00indexer\x00stream\x00skills\x00" ++
     "terminal\x00terminal_client\x00interrupt\x00toolbox\x00native_clear\x00transcript_window\x00" ++
     "terminal_store\x00mods\x00frame_schedule\x00frame_commit\x00transcript\x00balance\x00" ++
     "provider\x00prompt_history\x00sse\x00stored_api_key\x00stored_key\x00remote setup\x00" ++
     "rex_rule\x00command_auth\x00ask\x00cli_ask\x00ui_observer\x00history\x00" ++
-    "command_output\x00stats\x00herdr\x00context_compaction\x00compaction\x00program_status\x00" ++
+    "command_output\x00stats\x00context_compaction\x00compaction\x00program_status\x00" ++
     "program_resume\x00shortcuts\x00transcript.replaceable_flip\x00paint\x00host_config\x00app\x00" ++
     "frame_diff\x00shutdown\x00frame_layout\x00managed-execution\x00proxy\x00frozen_prefix\x00" ++
     "transcript_cap\x00replace\x00rex_rename\x00record\x00command_helper\x00sandbox\x00" ++
@@ -119,7 +119,7 @@ const scope_blob: []const u8 = "session\x00auth\x00mcp\x00input\x00core\x00hooks
     "event_loop\x00frame_owner_violation\x00question\x00transcript.block_gap\x00transcript.sgr_drop_partial_tail\x00paint.rows\x00" ++
     "transcript_retention\x00transcript.visual_epoch_reset\x00transcript.raw_class\x00transcript.stream_new_turn\x00"
 ;
-const scope_count: usize = 124;
+const scope_count: usize = 122;
 
 const scope_offsets: [scope_count + 1]u16 = blk: {
     @setEvalBranchQuota(20_000);

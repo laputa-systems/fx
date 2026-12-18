@@ -140,7 +140,7 @@ async function run(workers: number, output: boolean, history: number) {
     mkdirSync(`${home}/.fx`);
     writeFileSync(
       `${home}/.fx/settings.json`,
-      JSON.stringify({ session_titles: false, cache_warming: false }),
+      JSON.stringify({ session_titles: false }),
     );
     writeFileSync(
       `${cwd}/load.sh`,
