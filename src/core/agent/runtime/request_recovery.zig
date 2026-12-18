@@ -1630,7 +1630,7 @@ test "three server errors in a row with Fast on resend without Fast" {
     try std.testing.expect(send.no_fast);
     try std.testing.expect(request.send.no_fast);
     const retrying = fake.route_recovery_statuses.items[fake.route_recovery_statuses.items.len - 1];
-    try std.testing.expect(std.mem.startsWith(u8, retrying.text.slice(), "Gateway error · retrying without Fast (try 4)"));
+    try std.testing.expect(std.mem.startsWith(u8, retrying.text.slice(), "Provider error · retrying without Fast (try 4)"));
 
     // The rest of the request stays off Fast.
     _ = try request.failed(.{ .kind = .dropped });
@@ -1647,13 +1647,13 @@ test "a server's Retry-After is honored up to the 30 second ceiling" {
 
     _ = try request.start(false, null);
     _ = try request.failed(.{ .kind = .server, .retry_after_ms = 3_000 });
-    try std.testing.expectEqualStrings("Gateway error · retrying in 3s (try 2)", fake.route_recovery_statuses.items[0].text.slice());
+    try std.testing.expectEqualStrings("Provider error · retrying in 3s (try 2)", fake.route_recovery_statuses.items[0].text.slice());
     var started_ms = request.nowMs();
     _ = (try request.waitForSend()).?;
     try std.testing.expectEqual(@as(u64, 3_000), request.nowMs() - started_ms);
 
     _ = try request.failed(.{ .kind = .server, .retry_after_ms = 120_000 });
-    try std.testing.expect(std.mem.startsWith(u8, fake.route_recovery_statuses.items[fake.route_recovery_statuses.items.len - 1].text.slice(), "Gateway error · retrying in 30s (try 3)"));
+    try std.testing.expect(std.mem.startsWith(u8, fake.route_recovery_statuses.items[fake.route_recovery_statuses.items.len - 1].text.slice(), "Provider error · retrying in 30s (try 3)"));
     started_ms = request.nowMs();
     _ = (try request.waitForSend()).?;
     try std.testing.expectEqual(@as(u64, 30_000), request.nowMs() - started_ms);
@@ -1856,11 +1856,11 @@ test "fx's own resend keeps the status row's cause, as it was when the module se
     // The write before the send carries the cause with the try.
     const saved = request.sendRecord().save.own_resend.?;
     try std.testing.expectEqual(@as(u16, 2), saved.try_number);
-    try std.testing.expectEqualStrings("Gateway error", saved.recordCause().?);
+    try std.testing.expectEqualStrings("Provider error", saved.recordCause().?);
     const taken = request.takeOwnResend().?;
     // The next failure names another cause; the taken copy keeps its own.
     try std.testing.expect(try request.failed(.{ .kind = .content_filter }) != null);
-    try std.testing.expectEqualStrings("Gateway error", taken.recordCause().?);
+    try std.testing.expectEqualStrings("Provider error", taken.recordCause().?);
     const blocked = request.takeOwnResend().?;
     try std.testing.expectEqual(@as(u16, 3), blocked.try_number);
     try std.testing.expectEqualStrings("Blocked by the content filter", blocked.recordCause().?);

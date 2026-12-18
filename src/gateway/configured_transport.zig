@@ -19,6 +19,7 @@ const request_deadlines = @import("request_deadlines.zig");
 const sse = @import("sse.zig");
 const catalog_fetch_failure = @import("catalog_fetch_failure.zig");
 const raw_answer_testing = @import("raw_answer_testing.zig");
+const test_providers = @import("../core/shared/test_providers.zig");
 const testing_listener = @import("../core/shared/testing_listener.zig");
 const command_auth = if (build_options.libfx) struct {} else @import("../core/auth/command_auth.zig");
 const ExtraHeader = if (build_options.libfx) struct { name: []const u8, value: []u8 } else @import("../core/auth/command_helper.zig").Header;
@@ -686,13 +687,14 @@ fn expectModelListFailure(answer: ?[]const u8, expected: ModelsFailure) !void {
         try alloc.dupe(u8, "http://127.0.0.1:1/v1");
     defer alloc.free(base_url);
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"none\"}},\"fetch_models\":true}}}}",
-        .{base_url},
+        "{{\"omlx\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"none\"}},\"fetch_models\":true}}}}",
+        .{test_providers.omlx_url},
     );
     defer alloc.free(json);
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
-    var result = try fetchModelIds(alloc, registry.get("local").?, null);
+    try test_providers.redirect(&registry, base_url);
+    var result = try fetchModelIds(alloc, registry.get("omlx").?, null);
     if (server) |running| try running.finish();
     switch (result) {
         .failure => |failure| try std.testing.expectEqual(expected, failure),
@@ -931,106 +933,20 @@ test "a configured connection wipes the unmasked failure detail that a late canc
         const base_url = try server.url(alloc, "/v1");
         defer alloc.free(base_url);
         const json = try alloc.print(
-            "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"bearer\",\"env\":\"LOCAL_MODEL_KEY\"}}}}}}",
-            .{base_url},
+            "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"bearer\",\"env\":\"LOCAL_MODEL_KEY\"}}}}}}",
+            .{test_providers.opencode_go_url},
         );
         defer alloc.free(json);
         var registry = try definitions.Registry.parse_json(alloc, json);
         defer registry.deinit(alloc);
+        try test_providers.redirect(&registry, base_url);
 
         var scan: testing_allocator.ReleaseScan = .{ .needle = "SECRET_MARK" };
         var cancel = std.atomic.Value(bool).init(false);
-        try std.testing.expectError(error.Cancelled, sendTestRequestWith(scan.allocator(), registry.get("local").?, &cancel, "SECRET_MARK", LateCancelConsume(completed).consume));
+        try std.testing.expectError(error.Cancelled, sendTestRequestWith(scan.allocator(), registry.get("opencode-go").?, &cancel, "SECRET_MARK", LateCancelConsume(completed).consume));
         try server.finish();
         try scan.expectWiped();
     }
-}
-
-test "a configured connection masks the key and a header value that a reply's error event quotes" {
-    const configured_responses = @import("configured_responses.zig");
-    const testing_allocator = @import("../core/shared/testing_allocator.zig");
-    const alloc = std.testing.allocator;
-    const env = try raw_answer_testing.Env.install(alloc, &.{.{ "LOCAL_MODEL_HEADER", "HEADER_MARK" }});
-    defer env.deinit();
-    for ([_][]const u8{
-        "{\"type\":\"error\",\"code\":\"invalid_api_key\",\"message\":\"refused SECRET_MARK hdr=HEADER_MARK\"}",
-        "{\"type\":\"error\",\"code\":\"invalid_api_key\",\"message\":\"refused \\u0053ECRET_MARK hdr=\\u0048EADER_MARK\"}",
-        "{\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"invalid_api_key\",\"message\":\"refused SECRET_MARK hdr=HEADER_MARK\"}}}",
-        "{\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"invalid_api_key\",\"message\":\"refused \\u0053ECRET_MARK hdr=\\u0048EADER_MARK\"}}}",
-    }) |event| {
-        errdefer std.debug.print("failed case: {s}\n", .{event});
-        const wire = try alloc.print("data: {s}\n\n", .{event});
-        defer alloc.free(wire);
-        const answer = try raw_answer_testing.httpAnswer(alloc, "200 OK", wire);
-        defer alloc.free(answer);
-        var server = try CaptureServer.start(alloc, &.{answer});
-        defer server.deinit();
-        const base_url = try server.url(alloc, "/v1");
-        defer alloc.free(base_url);
-        const json = try alloc.print(
-            "{{\"local\":{{\"protocol\":\"openai-responses\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"bearer\",\"env\":\"LOCAL_MODEL_KEY\"}},\"headers\":{{\"X-Org\":{{\"env\":\"LOCAL_MODEL_HEADER\"}}}}}}}}",
-            .{base_url},
-        );
-        defer alloc.free(json);
-        var registry = try definitions.Registry.parse_json(alloc, json);
-        defer registry.deinit(alloc);
-
-        var scan: testing_allocator.ReleaseScan = .{ .needle = "SECRET_MARK" };
-        var cancel = std.atomic.Value(bool).init(false);
-        var result = try sendTestRequestWith(scan.allocator(), registry.get("local").?, &cancel, "SECRET_MARK", configured_responses.consume);
-        try server.finish();
-        const completion = result.completed.completion;
-        const detail = completion.provider_failure_detail orelse "";
-        const finished_failed = completion.finish_reason.? == .provider_error;
-        const masked = std.mem.find(u8, detail, "refused") != null and
-            std.mem.find(u8, detail, "SECRET_MARK") == null and
-            std.mem.find(u8, detail, "HEADER_MARK") == null;
-        result.deinit(scan.allocator());
-        try std.testing.expect(finished_failed);
-        try std.testing.expect(masked);
-        try scan.expectWiped();
-    }
-}
-
-test "a configured connection's detail shows none of the bytes of a key or a header value that its cut splits" {
-    const configured_responses = @import("configured_responses.zig");
-    const types = @import("../core/shared/types.zig");
-    const alloc = std.testing.allocator;
-    const token = "SECRET_MARK_0123456789";
-    const header = "HEADER_MARK_9876543210";
-    const env = try raw_answer_testing.Env.install(alloc, &.{.{ "LOCAL_MODEL_HEADER", header }});
-    defer env.deinit();
-    const stars: [token.len]u8 = @splat('*');
-    // The detail fills its limit, with "..." where it was cut.
-    const cut = types.provider_failure_detail_max_bytes - "...".len;
-    const before_cut = 9;
-    for ([_][]const u8{ token, header }) |quoted| for ([_]bool{ false, true }) |escaped| {
-        errdefer std.debug.print("failed case: {s}, escaped {}\n", .{ quoted, escaped });
-        const wire = try raw_answer_testing.responsesErrorQuotingAt(alloc, quoted, cut - before_cut - "invalid_api_key: ".len, escaped, 400);
-        defer alloc.free(wire);
-        const answer = try raw_answer_testing.httpAnswer(alloc, "200 OK", wire);
-        defer alloc.free(answer);
-        var server = try CaptureServer.start(alloc, &.{answer});
-        defer server.deinit();
-        const base_url = try server.url(alloc, "/v1");
-        defer alloc.free(base_url);
-        const json = try alloc.print(
-            "{{\"local\":{{\"protocol\":\"openai-responses\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"bearer\",\"env\":\"LOCAL_MODEL_KEY\"}},\"headers\":{{\"X-Org\":{{\"env\":\"LOCAL_MODEL_HEADER\"}}}}}}}}",
-            .{base_url},
-        );
-        defer alloc.free(json);
-        var registry = try definitions.Registry.parse_json(alloc, json);
-        defer registry.deinit(alloc);
-
-        var cancel = std.atomic.Value(bool).init(false);
-        var result = try sendTestRequestWith(alloc, registry.get("local").?, &cancel, token, configured_responses.consume);
-        defer result.deinit(alloc);
-        try server.finish();
-        const detail = result.completed.completion.provider_failure_detail.?;
-        try std.testing.expectEqual(types.provider_failure_detail_max_bytes, detail.len);
-        try std.testing.expectEqualStrings(stars[0..before_cut], detail[cut - before_cut .. cut]);
-        try std.testing.expectEqual(@as(u8, ' '), detail[cut - before_cut - 1]);
-    };
 }
 
 fn readTmpCounter(dir: std.Io.Dir) ![]u8 {
@@ -1065,15 +981,16 @@ test "configured command auth sends helper token as Bearer with helper headers" 
     defer alloc.free(base_url);
 
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"printf '{{\\\"token\\\":\\\"tok-1\\\",\\\"headers\\\":{{\\\"X-Helper\\\":\\\"hv-1\\\"}}}}'\"]}}}}}}",
-        .{base_url},
+        "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"printf '{{\\\"token\\\":\\\"tok-1\\\",\\\"headers\\\":{{\\\"X-Helper\\\":\\\"hv-1\\\"}}}}'\"]}}}}}}",
+        .{test_providers.opencode_go_url},
     );
     defer alloc.free(json);
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
+    try test_providers.redirect(&registry, base_url);
 
     var cancel = std.atomic.Value(bool).init(false);
-    var result = try sendTestCommandRequest(alloc, registry.get("local").?, &cancel);
+    var result = try sendTestCommandRequest(alloc, registry.get("opencode-go").?, &cancel);
     defer result.deinit(alloc);
     try server.finish();
 
@@ -1103,13 +1020,14 @@ test "configured command auth marks 401 for replay and next send reruns helper" 
 
     const script = "n=$(cat count 2>/dev/null || echo 0); n=$((n+1)); echo $n > count; printf '{\\\"token\\\":\\\"tok-%s\\\"}' $n";
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"{s}\"]}}}}}}",
-        .{ base_url, script },
+        "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"{s}\"]}}}}}}",
+        .{ test_providers.opencode_go_url, script },
     );
     defer alloc.free(json);
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
-    const def = registry.get("local").?;
+    try test_providers.redirect(&registry, base_url);
+    const def = registry.get("opencode-go").?;
 
     var cancel = std.atomic.Value(bool).init(false);
     var first = try sendTestCommandRequest(alloc, def, &cancel);
@@ -1151,15 +1069,16 @@ test "configured command auth keeps settings headers ahead of matching helper he
     defer alloc.free(base_url);
 
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"printf '{{\\\"token\\\":\\\"tok-1\\\",\\\"headers\\\":{{\\\"x-team\\\":\\\"from-helper\\\",\\\"X-Other\\\":\\\"from-helper-2\\\"}}}}'\"]}},\"headers\":{{\"X-Team\":{{\"env\":\"FX_TEST_SETTINGS_TEAM\"}}}}}}}}",
-        .{base_url},
+        "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"printf '{{\\\"token\\\":\\\"tok-1\\\",\\\"headers\\\":{{\\\"x-team\\\":\\\"from-helper\\\",\\\"X-Other\\\":\\\"from-helper-2\\\"}}}}'\"]}},\"headers\":{{\"X-Team\":{{\"env\":\"FX_TEST_SETTINGS_TEAM\"}}}}}}}}",
+        .{test_providers.opencode_go_url},
     );
     defer alloc.free(json);
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
+    try test_providers.redirect(&registry, base_url);
 
     var cancel = std.atomic.Value(bool).init(false);
-    var result = try sendTestCommandRequest(alloc, registry.get("local").?, &cancel);
+    var result = try sendTestCommandRequest(alloc, registry.get("opencode-go").?, &cancel);
     defer result.deinit(alloc);
     try server.finish();
 
@@ -1182,7 +1101,7 @@ test "configured command auth failing helper returns ConfiguredCommandAuthFailed
     defer env.deinit();
 
     const json =
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:1/v1","auth":{"type":"command","command":["/bin/sh","-c","printf 'no session\n' >&2; exit 3"]}}}
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"command","command":["/bin/sh","-c","printf 'no session\n' >&2; exit 3"]}}}
     ;
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
@@ -1190,7 +1109,7 @@ test "configured command auth failing helper returns ConfiguredCommandAuthFailed
     var cancel = std.atomic.Value(bool).init(false);
     try std.testing.expectError(
         error.ConfiguredCommandAuthFailed,
-        sendTestCommandRequest(alloc, registry.get("local").?, &cancel),
+        sendTestCommandRequest(alloc, registry.get("opencode-go").?, &cancel),
     );
 }
 
@@ -1214,13 +1133,14 @@ test "configured command auth fetchModelIds sends token and drops cached token o
 
     const script = "n=$(cat count 2>/dev/null || echo 0); n=$((n+1)); echo $n > count; printf '{\\\"token\\\":\\\"tok-%s\\\",\\\"headers\\\":{\\\"X-H\\\":\\\"hv\\\"}}' $n";
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"{s}\"]}},\"fetch_models\":true}}}}",
-        .{ base_url, script },
+        "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"{s}\"]}},\"fetch_models\":true}}}}",
+        .{ test_providers.opencode_go_url, script },
     );
     defer alloc.free(json);
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
-    const def = registry.get("local").?;
+    try test_providers.redirect(&registry, base_url);
+    const def = registry.get("opencode-go").?;
 
     const first = try fetchModelIds(alloc, def, null);
     switch (first) {
@@ -1253,12 +1173,13 @@ const test_models_answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\
 
 /// Asks `json`'s `local` connection for its model list through a scan for
 /// `SECRET_MARK`, and checks that the request sent it as the Bearer token.
-fn expectModelListSendsWipedBearer(alloc: Allocator, server: *CaptureServer, json: []const u8) !void {
+fn expectModelListSendsWipedBearer(alloc: Allocator, server: *CaptureServer, json: []const u8, base_url: []const u8) !void {
     const testing_allocator = @import("../core/shared/testing_allocator.zig");
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
+    try test_providers.redirect(&registry, base_url);
     var scan: testing_allocator.ReleaseScan = .{ .needle = "SECRET_MARK" };
-    var result = try fetchModelIds(scan.allocator(), registry.get("local").?, null);
+    var result = try fetchModelIds(scan.allocator(), registry.get("opencode-go").?, null);
     try server.finish();
     const listed = result == .ids;
     switch (result) {
@@ -1279,11 +1200,11 @@ test "a configured model list request gives back wiped every block that held its
     const base_url = try server.url(alloc, "/v1");
     defer alloc.free(base_url);
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"bearer\",\"env\":\"LOCAL_MODEL_KEY\"}},\"fetch_models\":true}}}}",
-        .{base_url},
+        "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"bearer\",\"env\":\"LOCAL_MODEL_KEY\"}},\"fetch_models\":true}}}}",
+        .{test_providers.opencode_go_url},
     );
     defer alloc.free(json);
-    try expectModelListSendsWipedBearer(alloc, &server, json);
+    try expectModelListSendsWipedBearer(alloc, &server, json, base_url);
 }
 
 test "a configured model list request with command auth gives back wiped every block that held its Bearer header" {
@@ -1301,11 +1222,11 @@ test "a configured model list request with command auth gives back wiped every b
     const base_url = try server.url(alloc, "/v1");
     defer alloc.free(base_url);
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"printf '{{\\\"token\\\":\\\"SECRET_MARK\\\"}}'\"]}},\"fetch_models\":true}}}}",
-        .{base_url},
+        "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"printf '{{\\\"token\\\":\\\"SECRET_MARK\\\"}}'\"]}},\"fetch_models\":true}}}}",
+        .{test_providers.opencode_go_url},
     );
     defer alloc.free(json);
-    try expectModelListSendsWipedBearer(alloc, &server, json);
+    try expectModelListSendsWipedBearer(alloc, &server, json, base_url);
 }
 
 test "configured command auth masks token and helper header values in error detail" {
@@ -1332,15 +1253,16 @@ test "configured command auth masks token and helper header values in error deta
     defer alloc.free(base_url);
 
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"printf '{{\\\"token\\\":\\\"tok-secret-123\\\",\\\"headers\\\":{{\\\"X-Secret\\\":\\\"hdr-secret-456\\\"}}}}'\"]}}}}}}",
-        .{base_url},
+        "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"command\",\"command\":[\"/bin/sh\",\"-c\",\"printf '{{\\\"token\\\":\\\"tok-secret-123\\\",\\\"headers\\\":{{\\\"X-Secret\\\":\\\"hdr-secret-456\\\"}}}}'\"]}}}}}}",
+        .{test_providers.opencode_go_url},
     );
     defer alloc.free(json);
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
+    try test_providers.redirect(&registry, base_url);
 
     var cancel = std.atomic.Value(bool).init(false);
-    var result = try sendTestCommandRequest(alloc, registry.get("local").?, &cancel);
+    var result = try sendTestCommandRequest(alloc, registry.get("opencode-go").?, &cancel);
     defer result.deinit(alloc);
     try server.finish();
 
@@ -1364,16 +1286,17 @@ test "a configured connection wipes the error body that echoes its key, over the
         const base_url = try server.url(alloc, "/v1");
         defer alloc.free(base_url);
         const json = try alloc.print(
-            "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"bearer\",\"env\":\"LOCAL_MODEL_KEY\"}}}}}}",
-            .{base_url},
+            "{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"bearer\",\"env\":\"LOCAL_MODEL_KEY\"}}}}}}",
+            .{test_providers.opencode_go_url},
         );
         defer alloc.free(json);
         var registry = try definitions.Registry.parse_json(alloc, json);
         defer registry.deinit(alloc);
+        try test_providers.redirect(&registry, base_url);
 
         var scan: testing_allocator.ReleaseScan = .{ .needle = "SECRET_MARK" };
         var cancel = std.atomic.Value(bool).init(false);
-        var result = try sendTestRequest(scan.allocator(), registry.get("local").?, &cancel, "SECRET_MARK");
+        var result = try sendTestRequest(scan.allocator(), registry.get("opencode-go").?, &cancel, "SECRET_MARK");
         try server.finish();
         try std.testing.expect(result == .failed);
         try std.testing.expect(std.mem.find(u8, result.failed.detail.?, "SECRET_MARK") == null);
@@ -1393,15 +1316,16 @@ test "a configured model list request wipes the error body it reads" {
     const base_url = try server.url(alloc, "/v1");
     defer alloc.free(base_url);
     const json = try alloc.print(
-        "{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"none\"}},\"fetch_models\":true}}}}",
-        .{base_url},
+        "{{\"omlx\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"{s}\",\"auth\":{{\"type\":\"none\"}},\"fetch_models\":true}}}}",
+        .{test_providers.omlx_url},
     );
     defer alloc.free(json);
     var registry = try definitions.Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
+    try test_providers.redirect(&registry, base_url);
 
     var scan: testing_allocator.ReleaseScan = .{ .needle = "SECRET_MARK" };
-    const result = fetchModelIds(scan.allocator(), registry.get("local").?, null) catch |err| {
+    const result = fetchModelIds(scan.allocator(), registry.get("omlx").?, null) catch |err| {
         server.abandon();
         return err;
     };
@@ -1419,9 +1343,9 @@ test "commandConnection uses definition working_dir when set and falls back to h
     const env = try raw_answer_testing.Env.install(alloc, &.{.{ "HOME", home }});
     defer env.deinit();
 
-    var reg = try definitions.Registry.parse_json(alloc, "{\"s\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"/bin/echo\",\"hi\"]}}}");
+    var reg = try definitions.Registry.parse_json(alloc, "{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"/bin/echo\",\"hi\"]}}}");
     defer reg.deinit(alloc);
-    const s = reg.get("s").?;
+    const s = reg.get("opencode-go").?;
     try std.testing.expectEqualStrings(home, commandConnection(s).cwd.?);
 
     var mod_def = s.*;

@@ -168,14 +168,14 @@ pub fn project_replay(alloc: Allocator, replay: ?types.ProviderReplay, calls: []
 test "chat completions adapter binds replay to endpoint authority and wires projection" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}}}
     );
     defer registry.deinit(alloc);
     var changed_registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:5678/v1","auth":{"type":"none"}}}
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}}}
     );
     defer changed_registry.deinit(alloc);
-    const definition = registry.get("local").?;
+    const definition = registry.get("omlx").?;
     const adapter = bundle(definition).agent_stream.?;
     // A custom connection names models its own way; the model, not the protocol, says who made it.
     try std.testing.expect(adapter.fromOpenAIOrAnthropic("claude-opus-4-6"));
@@ -198,7 +198,7 @@ test "chat completions adapter binds replay to endpoint authority and wires proj
     const matching = try adapter.build_request_fn.?(adapter.context, alloc, request);
     defer alloc.free(matching);
     try std.testing.expect(std.mem.find(u8, matching, "reasoning_details") != null);
-    const other = bundle(changed_registry.get("local").?).agent_stream.?;
+    const other = bundle(changed_registry.get("opencode-go").?).agent_stream.?;
     const stripped = try other.build_request_fn.?(other.context, alloc, request);
     defer alloc.free(stripped);
     try std.testing.expect(std.mem.find(u8, stripped, "reasoning_details") == null);
@@ -349,19 +349,19 @@ fn append_entry(alloc: Allocator, entries: *std.ArrayList(catalog.ModelCatalogEn
 test "configured connections never claim an authoritative model catalog" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"},"fetch_models":true}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"fetch_models":true}}
     );
     defer registry.deinit(alloc);
-    try std.testing.expect(!bundle(registry.get("local").?).capabilities.authoritative_model_catalog);
+    try std.testing.expect(!bundle(registry.get("omlx").?).capabilities.authoritative_model_catalog);
 }
 
 test "configured capability lookup matches catalog projection and preserves unknowns" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"},"model_metadata":{"small":{"context_window":8192,"max_output_tokens":512,"supports_tool_use":true,"supports_vision":true},"large":{"context_window":32768,"max_output_tokens":1024,"supports_tool_use":false},"partial":{"max_output_tokens":128},"unknown":{}}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"model_metadata":{"small":{"context_window":8192,"max_output_tokens":512,"supports_tool_use":true,"supports_vision":true},"large":{"context_window":32768,"max_output_tokens":1024,"supports_tool_use":false},"partial":{"max_output_tokens":128},"unknown":{}}}}
     );
     defer registry.deinit(alloc);
-    const provider = bundle(registry.get("local").?).model_catalog.?;
+    const provider = bundle(registry.get("omlx").?).model_catalog.?;
     var fetched = try provider.fetch(alloc, .{ .endpoint = "unused" });
     defer catalog.freeModelCatalog(alloc, &fetched.catalog);
     for (fetched.catalog.items) |entry| {
@@ -384,10 +384,10 @@ test "configured capability lookup matches catalog projection and preserves unkn
 test "a declared-only model catalog lists the declared models in order and stops on cancel" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"https://models.example/v1","auth":{"type":"none"},"model_metadata":{"first":{"context_window":8192},"second":{"context_window":32768}}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"model_metadata":{"first":{"context_window":8192},"second":{"context_window":32768}}}}
     );
     defer registry.deinit(alloc);
-    const provider = declared_model_catalog_provider(registry.get("local").?);
+    const provider = declared_model_catalog_provider(registry.get("omlx").?);
     var listed = try provider.fetch(alloc, .{ .endpoint = "unused" });
     defer catalog.freeModelCatalog(alloc, &listed.catalog);
     try std.testing.expectEqual(@as(usize, 2), listed.catalog.items.len);
@@ -448,10 +448,10 @@ fn build_review(raw: *anyopaque, alloc: Allocator, model: []const u8, _: []const
 test "chat completions review request sends only the instruction and the user context" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}}}
     );
     defer registry.deinit(alloc);
-    var state = Review{ .definition = registry.get("local").?, .input = .{} };
+    var state = Review{ .definition = registry.get("omlx").?, .input = .{} };
     var cancel = std.atomic.Value(bool).init(false);
     const deadline = std.Io.Clock.Timestamp.fromNow(io.getIo(), .{ .clock = .awake, .raw = .fromMilliseconds(1000) });
     const instructions = [_]types.ChatMessage{.{ .role = .system, .content = "Review the pending action." }};
@@ -587,9 +587,9 @@ test "eb03: ChatMessage.input_id leaves configured protocol request bodies byte-
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
         \\{
-        \\  "chat": {"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"}},
-        \\  "resp": {"protocol":"openai-responses","base_url":"http://localhost:1234/v1","auth":{"type":"none"}},
-        \\  "anth": {"protocol":"anthropic-messages","base_url":"http://localhost:1234/v1","auth":{"type":"none"}}
+        \\  "omlx": {"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}},
+        \\  "opencode-go": {"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}},
+        \\  "openrouter": {"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"none"}}
         \\}
     );
     defer registry.deinit(alloc);
@@ -606,7 +606,7 @@ test "eb03: ChatMessage.input_id leaves configured protocol request bodies byte-
     with_id[0].input_id = 42;
     with_id[3].input_id = 43;
 
-    for ([_][]const u8{ "chat", "resp", "anth" }) |name| {
+    for ([_][]const u8{ "omlx", "opencode-go", "openrouter" }) |name| {
         const definition = registry.get(name).?;
         const body_without = try build_for(definition, alloc, .{
             .model = "model",

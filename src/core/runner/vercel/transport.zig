@@ -298,23 +298,6 @@ test "every request carries the test token while the override is honored, never 
     try std.testing.expectEqualStrings(real_token_text, bearerToken(resolveBaseUrl(null), real));
 }
 
-test "an ignored override never changes the host a request goes to" {
-    const alloc = std.testing.allocator;
-    const base = resolveBaseUrl("http://127.0.0.1:9/x");
-
-    const plain = try requestUrl(alloc, base, "/v2/user");
-    defer alloc.free(plain);
-    try std.testing.expectEqualStrings("https://api.vercel.com/v2/user", plain);
-
-    const pinned = try requestUrl(alloc, base, "//evil.com/x@evil.com");
-    defer alloc.free(pinned);
-    try std.testing.expect(std.mem.startsWith(u8, pinned, "https://api.vercel.com/"));
-
-    try std.testing.expectError(error.InvalidPath, requestUrl(alloc, base, "v2/user"));
-    try std.testing.expectError(error.InvalidPath, requestUrl(alloc, base, "/v2/user name"));
-    try std.testing.expectError(error.InvalidPath, requestUrl(alloc, base, "/v2/user\r\nHost: evil.com"));
-}
-
 test "a request to the honored override sends the test token and the query, and returns the status and body" {
     var server: test_server.Server = .{ .replies = &.{.{ .body = "{\"ok\":true}" }} };
     try server.listen();

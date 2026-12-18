@@ -20,6 +20,7 @@ const stream_provider = @import("../agent/stream_provider.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
+const test_providers = @import("../shared/test_providers.zig");
 
 pub const tool_name = "permission_decision";
 const max_rationale_bytes: usize = 240;
@@ -1308,12 +1309,12 @@ test "a completed review records its usage with provider source and receipt" {
             .pending_assistant = .{ .role = .assistant },
             .target_call_id = "call_review",
             .origin = .root,
-            .credential = .{ .direct = .{ .source = .chatgpt_subscription } },
+            .credential = .{ .direct = .{ .source = .configured } },
         },
         .targets = &.{},
         .action = .{ .tool = .{ .tool_name = "read_file", .arguments_json = "{}" } },
         .usage_sink = .{ .context = &sink, .record_fn = ReplySink.record },
-        .provider = .codex,
+        .provider = test_providers.omlx,
     };
     recordReviewUsage(request, .{
         .generation_id = "gen_review",
@@ -1321,8 +1322,8 @@ test "a completed review records its usage with provider source and receipt" {
     });
     const reply = sink.reply orelse return error.TestExpectedReviewUsage;
     const source = reply.source orelse return error.TestExpectedReviewSource;
-    try std.testing.expectEqualStrings("codex", source.provider);
-    try std.testing.expectEqual(@as(?session_usage.Billing, .subscription), source.billing);
+    try std.testing.expectEqualStrings("omlx", source.provider);
+    try std.testing.expectEqual(@as(?session_usage.Billing, null), source.billing);
     try std.testing.expectEqualStrings("gen_review", source.request_id.?);
     try std.testing.expectEqual(@as(?u64, 31), reply.usage.input_tokens);
     try std.testing.expectEqual(@as(?u64, 7), reply.usage.output_tokens);
@@ -3068,12 +3069,12 @@ test "automatic reviewer classifier routes through the registered provider" {
     };
 
     var state = State{};
-    const classifier = Classifier.withProvider(.gateway, .{
+    const classifier = Classifier.withProvider(test_providers.omlx, .{
         .context = @ptrCast(&state),
         .review_fn = State.review,
     }, .{
         .credential = "test-key",
-        .credential_source = .ai_gateway_api_key,
+        .credential_source = .configured,
         .tenant = "team_1",
         .endpoint = "https://example.test/chat",
     });
@@ -3120,23 +3121,20 @@ test "a classifier never hands its reviewer a sign-in the reviewer's provider do
     defer trace.finish();
 
     var reviewer = CountingReviewer{};
-    const mismatched = Classifier.withProvider(.gateway, reviewer.provider(), .{
-        .credential = "tok_test_chatgpt",
-        .credential_source = .chatgpt_subscription,
+    const mismatched = Classifier.withProvider(test_providers.omlx, reviewer.provider(), .{
+        .credential = "tok_test_stored",
+        .credential_source = .stored_key,
     });
     try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, try mismatched.review(alloc, signInTestRequest()));
     try std.testing.expectEqual(@as(usize, 0), reviewer.calls);
 
-    // Each sign-in the provider takes still reaches its reviewer: its own,
-    // one the host manages, and a custom connection's, with or without a key.
-    var registry = try @import("../config/configured_provider.zig").Registry.parse_json(alloc, "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1\",\"auth\":{\"type\":\"none\"}}}");
+    // The sign-in the provider takes still reaches its reviewer, with or without a key.
+    var registry = try @import("../config/configured_provider.zig").Registry.parse_json(alloc, "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}");
     defer registry.deinit(alloc);
-    const keyless = try model_provider.parse("local").?.bind(registry);
+    const keyless = try model_provider.parse("omlx").?.bind(registry);
     const accepted = [_]struct { owner: model_provider.ProviderId, input: ProviderInput }{
-        .{ .owner = .gateway, .input = .{ .credential = "tok_test_123", .credential_source = .ai_gateway_api_key } },
-        .{ .owner = .gateway, .input = .{ .credential_source = .host_managed } },
-        .{ .owner = .codex, .input = .{ .credential = "tok_test_chatgpt", .credential_source = .chatgpt_subscription } },
         .{ .owner = keyless, .input = .{ .credential_source = .configured } },
+        .{ .owner = keyless, .input = .{ .credential = "tok_test_123", .credential_source = .configured } },
     };
     for (accepted, 1..) |case, expected_calls| {
         const outcome = try Classifier.withProvider(case.owner, reviewer.provider(), case.input).review(alloc, signInTestRequest());
@@ -3148,16 +3146,8 @@ test "a classifier never hands its reviewer a sign-in the reviewer's provider do
     // kind only.
     const text = try trace.readAll();
     defer alloc.free(text);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "event=auto_review_refused reason=sign_in_not_for_provider source=chatgpt_subscription"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "event=auto_review_refused reason=sign_in_not_for_provider source=stored_key"));
     try std.testing.expect(std.mem.find(u8, text, "tok_test") == null);
-}
-
-test "a reviewer refuses at its own entry a sign-in its provider does not take" {
-    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.gateway, .chatgpt_subscription).?);
-    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.grok, .chatgpt_subscription).?);
-    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.gateway, null).?);
-    try std.testing.expect(refusedSignIn(.gateway, .fx_login) == null);
-    try std.testing.expect(refusedSignIn(.codex, .host_managed) == null);
 }
 
 test "automatic review policy matches the tested provider-neutral artifact" {

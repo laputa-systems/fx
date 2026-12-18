@@ -527,7 +527,7 @@ inline fn packWords(comptime t: CompiledTemplate, args: anytype) [t.word_count]u
                 wi += 2;
             },
             .enum_tag => {
-                const s: []const u8 = "?";
+                const s: []const u8 = fleet_profile.tagName(val);
                 words[wi] = @intFromPtr(s.ptr);
                 words[wi + 1] = s.len;
                 wi += 2;

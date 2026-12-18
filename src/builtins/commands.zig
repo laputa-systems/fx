@@ -856,11 +856,20 @@ const top_level_flags_src = [_]TopLevelFlag{
     },
 };
 
+const fleet_excluded_flags = [_][]const u8{ "--provider-order", "--provider-strict", "--no-provider-strict", "--ultrafast", "--no-ultrafast" };
+
+fn fleetExcludedFlag(usage: []const u8) bool {
+    for (fleet_excluded_flags) |prefix| {
+        if (std.mem.startsWith(u8, usage, prefix)) return true;
+    }
+    return false;
+}
+
 fn fleetFlags(comptime input: []const TopLevelFlag) []const TopLevelFlag {
     @setEvalBranchQuota(10000);
     comptime var list: []const TopLevelFlag = &.{};
     inline for (input) |flag| {
-        if ((std.mem.startsWith(u8, flag.usage, "--provider-order") or std.mem.startsWith(u8, flag.usage, "--provider-strict") or std.mem.startsWith(u8, flag.usage, "--ultrafast"))) continue;
+        if (fleetExcludedFlag(flag.usage)) continue;
         list = list ++ [_]TopLevelFlag{flag};
     }
     return list;
@@ -1185,9 +1194,6 @@ test "built-in slash registry resolves primary commands and aliases" {
     const image = slash_registry.lookup("/img") orelse return error.TestExpectedEqual;
     try std.testing.expectEqual(SlashKind.image, image.kind);
 
-    const usage = slash_registry.lookup("/usage") orelse return error.TestExpectedEqual;
-    try std.testing.expectEqual(SlashKind.usage, usage.kind);
-
     const trust = slash_registry.lookup("/trust") orelse return error.TestExpectedEqual;
     try std.testing.expectEqual(SlashKind.trust, trust.kind);
 
@@ -1197,9 +1203,6 @@ test "built-in slash registry resolves primary commands and aliases" {
 
     const model = command_specs.matchedSlashPrefix(slash_registry, "/model\tmodel-id", .model) orelse return error.TestExpectedEqual;
     try std.testing.expectEqualStrings("/model", model);
-
-    const credits = slash_registry.lookup("/credits") orelse return error.TestExpectedEqual;
-    try std.testing.expect(credits.requires_prompt_credential);
 
     const model_command = slash_registry.lookup("/model") orelse return error.TestExpectedEqual;
     try std.testing.expect(!model_command.requires_prompt_credential);
@@ -1257,7 +1260,7 @@ test "every launch flag appears in fx --help" {
     const cli_flags = @import("../core/cli/cli_flags.zig");
     outer: for (0..launch_options.len()) |i| {
         const name = cli_flags.flagName(launch_options.flag(i));
-        if (std.mem.eql(u8, name, "--yolo")) continue;
+        if (std.mem.eql(u8, name, "--yolo") or fleetExcludedFlag(name)) continue;
         for (top_level_registry.flags) |flag| {
             var parts = std.mem.splitSequence(u8, flag.usage.slice(top_level_registry.blob), ", ");
             while (parts.next()) |part| {
