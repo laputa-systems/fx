@@ -374,6 +374,8 @@ pub const StatuslineItems = struct {
     git_branch: ?[]const u8 = null,
     context_used: u64 = 0,
     context_total: ?u32 = null,
+    usage: types.Usage = .{},
+    latest_cache_hit_tenths: ?u16 = null,
     session_title: ?[]const u8 = null,
     routed_model: ?[]const u8 = null,
 };
@@ -447,6 +449,47 @@ fn appendStatusSegment(out: []u8, end: *usize, segment: []const u8) void {
 }
 
 const statusline_separator = " · ";
+
+/// Keep a metric intact or leave it out; a truncated cache percentage
+/// looks like a different value. Existing identity clipping uses the
+/// remaining visible cells.
+fn appendStatusMetric(out: []u8, end: *usize, limit: usize, segment: []const u8) void {
+    const separator_width: usize = if (end.* > 0) display_width.visibleWidth(statusline_separator) else 0;
+    if (display_width.visibleWidthIgnoringAnsi(out[0..end.*]) + separator_width +
+        display_width.visibleWidth(segment) > limit) return;
+    appendStatusSegment(out, end, segment);
+}
+
+fn appendUsageCount(out: []u8, end: *usize, limit: usize, label: []const u8, count: ?u64) void {
+    const n = count orelse return;
+    var buf: [48]u8 = undefined;
+    const segment = if (n < 1000)
+        std.mem.print(&buf, "{s}{d}", .{ label, n })
+    else if (n < 10000)
+        std.mem.print(&buf, "{s}{d}.{d}k", .{ label, n / 1000, (n / 100) % 10 })
+    else if (n < 1000000)
+        std.mem.print(&buf, "{s}{d}k", .{ label, n / 1000 })
+    else
+        std.mem.print(&buf, "{s}{d}.{d}M", .{ label, n / 1000000, (n / 100000) % 10 });
+    appendStatusMetric(out, end, limit, segment catch return);
+}
+
+fn appendSessionUsage(out: []u8, end: *usize, limit: usize, items: StatuslineItems) void {
+    if (items.latest_cache_hit_tenths) |hit| {
+        var buf: [24]u8 = undefined;
+        const segment = std.mem.print(&buf, "CH{d}.{d}%", .{ hit / 10, hit % 10 }) catch return;
+        appendStatusMetric(out, end, limit, segment);
+    } else if (items.usage.input_tokens != null) {
+        appendStatusMetric(out, end, limit, "CH?");
+    }
+    // FX input includes cache reads and writes. Label it as total reported
+    // input rather than Pi's disjoint uncached input. Nullable counts are
+    // omitted, not rendered as fabricated zeroes.
+    appendUsageCount(out, end, limit, "in", items.usage.input_tokens);
+    appendUsageCount(out, end, limit, "↓", items.usage.output_tokens);
+    appendUsageCount(out, end, limit, "R", items.usage.cache_read_tokens);
+    appendUsageCount(out, end, limit, "W", items.usage.cache_write_tokens);
+}
 
 fn leadingPermissionModeFits(
     limit: usize,
@@ -610,6 +653,7 @@ fn appendSessionStatusSegments(
             appendStatusSegment(out, end, std.mem.print(&ctx_buf, "{d}k", .{used_k}) catch "");
         }
     }
+    appendSessionUsage(out, end, status_limit, statusline);
     appendWorkspaceIdentity(out, end, status_limit, statusline);
 }
 
@@ -1645,4 +1689,30 @@ test "buildSessionStatusLine cuts at the Ultrafast marker without leaving its co
         try grid.feed(line);
         try std.testing.expect(grid.current_style.fg.eql(case.fg));
     }
+}
+
+test "statusline shows latest cache hit and reported session totals" {
+    var buf: [256]u8 = undefined;
+    const items: StatuslineItems = .{
+        .context_used = 43_000,
+        .context_total = 1_000_000,
+        .usage = .{ .input_tokens = 100_000, .output_tokens = 2000, .cache_read_tokens = 99_000, .cache_write_tokens = 0 },
+        .latest_cache_hit_tenths = 996,
+    };
+    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, items, 120, &buf);
+    try std.testing.expectEqualStrings("ask · gpt-5 · 43k/1000k 4% · CH99.6% · in100k · ↓2.0k · R99k · W0", line);
+    const narrow = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, items, 40, &buf);
+    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(narrow) <= 40);
+    try std.testing.expect(std.mem.find(u8, narrow, "CH99.6%") != null);
+}
+
+test "statusline distinguishes missing cache data from a zero hit" {
+    var buf: [128]u8 = undefined;
+    var items: StatuslineItems = .{ .usage = .{ .input_tokens = 10 } };
+    const unknown = buildSessionStatusLine("openai/gpt-5", .auto, false, items, 80, &buf);
+    try std.testing.expectEqualStrings("gpt-5 · CH? · in10", unknown);
+    items.latest_cache_hit_tenths = 0;
+    items.usage.cache_read_tokens = 0;
+    const cold = buildSessionStatusLine("openai/gpt-5", .auto, false, items, 80, &buf);
+    try std.testing.expectEqualStrings("gpt-5 · CH0.0% · in10 · R0", cold);
 }

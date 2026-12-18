@@ -4130,6 +4130,7 @@ pub fn Runtime(comptime App: type) type {
         /// session the agent starts or resumes shows none until its own reply.
         fn forgetRoutedModel(agent: *AppAgent) void {
             if (comptime agents.hasAgentField(App, "routed_model")) agent.routed_model = .{};
+            if (comptime agents.hasAgentField(App, "latest_cache_hit_encoded")) agents.storeTotal(&agent.latest_cache_hit_encoded, 0);
         }
 
         /// The agent's conversation, preferences, and totals from a resumed

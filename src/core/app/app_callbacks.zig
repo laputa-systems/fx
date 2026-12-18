@@ -1917,6 +1917,10 @@ pub fn Bindings(comptime App: type) type {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             if (usage.input_tokens) |input| agents.storeTotal(&agent.total_input_tokens, input);
             if (usage.output_tokens) |output| agents.storeTotal(&agent.total_output_tokens, output);
+            if (comptime agents.hasAgentField(App, "latest_cache_hit_encoded")) {
+                const encoded: u64 = if (usage.cacheHitTenths()) |hit| @as(u64, hit) + 1 else 0;
+                agents.storeTotal(&agent.latest_cache_hit_encoded, encoded);
+            }
         }
 
         fn agentReportInnerToolUsage(ctx: *anyopaque, tool_name: []const u8, usage: types.ToolUsage) void {

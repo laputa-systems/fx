@@ -59,6 +59,15 @@ pub const Usage = struct {
     cache_write_tokens: ?u64 = null,
     reasoning_tokens: ?u64 = null,
 
+    /// Latest request's cache hit percentage in tenths (not a session
+    /// average). Cached input is a subset of input; writes are not hits.
+    pub fn cacheHitTenths(self: Usage) ?u16 {
+        const input = self.input_tokens orelse return null;
+        const read = self.cache_read_tokens orelse return null;
+        if (input == 0 or read > input) return null;
+        return @as(u16, @intCast((@as(u128, read) * 1000 + input / 2) / input));
+    }
+
     /// Adds each count `other` reports, saturating at the maximum. A count
     /// neither side reports stays null.
     pub fn add(self: *Usage, other: Usage) void {
@@ -987,4 +996,14 @@ test "the session usage fuzz corpus fits its buffer" {
 
 test {
     _ = decimal;
+}
+
+test "latest cache hit uses inclusive prompt input and preserves unknown" {
+    const warm: Usage = .{ .input_tokens = 1000, .cache_read_tokens = 996, .cache_write_tokens = 4 };
+    try std.testing.expectEqual(@as(?u16, 996), warm.cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, 0), (Usage{ .input_tokens = 10, .cache_read_tokens = 0 }).cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, null), (Usage{ .input_tokens = 10 }).cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, null), (Usage{ .input_tokens = 0, .cache_read_tokens = 0 }).cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, null), (Usage{ .input_tokens = 10, .cache_read_tokens = 11 }).cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, 1000), (Usage{ .input_tokens = std.math.maxInt(u64), .cache_read_tokens = std.math.maxInt(u64) }).cacheHitTenths());
 }

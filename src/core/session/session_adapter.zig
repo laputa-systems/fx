@@ -5418,6 +5418,20 @@ pub const Session = struct {
         self.usage = total;
     }
 
+    /// Read the same totals the receipt ledger writes. Cache the initial
+    /// durable read (including an empty session); subsequent reads copy only
+    /// the in-memory value. The session mutex also guards recordUsage.
+    pub fn usageSnapshot(self: *Session) !types.Usage {
+        self.mutex.lockUncancelable(io_mod.getIo());
+        defer self.mutex.unlock(io_mod.getIo());
+        if (self.usage) |value| return value;
+        var scratch = std.heap.ArenaAllocator.init(self.alloc);
+        defer scratch.deinit();
+        const value = try self.savedUsage(scratch.allocator());
+        self.usage = value;
+        return value;
+    }
+
     /// The providers record the log's newest `set usage` holds, now owned
     /// by the session. A value with none starts an empty ledger, so the
     /// totals it already holds stay unattributed (D121).

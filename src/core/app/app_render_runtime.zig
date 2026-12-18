@@ -1349,6 +1349,17 @@ pub fn Runtime(comptime App: type) type {
                 items.context_used = agents.loadTotal(&agent.total_input_tokens);
                 items.context_total = visible_capabilities.context_window;
             }
+            if (comptime agents.hasAgentField(App, "latest_cache_hit_encoded")) {
+                const encoded = agents.loadTotal(&agent.latest_cache_hit_encoded);
+                if (encoded > 0) items.latest_cache_hit_tenths = @intCast(encoded - 1);
+            }
+            if (comptime agents.hasAgentField(App, "session_persistence")) {
+                if (comptime @hasField(@TypeOf(agent.session_persistence), "v2")) {
+                    if (agent.session_persistence.v2) |session| {
+                        items.usage = session.usageSnapshot() catch .{};
+                    }
+                }
+            }
             if (comptime @hasField(App, "statusline_session")) {
                 if (app.statusline_session) {
                     items.session_title = app_session_runtime.Runtime(App).cachedSessionTitle(agent);
