@@ -15,7 +15,6 @@ const host_target = @import("../hosts/target.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
 const credentials = @import("../auth/credentials.zig");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
-const oauth_session = @import("../auth/oauth_session.zig");
 const oauth_transport = @import("../auth/oauth_transport.zig");
 const host_api = @import("../hosts/host.zig");
 const model_provider = @import("../config/model_provider.zig");
@@ -28,7 +27,6 @@ const types = @import("../shared/types.zig");
 
 const Allocator = std.mem.Allocator;
 
-const vercel_api_origin = if (fleet_profile.enabled) "" else "https://api.vercel.com";
 /// Test-only: a file holding the current time in milliseconds, so the E2E
 /// driver can move `/usage`'s clock. Unset in normal use.
 const clock_file_env = "FX_TEST_USAGE_CLOCK_FILE";
@@ -314,28 +312,18 @@ fn providerId(provider: usage.Provider) model_provider.ProviderId {
     };
 }
 
-const chatgpt_origin = if (fleet_profile.enabled) "" else "https://chatgpt.com";
-
 /// `https://chatgpt.com`, or a loopback origin set by E2E tests.
 fn chatgptOrigin() []const u8 {
-    if (comptime fleet_profile.enabled) return "";
-    const override = io_mod.getenv("FX_TEST_CHATGPT_ORIGIN") orelse return chatgpt_origin;
-    return if (client.isLoopbackHttpUrl(override)) override else chatgpt_origin;
+    return "";
 }
-
-const grok_origin = if (fleet_profile.enabled) "" else "https://cli-chat-proxy.grok.com/v1";
 
 /// The Grok CLI proxy, or a loopback origin set by E2E tests.
 fn grokOrigin() []const u8 {
-    if (comptime fleet_profile.enabled) return "";
-    const override = io_mod.getenv("FX_TEST_GROK_ORIGIN") orelse return grok_origin;
-    return if (client.isLoopbackHttpUrl(override)) override else grok_origin;
+    return "";
 }
 
 fn vercelApiOrigin() []const u8 {
-    if (comptime fleet_profile.enabled) return "";
-    const issuer = oauth_session.configuredIssuerUrl() catch return vercel_api_origin;
-    return if (oauth_session.isLoopbackE2EIssuer(issuer)) issuer else vercel_api_origin;
+    return "";
 }
 
 fn fetch(

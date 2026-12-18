@@ -50,7 +50,7 @@ const ProgressFn = web_search_contract.ProgressFn;
 
 pub const default_model = "google/gemini-4-neon";
 pub const title_model = "openai/gpt-5.6-luna";
-pub const default_chat_url = if (fleet_profile.enabled) "" else "https://ai-gateway.vercel.sh/v4/ai/language-model";
+pub const default_chat_url = "";
 pub const models_path = "/coding-agent/v1/models";
 const credits_path = "/coding-agent/v1/credits";
 pub const retry_count: usize = 3;

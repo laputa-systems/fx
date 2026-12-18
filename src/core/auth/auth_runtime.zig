@@ -6,13 +6,9 @@ const auth_transition = @import("auth_transition.zig");
 const credentials = @import("credentials.zig");
 const fleet_profile = @import("../config/fleet_profile.zig");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
-const chatgpt_oauth = @import("chatgpt_oauth.zig");
 const gemini_api_key = @import("gemini_api_key.zig");
-const google_oauth = @import("google_oauth.zig");
-const grok_oauth = @import("grok_oauth.zig");
 const host = @import("../hosts/host.zig");
 const host_target = @import("../hosts/target.zig");
-const native_keychain = @import("../hosts/native_keychain.zig");
 const login_flow = @import("login_flow.zig");
 const sign_in_trace = @import("sign_in_trace.zig");
 const team_readiness = @import("../team_readiness/team_readiness.zig");
@@ -36,7 +32,6 @@ const configured_provider = @import("../config/configured_provider.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const fuzzy_match = @import("../shared/fuzzy_match.zig");
 const io_mod = @import("../shared/io.zig");
-const store_file = @import("store.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
 
@@ -336,47 +331,14 @@ fn resetRequestPathCredentialVerification() void {
 /// as it is (`oauth.rejectedLoginRotates`). With `.stored` a saved login that
 /// still holds it is returned as none.
 pub fn refreshCredentialForAccount(
-    transport: oauth_transport.Provider,
-    alloc: Allocator,
-    source: credentials.Source,
-    mode: CredentialRefreshMode,
-    expected_account_id: ?[]const u8,
-    rejected_token: ?[]const u8,
+    _: oauth_transport.Provider,
+    _: Allocator,
+    _: credentials.Source,
+    _: CredentialRefreshMode,
+    _: ?[]const u8,
+    _: ?[]const u8,
 ) !?credentials.Credential {
-    if (comptime fleet_profile.enabled) return null;
-    if (!credentials.sourceRenewsAfterRejection(source)) return null;
-
-    // A Google login checks `expected_account_id` on the record it reads
-    // inside google-auth.lock, before any token request, never on a read taken
-    // before the lock (`tests/tla/gemini_auth/GoogleAccountRefresh.tla` NoForeignRedeem).
-    var credential = (loadCredentialForRefresh(alloc, transport, source, mode, rejected_token, expected_account_id) catch |err| {
-        // A cancel ends the refresh quietly: it is not a failure (see prepareCredential).
-        if (err == error.Cancelled) return error.Cancelled;
-        debug_trace.logf(
-            "auth",
-            "credential refresh provider failed source={t} mode={t} err={s}",
-            .{ source, mode, @errorName(err) },
-        );
-        return err;
-    }) orelse return null;
-    errdefer credential.deinit(alloc);
-    if (mode == .stored) if (rejected_token) |rejected| if (std.mem.eql(u8, credential.token, rejected)) {
-        credential.deinit(alloc);
-        return null;
-    };
-    if (expected_account_id) |expected| {
-        const actual = credential.accountId() orelse {
-            debug_trace.logf("auth", "credential refresh rejected stage=account_missing source={t}", .{source});
-            return if (source == .google_subscription) error.GoogleAccountChanged else error.ChatGptAccountChanged;
-        };
-        if (!std.mem.eql(u8, expected, actual)) {
-            debug_trace.logf("auth", "credential refresh rejected stage=account_changed source={t}", .{source});
-            return if (source == .google_subscription) error.GoogleAccountChanged else error.ChatGptAccountChanged;
-        }
-    }
-    // A stored read proves nothing about the login; only a send does.
-    if (mode != .stored) noteRequestPathCredentialVerified(source);
-    return credential;
+    return null;
 }
 
 /// The sign-in a background request, such as a session title or the model
@@ -449,46 +411,6 @@ pub fn storedReplacement(alloc: Allocator, sign_in: SharedSignIn, rejected: []co
     }
     debug_trace.logf("auth", "stored credential replaces a rejected one source={t}", .{sign_in.source});
     return stored;
-}
-
-fn loadCredentialForRefresh(
-    alloc: Allocator,
-    transport: oauth_transport.Provider,
-    source: credentials.Source,
-    mode: CredentialRefreshMode,
-    rejected_token: ?[]const u8,
-    expected_account_id: ?[]const u8,
-) !?credentials.Credential {
-    if (comptime fleet_profile.enabled) return null;
-    // The key file is all there is: a reload or a stored read reads it
-    // again, and nothing can make a new key or needs one before a refusal.
-    if (source == credentials.gateway_endpoint_source and gateway_endpoint.isSet()) return switch (mode) {
-        .reload, .stored => credentials.loadSource(alloc, transport, host.unavailable_secret_store, source),
-        .if_needed, .force => null,
-    };
-    return switch (source) {
-        .fx_login => switch (mode) {
-            .if_needed, .reload => credentials.loadFxLoginCredential(alloc, transport),
-            .force => credentials.refreshFxLoginCredential(alloc, transport, rejected_token),
-            .stored => credentials.loadStoredSource(alloc, source),
-        },
-        .chatgpt_subscription => switch (mode) {
-            .if_needed, .reload => credentials.loadSource(alloc, transport, host.unavailable_secret_store, source),
-            .force => credentials.refreshChatGptCredential(alloc, transport, rejected_token),
-            .stored => credentials.loadStoredSource(alloc, source),
-        },
-        .grok_subscription => switch (mode) {
-            .if_needed, .reload => credentials.loadSource(alloc, transport, host.unavailable_secret_store, source),
-            .force => credentials.refreshGrokCredential(alloc, transport, rejected_token),
-            .stored => credentials.loadStoredSource(alloc, source),
-        },
-        .google_subscription => switch (mode) {
-            .if_needed, .reload => credentials.loadGoogleCredentialForAccount(alloc, transport, expected_account_id),
-            .force => credentials.refreshGoogleCredential(alloc, transport, rejected_token, expected_account_id),
-            .stored => credentials.loadStoredSource(alloc, source),
-        },
-        else => null,
-    };
 }
 
 pub const CredentialPreparationError = Allocator.Error || gateway_endpoint.LoadError || error{
@@ -592,12 +514,6 @@ fn prepareResolvedCredential(
     var credential = resolution.credential orelse {
         if (resolution.failure) |failure| {
             if (failure.err == error.Cancelled) return error.Cancelled;
-            if (comptime !fleet_profile.enabled) {
-                if (failure.err == error.GoogleSignInRequired) return error.GoogleSignInRequired;
-                if (failure.source == .google_subscription and isGoogleSessionDamagedError(failure.err)) {
-                    return error.GoogleSessionDamaged;
-                }
-            }
             if (preparationError(classifyCredentialFailure(failure.source, failure.err))) |err| return err;
             return null;
         }
@@ -614,12 +530,7 @@ fn prepareResolvedCredential(
         (credential.source == .fx_login and
             (credential.gatewayTeam() == null or
                 !types.validGatewayTeam(credential.gatewayTeam().?))) or
-        (if (comptime !fleet_profile.enabled)
-            (provider == .codex or provider == .grok or credential.source == .google_subscription) and
-                (credential.accountId() == null or
-                    !types.validCredentialAccountId(credential.accountId().?))
-        else
-            false);
+        (false);
 
     if (blocked) {
         credential.deinit(alloc);
@@ -633,17 +544,9 @@ fn prepareResolvedCredential(
 
 pub fn requestedSource(
     provider: model_provider.ProviderId,
-    preferred: ?credentials.Source,
+    _: ?credentials.Source,
 ) ?credentials.Source {
-    if (comptime fleet_profile.enabled) return if (provider == .configured) .configured else null;
-    if (provider == .google) {
-        if (model_provider.authorizesCredential(.google, preferred) and preferred != .host_managed) {
-            return preferred;
-        }
-        return provider_catalog.find(provider).login_source;
-    }
-    if (provider != .gateway) return provider_catalog.find(provider).login_source;
-    return if (model_provider.authorizesCredential(provider, preferred)) preferred else null;
+    return if (provider == .configured) .configured else null;
 }
 
 test "requested credential source follows provider authority" {
@@ -680,25 +583,11 @@ pub fn preparationError(failure: CredentialFailure) ?CredentialPreparationError 
 
 pub fn preparationFailureNotice(err: anyerror) ?[]const u8 {
     if (gateway_endpoint.failureText(err)) |text| return text;
-    if (comptime fleet_profile.enabled) return switch (err) {
-        error.CredentialStorageUnavailable => "Saved credential storage is unavailable. Check the saved credential, then retry.",
-        error.CredentialTemporarilyUnavailable => "Credential refresh is temporarily unavailable. Retry shortly.",
-        error.CredentialRefreshPersistenceUncertain => "Credential could not be saved. Check authentication storage before signing in again.",
-        error.CredentialAuthorityChanged => "The credential account or team changed. Review authentication before retrying.",
-        error.ConfiguredProviderChanged, error.ConfiguredProviderRemoved => config_runtime.sessionConnectionNotice(err),
-        else => null,
-    };
     return switch (err) {
         error.CredentialStorageUnavailable => "Saved credential storage is unavailable. Check the saved credential, then retry.",
         error.CredentialTemporarilyUnavailable => "Credential refresh is temporarily unavailable. Retry shortly.",
         error.CredentialRefreshPersistenceUncertain => "Credential could not be saved. Check authentication storage before signing in again.",
         error.CredentialAuthorityChanged => "The credential account or team changed. Review authentication before retrying.",
-        error.GoogleSignInRequired => credentials.google_sign_in_required_message,
-        error.GoogleSessionDamaged,
-        error.InvalidGoogleSession,
-        error.GoogleSessionTooLarge,
-        error.GoogleSessionTooManyAccounts,
-        => credentials.google_session_damaged_message,
         error.ConfiguredProviderChanged, error.ConfiguredProviderRemoved => config_runtime.sessionConnectionNotice(err),
         else => null,
     };
@@ -706,10 +595,6 @@ pub fn preparationFailureNotice(err: anyerror) ?[]const u8 {
 
 /// Returns an owned, secret-free explanation shared by activation surfaces.
 pub fn preparationFailureText(alloc: Allocator, provider: model_provider.ProviderId, err: anyerror) ![]u8 {
-    if (comptime !fleet_profile.enabled) {
-        if (err == error.GoogleSignInRequired) return alloc.dupe(u8, credentials.google_sign_in_required_message);
-        if (isGoogleSessionDamagedError(err)) return alloc.dupe(u8, credentials.google_session_damaged_message);
-    }
     const label = provider_catalog.label(provider);
     if (gateway_endpoint.failureText(err)) |text| return std.mem.concat(alloc, u8, &.{ label, ": ", text });
     if (err == error.ConfiguredProviderChanged or err == error.ConfiguredProviderRemoved) return alloc.print("{s}: {s}", .{ label, preparationFailureNotice(err).? });
@@ -717,12 +602,6 @@ pub fn preparationFailureText(alloc: Allocator, provider: model_provider.Provide
     const normalized = preparationError(failure) orelse return alloc.print("{s} requires a new sign-in.", .{label});
     // A login index that fx leaves as it is says which file and what to do,
     // which only a look at the file can tell.
-    if (comptime !fleet_profile.enabled) {
-        if (normalized == error.CredentialStorageUnavailable and failure.source == .fx_login) {
-            var buffer: [store_file.fix_text_bytes]u8 = undefined;
-            if (oauth_session.loginIndexRefusalText(&buffer)) |why| return alloc.print("{s}: {s}", .{ label, why });
-        }
-    }
     return alloc.print("{s}: {s}", .{ label, preparationFailureNotice(normalized).? });
 }
 
@@ -1033,61 +912,14 @@ const ApiKeySaveDeps = struct {
     target: ApiKeyTarget = .gateway,
     validator: api_key_validator.Provider = api_key_validator.unavailable_provider,
     store: StoredKeyStoreFn = storeUnavailableSecret,
-    store_gemini: StoredKeyStoreFn = if (fleet_profile.enabled) storeUnavailableSecret else storeGeminiSecret,
+    store_gemini: StoredKeyStoreFn = storeUnavailableSecret,
     loader: CredentialLoaderFn = loadCredentialSource,
 };
 
 /// The whole save sequence with no runtime state, so outcome behaviour can be
 /// tested synchronously while the worker owns only threading.
-fn performApiKeySave(alloc: Allocator, key: []const u8, deps: ApiKeySaveDeps) ApiKeySaveOutcome {
-    if (comptime fleet_profile.enabled) return .gateway_refused;
-    switch (deps.target) {
-        .gateway => {
-            switch (deps.validator.validate(alloc, key)) {
-                .accepted => {},
-                .refused => return .gateway_refused,
-                .unavailable => |cause| return .{ .gateway_unavailable = cause },
-            }
-            deps.store(deps.ctx, alloc, key) catch |err| {
-                debug_trace.logf("auth", "api key save failed step=store err={s}", .{@errorName(err)});
-                if (err == error.StoredKeyUnsupportedForKeychain) return .store_unsupported_for_keychain;
-                return .store_failed;
-            };
-            // While the gateway endpoint is set, usable or not, every Gateway
-            // source loads as its key, so the saved key waits until the
-            // setting is removed and nothing is read back.
-            if (gateway_endpoint.isSet()) return .saved_while_endpoint_set;
-            const loaded = deps.loader(deps.ctx, alloc, .stored_key) catch |err| {
-                debug_trace.logf("auth", "api key save failed step=reload err={s}", .{@errorName(err)});
-                return .reload_failed;
-            };
-            const credential = loaded orelse return .reload_failed;
-            if (credential.source != .stored_key) {
-                var wrong = credential;
-                wrong.deinit(alloc);
-                return .reload_failed;
-            }
-            return .{ .loaded = credential };
-        },
-        .google => {
-            deps.store_gemini(deps.ctx, alloc, key) catch |err| {
-                debug_trace.logf("auth", "gemini api key save failed step=store err={s}", .{@errorName(err)});
-                if (err == error.StoredKeyUnsupportedForKeychain) return .gemini_store_unsupported_for_keychain;
-                return .gemini_store_failed;
-            };
-            const loaded = deps.loader(deps.ctx, alloc, .gemini_api_key) catch |err| {
-                debug_trace.logf("auth", "gemini api key save failed step=reload err={s}", .{@errorName(err)});
-                return .gemini_reload_failed;
-            };
-            const credential = loaded orelse return .gemini_reload_failed;
-            if (credential.source != .gemini_api_key) {
-                var wrong = credential;
-                wrong.deinit(alloc);
-                return .gemini_reload_failed;
-            }
-            return .{ .gemini_loaded = credential };
-        },
-    }
+fn performApiKeySave(_: Allocator, _: []const u8, _: ApiKeySaveDeps) ApiKeySaveOutcome {
+    return .gateway_refused;
 }
 
 const ApiKeySaveRuntime = struct {
@@ -1231,12 +1063,6 @@ const SourceInventory = struct {
                 else => return err,
             };
             if (present) inventory.available.insert(source);
-        }
-        if (comptime fleet_profile.enabled) return inventory;
-        if (probe == probeCredentialSource and inventory.available.contains(.google_subscription)) {
-            if (google_oauth.activeEmailInto(alloc, &inventory.google_email_buf)) |email| {
-                inventory.google_email_len = email.len;
-            }
         }
         return inventory;
     }
@@ -1506,15 +1332,8 @@ const remote_revocation_shutdown_grace_ms: i64 = 2_000;
 /// signals no one, and the exit's deadline bounds the wait.
 const api_key_save_exit_poll_ms: u64 = 5;
 
-fn revokeRemote(target: RemoteRevocation, transport: oauth_transport.Provider, alloc: Allocator) anyerror!void {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    if (comptime !fleet_profile.enabled) return switch (target) {
-        .fx_login => |session| login_flow.revokeLoggedOutSession(alloc, transport, session),
-        .grok => |token| grok_oauth.revokeToken(alloc, transport, token),
-        .codex => |token| chatgpt_oauth.revokeToken(alloc, transport, token),
-        .google => |token| google_oauth.revokeToken(alloc, transport, token),
-    };
-    unreachable;
+fn revokeRemote(_: RemoteRevocation, _: oauth_transport.Provider, _: Allocator) anyerror!void {
+    return error.FleetProviderUnavailable;
 }
 
 const RemoteRevocationTask = struct {
@@ -1613,10 +1432,8 @@ const KeptSignOutRetryTask = struct {
     /// writes them.
     outcomes: [sources.len]pending_revocation.RetryOutcome = @splat(.{}),
 
-    const sources: []const pending_revocation.Source = if (fleet_profile.enabled)
-        &.{ .mcp }
-    else
-        &.{ .codex, .grok, .google, .fx_login, .mcp };
+    const sources: []const pending_revocation.Source = &.{ .mcp }
+    ;
 
     fn start(transport: oauth_transport.Provider) !*KeptSignOutRetryTask {
         const alloc = std.heap.c_allocator;
@@ -1646,23 +1463,11 @@ const KeptSignOutRetryTask = struct {
         }
         self.dropped.store(dropped, .release);
         if (revoked == 0 and !failed and dropped == 0) return;
-        if (comptime fleet_profile.enabled) {
-            debug_trace.logf("auth", "kept sign-outs retried at start mcp={d} failed={} dropped={d}", .{
-                self.outcomes[0].revoked,
-                failed,
-                dropped,
-            });
-        } else {
-            debug_trace.logf("auth", "kept sign-outs retried at start codex={d} grok={d} google={d} fx_login={d} mcp={d} failed={} dropped={d}", .{
-                self.outcomes[0].revoked,
-                self.outcomes[1].revoked,
-                self.outcomes[2].revoked,
-                self.outcomes[3].revoked,
-                self.outcomes[4].revoked,
-                failed,
-                dropped,
-            });
-        }
+        debug_trace.logf("auth", "kept sign-outs retried at start mcp={d} failed={} dropped={d}", .{
+            self.outcomes[0].revoked,
+            failed,
+            dropped,
+        });
         if (dropped == 0) return;
         // `stop` sets the event too, so this wait ends with the TUI.
         self.told_or_stopping.waitUncancelable(io_mod.getIo());
@@ -1678,16 +1483,9 @@ const KeptSignOutRetryTask = struct {
     }
 
     fn retrySource(alloc: Allocator, source: pending_revocation.Source, transport: oauth_transport.Provider) pending_revocation.RetryOutcome {
-        if (comptime fleet_profile.enabled) return switch (source) {
+        return switch (source) {
             .mcp => if (io_mod.homeDir()) |home| mcp_kept_sign_outs.retry(alloc, home, transport, null) else .{},
             else => .{},
-        };
-        return switch (source) {
-            .codex => chatgpt_oauth.retryKeptSignOuts(alloc, transport, null),
-            .grok => grok_oauth.retryKeptSignOuts(alloc, transport, null),
-            .google => google_oauth.retryKeptSignOuts(alloc, transport, null),
-            .fx_login => login_flow.retryKeptSignOuts(alloc, transport, null),
-            .mcp => if (io_mod.homeDir()) |home| mcp_kept_sign_outs.retry(alloc, home, transport, null) else .{},
         };
     }
 
@@ -2615,12 +2413,7 @@ pub const Choice = union(enum) {
 /// background.
 pub const team_list_loading_label = "loading teams...";
 
-pub const google_plan_linked_details = if (fleet_profile.enabled) [_][]const u8{} else [_][]const u8{
-    "Sign out on this device: /logout google",
-    "Disconnect Google Account: /logout google --disconnect",
-    "Manage access: " ++ google_oauth.connections_url,
-    "Help: " ++ google_oauth.plan_help_url,
-};
+pub const google_plan_linked_details = [_][]const u8{};
 
 pub const PickerView = struct {
     active: bool,
@@ -2652,46 +2445,23 @@ pub const PickerView = struct {
         return sourceLabelOrMissing(self.active_source);
     }
 
-    pub fn googlePlanLabel(self: PickerView) []const u8 {
-        if (comptime fleet_profile.enabled) return "Sign in";
-        if (!self.available_sources.contains(.google_subscription)) {
-            return "Sign in with Google (AI Ultra)";
-        }
-        return if (self.google_plan_label.len > 0) self.google_plan_label else "Google AI Ultra plan";
+    pub fn googlePlanLabel(_: PickerView) []const u8 {
+        return "Sign in";
     }
 
-    pub fn googlePlanCurrentLabel(self: PickerView) []const u8 {
-        if (comptime fleet_profile.enabled) return "Sign in · current";
-        if (!self.available_sources.contains(.google_subscription)) {
-            return "Sign in with Google (AI Ultra)";
-        }
-        return if (self.google_plan_current_label.len > 0) self.google_plan_current_label else "Google AI Ultra plan · current";
+    pub fn googlePlanCurrentLabel(_: PickerView) []const u8 {
+        return "Sign in · current";
     }
 
-    pub fn selectedDetailLines(self: PickerView) []const []const u8 {
-        if (comptime fleet_profile.enabled) return &.{};
-        if (self.stage == .connections and
-            self.available_sources.contains(.google_subscription) and
-            self.selected_choice != null and
-            self.selected_choice.?.eql(.{ .action = .google_login }))
-        {
-            return &google_plan_linked_details;
-        }
+    pub fn selectedDetailLines(_: PickerView) []const []const u8 {
         return &.{};
     }
 
     pub fn methodDetailLines(
-        self: PickerView,
-        provider: model_provider.ProviderId,
-        method_slug: []const u8,
+        _: PickerView,
+        _: model_provider.ProviderId,
+        _: []const u8,
     ) []const []const u8 {
-        if (comptime fleet_profile.enabled) return &.{};
-        if (provider == .google and
-            std.ascii.eqlIgnoreCase(method_slug, "plan") and
-            self.available_sources.contains(.google_subscription))
-        {
-            return &google_plan_linked_details;
-        }
         return &.{};
     }
 
@@ -2763,11 +2533,11 @@ pub const PickerView = struct {
             .source => |source| credentials.sourceLabel(source),
             .action => |action| switch (action) {
                 .connections => "Connections",
-                .login => if (comptime fleet_profile.enabled) "Sign in" else "Sign in with Vercel",
-                .chatgpt_login => if (comptime fleet_profile.enabled) "Sign in" else "Sign in with Codex",
-                .grok_login => if (comptime fleet_profile.enabled) "Sign in" else "Sign in with Grok",
+                .login => "Sign in",
+                .chatgpt_login => "Sign in",
+                .grok_login => "Sign in",
                 .google_login => self.googlePlanLabel(),
-                .gemini_api_key => if (comptime fleet_profile.enabled) "API key" else "Gemini API key",
+                .gemini_api_key => "API key",
                 .setup => if (self.include_skip) "Add an API key" else "API key",
                 .change_team => "Change team",
                 .switch_credential => "Switch credential",
@@ -2784,11 +2554,11 @@ pub const PickerView = struct {
             .source => |source| if (self.active_source == source) "current" else "available",
             .action => |action| switch (action) {
                 .connections => "",
-                .login => if (comptime fleet_profile.enabled) "" else if (self.fx_login_session_available) "connected" else "",
-                .chatgpt_login => if (comptime fleet_profile.enabled) "" else if (self.available_sources.contains(.chatgpt_subscription)) "connected" else "",
-                .grok_login => if (comptime fleet_profile.enabled) "" else if (self.available_sources.contains(.grok_subscription)) "connected" else "",
-                .google_login => if (comptime fleet_profile.enabled) "" else if (self.available_sources.contains(.google_subscription)) "connected" else "",
-                .gemini_api_key => if (comptime fleet_profile.enabled) "" else if (self.available_sources.contains(.gemini_api_key)) "connected" else "",
+                .login => "",
+                .chatgpt_login => "",
+                .grok_login => "",
+                .google_login => "",
+                .gemini_api_key => "",
                 .setup, .switch_credential, .switch_provider => "",
                 .automatic => "use the first available source",
                 .change_team => if (self.team_list_loading)
@@ -2809,20 +2579,12 @@ pub const PickerView = struct {
         };
     }
 
-    pub fn choiceEnabled(self: PickerView, choice: Choice) bool {
-        if (comptime fleet_profile.enabled) return switch (choice) {
+    pub fn choiceEnabled(_: PickerView, choice: Choice) bool {
+        return switch (choice) {
             .action => |action| switch (action) {
                 .login, .chatgpt_login, .grok_login, .google_login, .gemini_api_key, .setup, .change_team => false,
                 .connections, .switch_credential, .switch_provider, .automatic => true,
             },
-            .provider, .source, .team => true,
-        };
-        return switch (choice) {
-            .action => |action| (action != .change_team or self.fx_login_session_available) and
-                (action != .chatgpt_login or !host_target.is_wasm) and
-                (action != .grok_login or !host_target.is_wasm) and
-                (action != .google_login or !host_target.is_wasm) and
-                (action != .gemini_api_key or !host_target.is_wasm),
             .provider, .source, .team => true,
         };
     }
@@ -2835,28 +2597,9 @@ pub const PickerView = struct {
     }
 };
 
-/// The sign-in rows a provider adds to the Welcome and Connections lists.
-/// The WASM terminal signs in only to Vercel, through its host's device
-/// login, so its other providers add none.
-fn connectionActions(id: model_provider.ProviderId) []const AcquisitionAction {
-    if (comptime fleet_profile.enabled) return &.{};
-    if (comptime host_target.is_wasm) return if (id == .gateway) &.{.login} else &.{};
-    return switch (id) {
-        .gateway => &.{.login},
-        .google => &.{ .google_login, .gemini_api_key },
-        .codex => &.{.chatgpt_login},
-        .grok => &.{.grok_login},
-        .configured => &.{},
-    };
-}
-
 /// Each visible provider's sign-in rows in catalog order, then the AI Gateway
 /// key row.
-const connection_actions: []const AcquisitionAction = if (fleet_profile.enabled) &.{} else blk: {
-    var actions: []const AcquisitionAction = &.{};
-    for (provider_picker_catalog.visible_providers) |id| actions = actions ++ connectionActions(id);
-    break :blk actions ++ [_]AcquisitionAction{.setup};
-};
+const connection_actions: []const AcquisitionAction = &.{};
 
 fn connectionChoiceCount() usize {
     return connection_actions.len;
@@ -2936,88 +2679,15 @@ pub const StatusSnapshot = struct {
         return credentials.sourceRefreshable(source);
     }
 
-    pub fn missingHelp(self: StatusSnapshot, surface: MissingHelpSurface) ?[]const u8 {
+    pub fn missingHelp(self: StatusSnapshot, _: MissingHelpSurface) ?[]const u8 {
         if (self.active_source != null) return null;
-        if (comptime fleet_profile.enabled) return profile_paths.displayText(configured_or_mod_help);
-        if (self.stored_key_status == .unavailable) {
-            if (self.required_source == .stored_key) return switch (surface) {
-                .cli => if (native_keychain.mayUseKeychain())
-                    "The selected stored API key could not be read from " ++ credentials.keychain_backend_label ++ ". Start fx and open /provider to choose an available credential; no other credential was selected."
-                else
-                    "The selected stored API key could not be read from " ++ credentials.profile_file_backend_label ++ ". Start fx and open /provider to choose an available credential; no other credential was selected.",
-                .interactive => if (native_keychain.mayUseKeychain())
-                    "The selected stored API key could not be read from " ++ credentials.keychain_backend_label ++ ". Run /provider to choose an available credential; no other credential was selected."
-                else
-                    "The selected stored API key could not be read from " ++ credentials.profile_file_backend_label ++ ". Run /provider to choose an available credential; no other credential was selected.",
-            };
-            return credentials.unreadableStoreMessage();
-        }
-        if (self.failure) |failure| {
-            if (failure.source == .google_subscription and failure.reason == .invalid_credential) {
-                return credentials.google_sign_in_required_message;
-            }
-            if (failure.source == .google_subscription and failure.damaged_google_session) {
-                return credentials.google_session_damaged_message;
-            }
-            if (preparationError(failure)) |err| return preparationFailureNotice(err);
-        }
-        const automatic_help: []const u8 = switch (surface) {
-            .cli => credentials.missing_credential_message,
-            .interactive => credentials.missing_interactive_credential_message,
-        };
-        const required_source = self.required_source orelse return automatic_help;
-        return switch (required_source) {
-            .vercel_oidc_token => "VERCEL_OIDC_TOKEN is selected but unavailable. Set VERCEL_OIDC_TOKEN before starting fx; no other credential was selected.",
-            .ai_gateway_api_key => "AI_GATEWAY_API_KEY is selected but unavailable. Set AI_GATEWAY_API_KEY before starting fx; no other credential was selected.",
-            .stored_key => switch (surface) {
-                .cli => "A stored API key is selected but unavailable. Start fx and open /provider to choose an available credential; no other credential was selected.",
-                .interactive => "A stored API key is selected but unavailable. Run /provider to choose an available credential; no other credential was selected.",
-            },
-            .fx_login => switch (surface) {
-                .cli => if (self.fx_login_status == .unavailable)
-                    "The saved fx login could not be loaded. Run fx login to repair this source; no other credential was selected."
-                else
-                    "fx login is selected but unavailable. Run fx login to reconnect; no other credential was selected.",
-                .interactive => if (self.fx_login_status == .unavailable)
-                    "The saved fx login could not be loaded. Run /login to repair this source; no other credential was selected."
-                else
-                    "fx login is selected but unavailable. Run /login to reconnect; no other credential was selected.",
-            },
-            .chatgpt_subscription => switch (surface) {
-                .cli => credentials.missing_chatgpt_credential_message,
-                .interactive => credentials.missing_chatgpt_interactive_credential_message,
-            },
-            .grok_subscription => switch (surface) {
-                .cli => credentials.missing_grok_credential_message,
-                .interactive => credentials.missing_grok_interactive_credential_message,
-            },
-            .gemini_api_key => switch (surface) {
-                .cli => credentials.missing_google_credential_message,
-                .interactive => credentials.missing_google_interactive_credential_message,
-            },
-            .google_subscription => switch (surface) {
-                .cli => "Sign in to your Google AI Ultra plan with fx login google.",
-                .interactive => "Sign in to your Google AI Ultra plan with /provider google plan.",
-            },
-            .host_managed => automatic_help,
-            .configured => profile_paths.displayText(configured_or_mod_help),
-        };
+        return profile_paths.displayText(configured_or_mod_help);
     }
 
     /// `missingHelp`, except that a custom connection's text names where its
     /// auth is set: its mod when `definition` came from one, else settings.json.
     /// Null exactly when `missingHelp` is. Caller owns the text.
-    pub fn missingHelpFor(self: StatusSnapshot, alloc: Allocator, surface: MissingHelpSurface, definition: ?*const configured_provider.Definition) Allocator.Error!?[]u8 {
-        if (comptime fleet_profile.enabled) {
-            const where = try config_runtime.connectionAuthHome(alloc, definition);
-            defer alloc.free(where);
-            return try alloc.print(configured_help_for_place, .{where});
-        }
-        if (try self.refusedFileHelp(alloc, surface)) |help| return help;
-        const help = self.missingHelp(surface) orelse return null;
-        // `missingHelp` reaches its custom-connection text only after the checks above it, so comparing
-        // with that shared text finds this case without repeating them.
-        if (!std.mem.eql(u8, help, profile_paths.displayText(configured_or_mod_help))) return try alloc.dupe(u8, help);
+    pub fn missingHelpFor(_: StatusSnapshot, alloc: Allocator, _: MissingHelpSurface, definition: ?*const configured_provider.Definition) Allocator.Error!?[]u8 {
         const where = try config_runtime.connectionAuthHome(alloc, definition);
         defer alloc.free(where);
         return try alloc.print(configured_help_for_place, .{where});
@@ -3026,22 +2696,8 @@ pub const StatusSnapshot = struct {
     /// `missingHelp` for a saved key file the profile store refuses: the
     /// file's place and the fix for its cause, which only a look at the file
     /// can say. Null when no such file is why. Caller owns the text.
-    fn refusedFileHelp(self: StatusSnapshot, alloc: Allocator, surface: MissingHelpSurface) Allocator.Error!?[]u8 {
-        if (comptime fleet_profile.enabled) return null;
-        if (self.active_source != null) return null;
-        var buffer: [store_file.fix_text_bytes]u8 = undefined;
-        if (self.stored_key_status == .unavailable) {
-            const why = credentials.storedKeyRefusalText(&buffer) orelse return null;
-            if (self.required_source == .stored_key) return try alloc.print("The selected stored API key could not be read: {s} {s}", .{ why, switch (surface) {
-                .cli => "Or start fx and open /provider to choose an available credential; no other credential was selected.",
-                .interactive => "Or run /provider to choose an available credential; no other credential was selected.",
-            } });
-            return try alloc.print("fx could not read the stored API key: {s} Set FX_TRACE_LOG for the failing step, or set AI_GATEWAY_API_KEY.", .{why});
-        }
-        const failure = self.failure orelse return null;
-        if (failure.source != .gemini_api_key or failure.reason != .invalid_storage) return null;
-        const why = gemini_api_key.refusalText(&buffer) orelse return null;
-        return try alloc.print("fx could not read the saved Gemini API key: {s}", .{why});
+    fn refusedFileHelp(_: StatusSnapshot, _: Allocator, _: MissingHelpSurface) Allocator.Error!?[]u8 {
+        return null;
     }
 
     /// Returns owned doctor status text containing no credential bytes.
@@ -3124,115 +2780,7 @@ pub fn loadStatusSnapshotForProvider(
     provider: ?model_provider.ProviderId,
     preferred: ?credentials.Source,
 ) !StatusSnapshot {
-    if (comptime fleet_profile.enabled) return loadFleetStatusSnapshot(alloc, secret_store, provider, preferred);
-    const chatgpt_connected = credentials.sourceExists(
-        alloc,
-        secret_store,
-        .chatgpt_subscription,
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => false,
-    };
-    const grok_connected = credentials.sourceExists(
-        alloc,
-        secret_store,
-        .grok_subscription,
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => false,
-    };
-    const google_plan_connected = credentials.sourceExists(
-        alloc,
-        secret_store,
-        .google_subscription,
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => false,
-    };
-    const google_key_connected = credentials.sourceExists(
-        alloc,
-        secret_store,
-        .gemini_api_key,
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => false,
-    };
-    const google_connected = google_plan_connected or google_key_connected;
-    // Resolves in `.stored` mode: a diagnostic must not refresh, because refreshing
-    // rewrites the session file and performs network I/O. It reports the expired state
-    // instead of repairing it.
-    const resolution = (if (provider) |selected_provider|
-        credentials.resolveForProvider(
-            alloc,
-            oauth_transport.unavailable_provider,
-            secret_store,
-            .stored,
-            selected_provider,
-            preferred,
-        )
-    else
-        credentials.resolvePreferring(
-            alloc,
-            oauth_transport.unavailable_provider,
-            secret_store,
-            .stored,
-            preferred,
-        )) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        // The store could not be interrogated, so its contents are unknown rather than absent.
-        else => blk: {
-            debug_trace.logf("auth", "status snapshot failed step=resolve err={t}", .{err});
-            break :blk credentials.Resolution{ .stored_key_status = .unavailable };
-        },
-    };
-    const resolved_source = if (resolution.credential) |credential| credential.source else null;
-    var gateway_connected = resolved_source != null and
-        resolved_source != .chatgpt_subscription and
-        resolved_source != .grok_subscription and
-        resolved_source != .gemini_api_key and
-        resolved_source != .google_subscription and
-        resolved_source != .configured;
-    const gateway_probe_required = (provider != null and (provider.? == .codex or provider.? == .grok or provider.? == .google)) or
-        resolved_source == .chatgpt_subscription or resolved_source == .grok_subscription or resolved_source == .gemini_api_key or resolved_source == .google_subscription;
-    if (gateway_probe_required) {
-        for ([_]credentials.Source{ .vercel_oidc_token, .ai_gateway_api_key, .fx_login, .stored_key }) |source| {
-            if (credentials.sourceExists(alloc, secret_store, source) catch |err| switch (err) {
-                error.OutOfMemory => return err,
-                else => false,
-            }) {
-                gateway_connected = true;
-                break;
-            }
-        }
-    }
-    if (resolution.credential) |loaded| {
-        var credential = loaded;
-        defer credential.deinit(alloc);
-        const expired = credential.needsRefreshAt(io_mod.milliTimestamp());
-        const owned_team = takeDisplayTeam(alloc, &credential);
-        return .{
-            .active_source = credential.source,
-            .team = owned_team,
-            .owned_team = owned_team,
-            .stored_key_status = resolution.stored_key_status,
-            .fx_login_status = resolution.fx_login_status,
-            .gateway_connected = gateway_connected,
-            .chatgpt_connected = chatgpt_connected,
-            .grok_connected = grok_connected,
-            .google_connected = google_connected,
-            .expired = expired,
-        };
-    }
-    return .{
-        .required_source = if (provider) |selected_provider| requestedSource(selected_provider, preferred) else preferred,
-        .stored_key_status = resolution.stored_key_status,
-        .fx_login_status = resolution.fx_login_status,
-        .failure = if (resolution.failure) |failure| classifyCredentialFailure(failure.source, failure.err) else null,
-        .gateway_connected = gateway_connected,
-        .chatgpt_connected = chatgpt_connected,
-        .grok_connected = grok_connected,
-        .google_connected = google_connected,
-    };
+    return loadFleetStatusSnapshot(alloc, secret_store, provider, preferred);
 }
 
 pub const View = struct {
@@ -3995,7 +3543,6 @@ pub const Runtime = struct {
         self.source_inventory = inventory.available;
         self.unavailable_sources = inventory.unavailable;
         self.fx_login_session_available = inventory.available.contains(.fx_login);
-        if (comptime !fleet_profile.enabled) self.setGooglePlanEmail(inventory.googleEmail());
         if (!inventory.available.contains(.stored_key) and !inventory.unavailable.contains(.stored_key)) {
             self.stored_key_status = .not_found;
         }
@@ -4075,12 +3622,8 @@ pub const Runtime = struct {
             .api_key_mask_count = self.apiKeyMaskCount(),
             .api_key_inline = self.api_key_inline,
             .api_key_target = self.api_key_target,
-            .api_key_backend_label = if (comptime fleet_profile.enabled)
-                credentials.storedKeyBackendLabel()
-            else if (self.api_key_target == .google)
-                gemini_api_key.backendLabel()
-            else
-                credentials.storedKeyBackendLabel(),
+            .api_key_backend_label = credentials.storedKeyBackendLabel()
+            ,
             .google_plan_label = self.google_plan_label_buf[0..self.google_plan_label_len],
             .google_plan_current_label = self.google_plan_current_label_buf[0..self.google_plan_current_label_len],
         };
@@ -4225,23 +3768,13 @@ pub const Runtime = struct {
     }
 
     fn openApiKeyPickerWithOptions(
-        self: *Self,
-        alloc: Allocator,
-        returns_to_root: bool,
-        is_inline: bool,
-        target: ApiKeyTarget,
+        _: *Self,
+        _: Allocator,
+        _: bool,
+        _: bool,
+        _: ApiKeyTarget,
     ) void {
-        if (comptime fleet_profile.enabled) return;
-        self.exitSignInStage(alloc);
-        self.exitApiKeyStage(alloc, .screen_replacement);
-        self.clearTeamSelection(alloc);
-        self.activatePicker();
-        self.picker_stage = .api_key;
-        self.picker_selection = null;
-        self.api_key_returns_to_root = returns_to_root;
-        self.api_key_inline = is_inline;
-        self.api_key_target = target;
-        _ = self.secret_entries_opened.fetchAdd(1, .release);
+        return;
     }
 
     pub fn apiKeyInlineActive(self: *const Self) bool {
@@ -4268,69 +3801,37 @@ pub const Runtime = struct {
         return self.openSignInPickerWithParent(alloc, true, .fx_login);
     }
 
-    pub fn openChatGptSignInPickerFromRoot(self: *Self, alloc: Allocator) !bool {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        if (comptime host_target.is_wasm) return error.ChatGptOAuthUnavailable;
-        return self.openSignInPickerWithParent(alloc, true, .chatgpt_subscription);
+    pub fn openChatGptSignInPickerFromRoot(_: *Self, _: Allocator) !bool {
+        return error.FleetProviderUnavailable;
     }
 
-    pub fn openChatGptSignInPickerForProviderSwitch(self: *Self, alloc: Allocator) !bool {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        if (comptime host_target.is_wasm) return error.ChatGptOAuthUnavailable;
-        return self.openSignInPickerWithParent(alloc, false, .chatgpt_subscription);
+    pub fn openChatGptSignInPickerForProviderSwitch(_: *Self, _: Allocator) !bool {
+        return error.FleetProviderUnavailable;
     }
 
-    pub fn openGrokSignInPickerFromRoot(self: *Self, alloc: Allocator) !bool {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        if (comptime host_target.is_wasm) return error.SecondaryLoginUnavailable;
-        return self.openSignInPickerWithParent(alloc, true, .grok_subscription);
+    pub fn openGrokSignInPickerFromRoot(_: *Self, _: Allocator) !bool {
+        return error.FleetProviderUnavailable;
     }
 
-    pub fn openGrokSignInPickerForProviderSwitch(self: *Self, alloc: Allocator) !bool {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        if (comptime host_target.is_wasm) return error.SecondaryLoginUnavailable;
-        return self.openSignInPickerWithParent(alloc, false, .grok_subscription);
+    pub fn openGrokSignInPickerForProviderSwitch(_: *Self, _: Allocator) !bool {
+        return error.FleetProviderUnavailable;
     }
 
-    pub fn openGoogleSignInPickerFromRoot(self: *Self, alloc: Allocator) !bool {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        if (comptime host_target.is_wasm) return error.GoogleOAuthUnavailable;
-        return self.openSignInPickerWithParent(alloc, true, .google_subscription);
+    pub fn openGoogleSignInPickerFromRoot(_: *Self, _: Allocator) !bool {
+        return error.FleetProviderUnavailable;
     }
 
-    pub fn openGoogleSignInPickerForProviderSwitch(self: *Self, alloc: Allocator) !bool {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        if (comptime host_target.is_wasm) return error.GoogleOAuthUnavailable;
-        return self.openSignInPickerWithParent(alloc, false, .google_subscription);
+    pub fn openGoogleSignInPickerForProviderSwitch(_: *Self, _: Allocator) !bool {
+        return error.FleetProviderUnavailable;
     }
 
     fn openSignInPickerWithParent(
-        self: *Self,
-        alloc: Allocator,
-        returns_to_root: bool,
-        source: credentials.Source,
+        _: *Self,
+        _: Allocator,
+        _: bool,
+        _: credentials.Source,
     ) !bool {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        self.exitSignInStage(alloc);
-        // Before the start, so the attempt's late tokens are revoked as it.
-        self.sign_in_flow.source = source;
-        const started = switch (source) {
-            .fx_login => try self.sign_in_flow.start(alloc, self.oauth_transport),
-            .chatgpt_subscription => try chatgpt_oauth.startSignIn(&self.sign_in_flow, alloc, self.oauth_transport),
-            .grok_subscription => try grok_oauth.startSignIn(&self.sign_in_flow, alloc, self.oauth_transport),
-            .google_subscription => try google_oauth.startSignIn(&self.sign_in_flow, alloc, self.oauth_transport),
-            else => return error.InvalidSignInSource,
-        };
-        if (!started) return false;
-        self.exitApiKeyStage(alloc, .screen_replacement);
-        self.clearTeamSelection(alloc);
-        self.activatePicker();
-        self.picker_stage = .sign_in;
-        self.picker_selection = null;
-        self.sign_in_source = source;
-        self.sign_in_returns_to_root = returns_to_root;
-        self.sign_in_code_visible = false;
-        return true;
+        return error.FleetProviderUnavailable;
     }
 
     /// Starts Vercel's sign-in for one team of the fx login, such as a team
@@ -4530,42 +4031,12 @@ pub const Runtime = struct {
     /// store write can block for seconds on a locked keychain, and the gateway
     /// check is a network round trip; neither may run on the event loop.
     /// `takeApiKeySaveResult` reads `ticket` when the save finishes.
-    pub fn beginApiKeySave(self: *Self, alloc: Allocator, ticket: ?ApiKeySaveTicket) ApiKeySaveStart {
-        if (comptime fleet_profile.enabled) return .empty;
-        const start = self.beginApiKeySaveWithDeps(alloc, .{
-            .ctx = self,
-            .target = self.api_key_target,
-            .validator = self.api_key_validator,
-            .store = storeRuntimeSecret,
-            .store_gemini = storeGeminiSecret,
-            .loader = loadRuntimeCredentialSource,
-        });
-        if (start == .started) self.api_key_save_ticket = ticket;
-        return start;
+    pub fn beginApiKeySave(_: *Self, _: Allocator, _: ?ApiKeySaveTicket) ApiKeySaveStart {
+        return .empty;
     }
 
-    fn beginApiKeySaveWithDeps(self: *Self, alloc: Allocator, deps: ApiKeySaveDeps) ApiKeySaveStart {
-        if (comptime fleet_profile.enabled) return .empty;
-        if (!self.apiKeyEntryActive() or self.api_key_input.items.len == 0) return .empty;
-
-        // Ownership moves to the worker, so the stage exit below has nothing to zero.
-        const key = self.api_key_input;
-        self.api_key_input = .empty;
-
-        const returns_to_root = self.api_key_returns_to_root;
-        const target = deps.target;
-        const action: AcquisitionAction = if (target == .google) .gemini_api_key else .setup;
-        self.exitApiKeyStage(alloc, .saved);
-        if (returns_to_root) self.activatePicker() else self.picker_active = false;
-        if (!returns_to_root or self.picker_include_skip) {
-            self.picker_stage = .root;
-            self.picker_selection = if (returns_to_root) .{ .action = action } else null;
-        } else {
-            self.picker_stage = .connections;
-            self.picker_selection = .{ .action = action };
-        }
-
-        return if (self.api_key_save.start(alloc, key, deps)) .started else .busy;
+    fn beginApiKeySaveWithDeps(_: *Self, _: Allocator, _: ApiKeySaveDeps) ApiKeySaveStart {
+        return .empty;
     }
 
     pub fn apiKeySaveInFlight(self: *const Self) bool {
@@ -4581,57 +4052,8 @@ pub const Runtime = struct {
     /// Applies a finished save on the main thread. Adopting the credential here
     /// keeps `selected_credential` off the worker. `now` is the caller's
     /// context now: a save whose ticket names another only stores its key.
-    pub fn takeApiKeySaveResult(self: *Self, alloc: Allocator, now: ?KeySaveContext) ?ApiKeySaveResult {
-        if (comptime fleet_profile.enabled) return null;
-        var outcome = self.api_key_save.take(alloc) orelse return null;
-        const ticket = self.api_key_save_ticket;
-        self.api_key_save_ticket = null;
-        const staleness = ticketStaleness(ticket, now);
-        const current = staleness == .current;
-        const switch_provider = current and ticket != null and ticket.?.switch_provider;
-        return switch (outcome) {
-            .gateway_refused => .gateway_refused,
-            .gateway_unavailable => |cause| .{ .gateway_unavailable = cause },
-            .store_unsupported_for_keychain => .store_unsupported_for_keychain,
-            .store_failed => .store_failed,
-            .reload_failed => .reload_failed,
-            .saved_while_endpoint_set => blk: {
-                if (!current) {
-                    debug_trace.logf("auth", "api key save stored the key only reason={t}", .{staleness});
-                    break :blk .{ .saved = .{ .adopted = false } };
-                }
-                break :blk .saved_while_endpoint_set;
-            },
-            .gemini_store_unsupported_for_keychain => .gemini_store_unsupported_for_keychain,
-            .gemini_store_failed => .gemini_store_failed,
-            .gemini_reload_failed => .gemini_reload_failed,
-            .loaded => |*credential| blk: {
-                var owned = credential.*;
-                outcome = .reload_failed;
-                defer owned.deinit(alloc);
-                if (!current) {
-                    debug_trace.logf("auth", "api key save stored the key only reason={t}", .{staleness});
-                    break :blk .{ .saved = .{ .adopted = false } };
-                }
-                break :blk .{ .saved = .{
-                    .changed = self.adoptCredential(alloc, &owned),
-                    .switch_provider = switch_provider,
-                } };
-            },
-            .gemini_loaded => |*credential| blk: {
-                var owned = credential.*;
-                outcome = .gemini_reload_failed;
-                defer owned.deinit(alloc);
-                if (!current) {
-                    debug_trace.logf("auth", "api key save stored the key only reason={t}", .{staleness});
-                    break :blk .{ .gemini_saved = .{ .adopted = false } };
-                }
-                break :blk .{ .gemini_saved = .{
-                    .changed = self.adoptCredential(alloc, &owned),
-                    .switch_provider = switch_provider,
-                } };
-            },
-        };
+    pub fn takeApiKeySaveResult(_: *Self, _: Allocator, _: ?KeySaveContext) ?ApiKeySaveResult {
+        return null;
     }
 
     const TicketStaleness = enum { current, provider_choice_changed, routing_changed, credential_changed };
@@ -5570,16 +4992,6 @@ fn loadRuntimeCredentialSource(raw: ?*anyopaque, alloc: Allocator, source: crede
     };
 }
 
-fn storeRuntimeSecret(raw: ?*anyopaque, alloc: Allocator, value: []const u8) !void {
-    const self: *Runtime = @ptrCast(@alignCast(raw.?));
-    return self.secret_store.store(alloc, value);
-}
-
-fn storeGeminiSecret(_: ?*anyopaque, alloc: Allocator, value: []const u8) !void {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    return gemini_api_key.save(alloc, value);
-}
-
 fn storeUnavailableSecret(_: ?*anyopaque, _: Allocator, _: []const u8) !void {
     return error.StoredKeyWriteFailed;
 }
@@ -6057,175 +5469,6 @@ test "auth runtime complete credential refresher ignores non-refreshable sources
             null,
             null,
         )) == null);
-    }
-}
-
-test "auth runtime refuses google_subscription refresh when active Google account changed" {
-    const alloc = std.testing.allocator;
-    const dpop = @import("dpop.zig");
-    const google_session = @import("google_session.zig");
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "");
-    defer alloc.free(home);
-
-    var env_map = std.process.Environ.Map.init(alloc);
-    defer env_map.deinit();
-    try env_map.put("HOME", home);
-    try env_map.put("FX_DISABLE_KEYCHAIN", "1");
-    io_mod.setEnvironMap(&env_map);
-    defer io_mod.resetEnvironForTest();
-
-    const now_s = @divFloor(io_mod.milliTimestamp(), std.time.ms_per_s);
-    const seed: [dpop.seed_bytes]u8 = @splat(0x51);
-    const kp = try dpop.keyPairFromSeed(seed);
-    const dpop_key = try dpop.encodeSecretKeyAlloc(alloc, kp);
-    defer secret.zeroAndFree(alloc, dpop_key);
-
-    {
-        var mutation = try google_session.beginMutation(alloc);
-        defer mutation.deinit(alloc);
-        var record = google_session.Record{};
-        defer record.deinit(alloc);
-        try record.upsertAccount(alloc, .{
-            .subject = "sub-other",
-            .email = "other@example.com",
-            .client_id = "test-client-id",
-            .refresh_token = "1//refresh-other",
-            .refresh_token_expires_at_s = now_s + 7 * std.time.s_per_day,
-            .access_token = "ya29.other",
-            .access_token_expires_at_s = now_s - 10,
-            .dpop_private_key = dpop_key,
-            .granted_scopes = &.{google_oauth.required_scope},
-        }, true);
-        try mutation.save(alloc, record);
-    }
-
-    const TrapTransport = struct {
-        calls: usize = 0,
-        fn execute(raw: ?*anyopaque, _: Allocator, _: oauth_transport.Request) !oauth_transport.Response {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.calls += 1;
-            return error.TestUnexpectedSend;
-        }
-    };
-    var trap = TrapTransport{};
-    const transport: oauth_transport.Provider = .{ .context = &trap, .execute_fn = TrapTransport.execute };
-    try std.testing.expectError(
-        error.GoogleAccountChanged,
-        refreshCredentialForAccount(transport, alloc, .google_subscription, .force, "sub-expected", "ya29.rejected"),
-    );
-    try std.testing.expectEqual(@as(usize, 0), trap.calls);
-}
-
-test "a Google refresh for one account never redeems another account another fx made active while the refresh waited for google-auth.lock" {
-    if (builtin.single_threaded) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    const dpop = @import("dpop.zig");
-    const google_session = @import("google_session.zig");
-    const leased_lock = @import("../shared/leased_lock.zig");
-    const testing_event = @import("../shared/testing_event.zig");
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "");
-    defer alloc.free(home);
-    var env_map = std.process.Environ.Map.init(alloc);
-    defer env_map.deinit();
-    try env_map.put("HOME", home);
-    try env_map.put("FX_DISABLE_KEYCHAIN", "1");
-    try env_map.put("FX_TEST_GOOGLE_TOKEN_URL", "http://127.0.0.1:1/token");
-    try env_map.put("FX_TEST_GOOGLE_CLIENT_ID", "test-client-id");
-    try env_map.put("FX_TEST_GOOGLE_CLIENT_SECRET", "test-client-secret");
-    io_mod.setEnvironMap(&env_map);
-    defer io_mod.resetEnvironForTest();
-
-    const now_s = @divFloor(io_mod.milliTimestamp(), std.time.ms_per_s);
-    const seed: [dpop.seed_bytes]u8 = @splat(0x52);
-    const dpop_key = try dpop.encodeSecretKeyAlloc(alloc, try dpop.keyPairFromSeed(seed));
-    defer secret.zeroAndFree(alloc, dpop_key);
-    const Accounts = struct {
-        fn input(sub: []const u8, refresh_token: []const u8, access_token: []const u8, access_expires_at_s: i64, key: []const u8, now: i64) google_session.AccountInput {
-            return .{
-                .subject = sub,
-                .email = "person@example.com",
-                .client_id = "test-client-id",
-                .refresh_token = refresh_token,
-                .refresh_token_expires_at_s = now + 7 * std.time.s_per_day,
-                .access_token = access_token,
-                .access_token_expires_at_s = access_expires_at_s,
-                .dpop_private_key = key,
-                .granted_scopes = &.{google_oauth.required_scope},
-            };
-        }
-    };
-    const Probe = struct {
-        calls: std.atomic.Value(usize) = .init(0),
-        sent_refresh_b: std.atomic.Value(bool) = .init(false),
-        fn execute(raw: ?*anyopaque, _: Allocator, request: oauth_transport.Request) !oauth_transport.Response {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            _ = self.calls.fetchAdd(1, .seq_cst);
-            if (std.mem.find(u8, request.payload orelse "", "fxsentinel-w1-refresh-B") != null) self.sent_refresh_b.store(true, .seq_cst);
-            return error.TestUnexpectedSend;
-        }
-    };
-    const Refresh = struct {
-        transport: oauth_transport.Provider,
-        mode: CredentialRefreshMode,
-        err: ?anyerror = null,
-        fn run(self: *@This()) void {
-            var credential = (refreshCredentialForAccount(self.transport, std.testing.allocator, .google_subscription, self.mode, "sub-A", "fxsentinel-w1-access-A") catch |err| {
-                self.err = err;
-                return;
-            }) orelse return;
-            credential.deinit(std.testing.allocator);
-        }
-    };
-
-    // Every mode a caller with an expected account refreshes in.
-    for ([_]CredentialRefreshMode{ .force, .reload, .if_needed }) |mode| {
-        {
-            var mutation = try google_session.beginMutation(alloc);
-            defer mutation.deinit(alloc);
-            var record = google_session.Record{};
-            defer record.deinit(alloc);
-            try record.upsertAccount(alloc, Accounts.input("sub-A", "fxsentinel-w1-refresh-A", "fxsentinel-w1-access-A", now_s + 3600, dpop_key, now_s), true);
-            try mutation.save(alloc, record);
-        }
-        var probe: Probe = .{};
-        var refresh: Refresh = .{ .transport = .{ .context = &probe, .execute_fn = Probe.execute }, .mode = mode };
-
-        // Another fx holds google-auth.lock while it makes sub-B, whose access
-        // token is due, the active account.
-        var other_fx = (try google_session.beginExistingMutation(alloc)).?;
-        var other_fx_holds = true;
-        defer if (other_fx_holds) other_fx.deinit(alloc);
-        var refresh_waits: std.Io.Event = .unset;
-        leased_lock.test_busy_event.store(&refresh_waits, .release);
-        defer leased_lock.test_busy_event.store(null, .release);
-        const thread = try std.Thread.spawn(.{}, Refresh.run, .{&refresh});
-        {
-            defer thread.join();
-            // Lets the refresh go on every way out, before the join.
-            defer if (other_fx_holds) {
-                other_fx.deinit(alloc);
-                other_fx_holds = false;
-            };
-            try std.testing.expect(testing_event.setInTime(&refresh_waits));
-            const record = &(other_fx.record orelse return error.TestExpectedSavedRecord);
-            try record.upsertAccount(alloc, Accounts.input("sub-B", "fxsentinel-w1-refresh-B", "fxsentinel-w1-access-B", now_s - 10, dpop_key, now_s), true);
-            try other_fx.save(alloc, record.*);
-        }
-
-        try std.testing.expectEqual(false, probe.sent_refresh_b.load(.seq_cst));
-        try std.testing.expectEqual(@as(usize, 0), probe.calls.load(.seq_cst));
-        try std.testing.expectEqual(@as(?anyerror, error.GoogleAccountChanged), refresh.err);
-        var saved = (try google_session.load(alloc)).?;
-        defer saved.deinit(alloc);
-        try std.testing.expectEqualStrings("sub-B", saved.active_account_sub.?);
-        try std.testing.expectEqualStrings("fxsentinel-w1-refresh-A", saved.findAccount("sub-A").?.refresh_token);
-        try std.testing.expectEqualStrings("fxsentinel-w1-refresh-B", saved.findAccount("sub-B").?.refresh_token);
     }
 }
 
@@ -8721,85 +7964,6 @@ test "auth runtime shutdown waits for a remote revocation in flight" {
     try std.testing.expectEqual(@as(usize, 1), transport.calls.load(.seq_cst));
 }
 
-test "a refused revocation on a worker gives its lease back, so a retry while the TUI stays open sends it" {
-    if (builtin.single_threaded) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "");
-    defer alloc.free(home);
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("HOME", home);
-    try env.put("FX_DISABLE_KEYCHAIN", "1");
-    io_mod.setEnvironMap(&env);
-    defer io_mod.resetEnvironForTest();
-
-    // As `/logout` keeps the Grok token, leased to this fx, then revokes it
-    // on a worker, which the issuer refuses for now.
-    const kept = pending_revocation.keep(alloc, .grok, .{ .refresh_token = "grok-refused" }).?;
-    var refusing: RevocationTestTransport = .{ .accept = false };
-    var runtime: Runtime = .{ .oauth_transport = refusing.provider() };
-    defer runtime.deinit(alloc);
-    const token = try std.heap.c_allocator.dupe(u8, "grok-refused");
-    try std.testing.expect(runtime.beginRemoteRevocation(.{ .grok = token }, kept));
-    const outcome = while (true) {
-        if (runtime.takeRemoteRevocation()) |finished| break finished;
-        // A yield that fails only makes the loop look again sooner.
-        std.Thread.yield() catch {};
-    };
-    try std.testing.expect(outcome.failed);
-    try std.testing.expect(outcome.retry_kept);
-    try pending_revocation.expectKept(pending_revocation.Place.of(.grok), &.{"grok-refused"});
-
-    // The runtime stays open. A retry, as another fx's `fx login grok` runs,
-    // finds no live lease on it and sends it.
-    var accepting: RevocationTestTransport = .{ .accept = true };
-    const retried = grok_oauth.retryKeptSignOuts(alloc, accepting.provider(), null);
-    try std.testing.expectEqual(@as(usize, 1), retried.revoked);
-    try std.testing.expectEqual(@as(usize, 1), accepting.calls.load(.seq_cst));
-    try pending_revocation.expectKept(pending_revocation.Place.of(.grok), &.{});
-}
-
-test "a revocation whose worker cannot start gives its lease back, so a retry while the TUI stays open sends it" {
-    if (builtin.single_threaded) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "");
-    defer alloc.free(home);
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("HOME", home);
-    try env.put("FX_DISABLE_KEYCHAIN", "1");
-    io_mod.setEnvironMap(&env);
-    defer io_mod.resetEnvironForTest();
-
-    // As `/logout` keeps the Grok token, leased to this fx, then finds no
-    // worker to revoke it on, as in a single-threaded build.
-    const kept = pending_revocation.keep(alloc, .grok, .{ .refresh_token = "grok-unstarted" }).?;
-    var unused: RevocationTestTransport = .{ .accept = true };
-    var runtime: Runtime = .{ .oauth_transport = unused.provider() };
-    defer runtime.deinit(alloc);
-    const token = try std.heap.c_allocator.dupe(u8, "grok-unstarted");
-    {
-        const previous_limit = std.testing.io_instance.concurrent_limit;
-        std.testing.io_instance.concurrent_limit = .nothing;
-        defer std.testing.io_instance.concurrent_limit = previous_limit;
-        try std.testing.expect(!runtime.beginRemoteRevocation(.{ .grok = token }, kept));
-    }
-    try std.testing.expectEqual(@as(usize, 0), unused.calls.load(.seq_cst));
-    try pending_revocation.expectKept(pending_revocation.Place.of(.grok), &.{"grok-unstarted"});
-
-    // The runtime stays open. A retry, as another fx's `fx login grok` runs,
-    // finds no live lease on it and sends it.
-    var accepting: RevocationTestTransport = .{ .accept = true };
-    const retried = grok_oauth.retryKeptSignOuts(alloc, accepting.provider(), null);
-    try std.testing.expectEqual(@as(usize, 1), retried.revoked);
-    try std.testing.expectEqual(@as(usize, 1), accepting.calls.load(.seq_cst));
-    try pending_revocation.expectKept(pending_revocation.Place.of(.grok), &.{});
-}
-
 /// Answers the issuer's discovery without a revocation endpoint, so the
 /// revocation fails for good, but only once shutdown's grace for it has
 /// passed. It never reads the cancel flag, as a request stuck in connect
@@ -9439,122 +8603,6 @@ fn apiKeySaveResultForTest(outcome: ApiKeySaveOutcome) ApiKeySaveResult {
         .gemini_store_failed => .gemini_store_failed,
         .gemini_reload_failed => .gemini_reload_failed,
     };
-}
-
-test "performApiKeySave for gateway stores and reloads .stored_key when FX_DISABLE_KEYCHAIN=1" {
-    const native_secret_store = @import("../hosts/native_secret_store.zig");
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "");
-    defer alloc.free(home);
-
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("HOME", home);
-    try env.put("FX_DISABLE_KEYCHAIN", "1");
-    io_mod.setEnvironMap(&env);
-    defer io_mod.resetEnvironForTest();
-
-    var runtime: Runtime = .{ .secret_store = native_secret_store.provider };
-    defer runtime.deinit(alloc);
-    var fixture: ApiKeySaveFixture = .{ .validation = .accepted };
-    const sentinel = "fxsentinel-k1-tui-save";
-
-    var outcome = performApiKeySave(alloc, sentinel, .{
-        .ctx = @ptrCast(&runtime),
-        .target = .gateway,
-        .validator = fixture.validator(),
-        .store = storeRuntimeSecret,
-        .loader = loadRuntimeCredentialSource,
-    });
-    defer outcome.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 1), fixture.validate_calls);
-    switch (outcome) {
-        .loaded => |credential| {
-            try std.testing.expectEqual(credentials.Source.stored_key, credential.source);
-            try std.testing.expectEqualStrings(sentinel, credential.token);
-        },
-        else => return error.TestExpectedLoadedStoredKey,
-    }
-    const stat = try tmp.dir.statFile(std.testing.io, ".fx/" ++ profile_paths.api_key_file_name, .{});
-    try std.testing.expectEqual(@as(u32, 0o600), stat.permissions.toMode() & 0o777);
-}
-
-test "a stored key file the profile store refuses is named with its own fix, on every surface" {
-    if (native_keychain.mayUseKeychain()) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "");
-    defer alloc.free(home);
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("HOME", home);
-    try env.put("FX_DISABLE_KEYCHAIN", "1");
-    io_mod.setEnvironMap(&env);
-    defer io_mod.resetEnvironForTest();
-    var fx_dir = try io_mod.openOrCreateVerifiedPrivateDirFromDir(tmp.dir, ".fx");
-    defer fx_dir.close();
-    try fx_dir.dir.writeFile(io_mod.getIo(), .{ .sub_path = profile_paths.api_key_file_name, .data = "fxsentinel-f5001-status", .flags = .{ .permissions = .fromMode(0o644) } });
-
-    const unreadable = StatusSnapshot{ .stored_key_status = .unavailable };
-    const selected = StatusSnapshot{ .stored_key_status = .unavailable, .required_source = .stored_key };
-    const cli = (try unreadable.missingHelpFor(alloc, .cli, null)).?;
-    defer alloc.free(cli);
-    try std.testing.expectEqualStrings("fx could not read the stored API key: ~/.fx/api-key is open to other users, so fx does not read it. Run `chmod 600 ~/.fx/api-key`, then try again. Set FX_TRACE_LOG for the failing step, or set AI_GATEWAY_API_KEY.", cli);
-    const picked = (try selected.missingHelpFor(alloc, .interactive, null)).?;
-    defer alloc.free(picked);
-    try std.testing.expect(std.mem.startsWith(u8, picked, "The selected stored API key could not be read: ~/.fx/api-key is open to other users"));
-    const doctor = try selected.formatDoctorDetail(alloc);
-    defer alloc.free(doctor);
-    try std.testing.expect(std.mem.find(u8, doctor, "chmod 600 ~/.fx/api-key") != null);
-    for ([_][]const u8{ cli, picked, doctor }) |text| try std.testing.expect(std.mem.find(u8, text, "fxsentinel") == null);
-
-    // With FX_HOME outside the home folder, the text names the real place.
-    var moved_tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer moved_tmp.cleanup();
-    const moved_parent = try io_mod.dirRealpathAlloc(alloc, moved_tmp.dir, "");
-    defer alloc.free(moved_parent);
-    const moved = try std.Io.Dir.path.join(alloc, &.{ moved_parent, "fx-profile" });
-    defer alloc.free(moved);
-    try profile_paths.useFxHome(moved, home);
-    defer profile_paths.resetFxHomeForTest();
-    var moved_dir = try io_mod.openOrCreateVerifiedPrivateDirFromDir(moved_tmp.dir, "fx-profile");
-    defer moved_dir.close();
-    try moved_dir.dir.writeFile(io_mod.getIo(), .{ .sub_path = profile_paths.api_key_file_name, .data = "fxsentinel-f5001-moved", .flags = .{ .permissions = .fromMode(0o600) } });
-    try std.Io.Dir.hardLink(moved_dir.dir, profile_paths.api_key_file_name, moved_tmp.dir, "second-link", io_mod.getIo(), .{});
-    const moved_text = (try unreadable.missingHelpFor(alloc, .cli, null)).?;
-    defer alloc.free(moved_text);
-    const moved_key = try std.Io.Dir.path.join(alloc, &.{ moved, profile_paths.api_key_file_name });
-    defer alloc.free(moved_key);
-    try std.testing.expect(std.mem.find(u8, moved_text, moved_key) != null);
-    try std.testing.expect(std.mem.find(u8, moved_text, "Remove the other link") != null);
-    try std.testing.expect(std.mem.find(u8, moved_text, "~/.fx") == null);
-}
-
-test "a Gemini key file the profile store refuses is named with its fix in the status" {
-    if (native_keychain.mayUseKeychain()) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "");
-    defer alloc.free(home);
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("HOME", home);
-    try env.put("FX_DISABLE_KEYCHAIN", "1");
-    io_mod.setEnvironMap(&env);
-    defer io_mod.resetEnvironForTest();
-    var fx_dir = try io_mod.openOrCreateVerifiedPrivateDirFromDir(tmp.dir, ".fx");
-    defer fx_dir.close();
-    try fx_dir.dir.symLink(io_mod.getIo(), "/nowhere/fxsentinel-f5001-gemini", profile_paths.gemini_api_key_file_name, .{});
-
-    const status = StatusSnapshot{ .failure = .{ .source = .gemini_api_key, .reason = .invalid_storage } };
-    const help = (try status.missingHelpFor(alloc, .cli, null)).?;
-    defer alloc.free(help);
-    try std.testing.expectEqualStrings("fx could not read the saved Gemini API key: ~/.fx/gemini-api-key is not a plain file, so fx does not read it. Replace it with the real file, then try again.", help);
 }
 
 test "performApiKeySave maps StoredKeyUnsupportedForKeychain for gateway and google and wipes the key" {

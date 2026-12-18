@@ -39,7 +39,7 @@ else
     struct {};
 
 const Allocator = std.mem.Allocator;
-const teams_endpoint = if (fleet_profile.enabled) "" else "https://api.vercel.com/v2/teams";
+const teams_endpoint = "";
 /// A team list page returns full team objects, so it can far exceed the
 /// OAuth transport's default response limit.
 const teams_response_max_bytes: usize = 4 * 1024 * 1024;

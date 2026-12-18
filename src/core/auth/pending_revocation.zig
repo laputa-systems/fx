@@ -38,7 +38,6 @@
 //! the request, no longer holds it back.
 
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -49,8 +48,6 @@ const leased_lock = @import("../shared/leased_lock.zig");
 const process_tree = @import("../execution/process_tree.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const oauth = @import("oauth.zig");
-const google_session = @import("google_session.zig");
-const oauth_session = @import("oauth_session.zig");
 const oauth_transport = @import("oauth_transport.zig");
 const secret = @import("secret.zig");
 const session_presence = @import("session_presence.zig");
@@ -66,18 +63,9 @@ pub const Source = enum {
     mcp,
 
     fn files(self: Source) Files {
-        if (comptime fleet_profile.enabled) {
-            return switch (self) {
-                .mcp => .{ .record = "mcp-revocations.json", .lock = "mcp-revocations.lock", .label = "MCP kept sign-outs", .keychain_marker = "mcp-revocations.keychain" },
-                else => .{ .record = "revocations.json", .lock = "revocations.lock", .label = "kept sign-outs" },
-            };
-        }
         return switch (self) {
-            .codex => .{ .record = "chatgpt-revocations.json", .lock = "chatgpt-revocations.lock", .label = "Codex kept sign-outs" },
-            .grok => .{ .record = "grok-revocations.json", .lock = "grok-revocations.lock", .label = "Grok kept sign-outs" },
-            .google => .{ .record = "google-revocations.json", .lock = "google-revocations.lock", .label = "Google kept sign-outs", .keychain_marker = "google-revocations.keychain" },
-            .fx_login => .{ .record = "auth-revocations.json", .lock = "auth-revocations.lock", .label = "fx login kept sign-outs", .keychain_marker = "auth-revocations.keychain" },
             .mcp => .{ .record = "mcp-revocations.json", .lock = "mcp-revocations.lock", .label = "MCP kept sign-outs", .keychain_marker = "mcp-revocations.keychain" },
+            else => .{ .record = "revocations.json", .lock = "revocations.lock", .label = "kept sign-outs" },
         };
     }
 };
@@ -478,49 +466,6 @@ const KeychainBackend = struct {
     delete_fn: *const fn (?*anyopaque, Allocator) anyerror!void,
 };
 
-const native_keychain_backend: KeychainBackend = .{
-    .load_fn = nativeKeychainLoad,
-    .store_fn = nativeKeychainStore,
-    .delete_fn = nativeKeychainDelete,
-};
-
-fn nativeKeychainLoad(_: ?*anyopaque, alloc: Allocator) anyerror!?[]u8 {
-    return native_keychain.loadOAuthPendingRevocations(alloc) catch |err| switch (err) {
-        error.KeychainItemNotFound => null,
-        else => err,
-    };
-}
-
-fn nativeKeychainStore(_: ?*anyopaque, value: []const u8) anyerror!void {
-    return native_keychain.storeOAuthPendingRevocations(value);
-}
-
-fn nativeKeychainDelete(_: ?*anyopaque, alloc: Allocator) anyerror!void {
-    _ = try native_keychain.deleteOAuthPendingRevocations(alloc);
-}
-
-/// Google logins' record, in its own Keychain item.
-const google_keychain_backend: KeychainBackend = .{
-    .load_fn = googleKeychainLoad,
-    .store_fn = googleKeychainStore,
-    .delete_fn = googleKeychainDelete,
-};
-
-fn googleKeychainLoad(_: ?*anyopaque, alloc: Allocator) anyerror!?[]u8 {
-    return native_keychain.loadGooglePendingRevocations(alloc) catch |err| switch (err) {
-        error.KeychainItemNotFound => null,
-        else => err,
-    };
-}
-
-fn googleKeychainStore(_: ?*anyopaque, value: []const u8) anyerror!void {
-    return native_keychain.storeGooglePendingRevocations(value);
-}
-
-fn googleKeychainDelete(_: ?*anyopaque, alloc: Allocator) anyerror!void {
-    _ = try native_keychain.deleteGooglePendingRevocations(alloc);
-}
-
 /// MCP logins' record, in its own Keychain item.
 const mcp_keychain_backend: KeychainBackend = .{
     .load_fn = mcpKeychainLoad,
@@ -559,26 +504,12 @@ pub const Place = struct {
     /// by tests.
     parent: ?std.Io.Dir = null,
 
-    pub fn selectUsesKeychain(source: Source, os_tag: std.Target.Os.Tag, disable_switch: ?[]const u8) bool {
-        if (comptime fleet_profile.enabled) return false;
-        if (comptime !fleet_profile.enabled) return switch (source) {
-            .fx_login => oauth_session.selectStoresInKeychain(os_tag, disable_switch),
-            .google => google_session.selectStoresInKeychain(os_tag, disable_switch),
-            .codex, .grok, .mcp => false,
-        };
-        unreachable;
+    pub fn selectUsesKeychain(_: Source, _: std.Target.Os.Tag, _: ?[]const u8) bool {
+        return false;
     }
 
     fn keychainBackendFor(source: Source) ?KeychainBackend {
-        if (comptime fleet_profile.enabled) {
-            return if (source == .mcp) mcp_keychain_backend else null;
-        }
-        return switch (source) {
-            .fx_login => native_keychain_backend,
-            .google => google_keychain_backend,
-            .mcp => mcp_keychain_backend,
-            .codex, .grok => null,
-        };
+        return if (source == .mcp) mcp_keychain_backend else null;
     }
 
     /// Resolves a source's store location from whether its login's store uses
@@ -589,15 +520,7 @@ pub const Place = struct {
     }
 
     pub fn of(source: Source) Place {
-        if (comptime fleet_profile.enabled) return ofWithLoginInKeychain(source, false);
-        // libfx hosts keep logins themselves; the Keychain code is macOS-only.
-        if (comptime host_target.is_wasm) return .{ .source = source };
-        const login_in_keychain = switch (source) {
-            .fx_login => oauth_session.storesInKeychain(),
-            .google => google_session.storesInKeychain(),
-            .codex, .grok, .mcp => false,
-        };
-        return ofWithLoginInKeychain(source, login_in_keychain);
+        return ofWithLoginInKeychain(source, false);
     }
 
     /// The profile folder, or null when there is none and `open` is `.existing`.
@@ -1274,14 +1197,6 @@ fn recordMode(tmp: *testing.TmpDir, name: []const u8) !?u32 {
     return @intCast(stat.permissions.toMode() & 0o777);
 }
 
-test "a fake fx login Keychain keeps the kept sign-outs out of the macOS Keychain" {
-    var fake: oauth_session.FakeOAuthKeychain = .{ .alloc = std.testing.allocator };
-    defer fake.deinit();
-    fake.install();
-    defer oauth_session.FakeOAuthKeychain.uninstall();
-    try std.testing.expect(Place.of(.fx_login).keychain == null);
-}
-
 test "a kept sign-out is a private record that a confirmed retry removes" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -1908,24 +1823,6 @@ test "pending revocation backend selection uses profile file when FX_DISABLE_KEY
     io_mod.setEnvironMap(&env);
     defer io_mod.resetEnvironForTest();
     try testing.expect(mcpPlace("/Users/example", true).keychain == null);
-}
-
-test "google kept sign-outs select Keychain on macOS with switch off and profile file with switch on" {
-    try testing.expect(Place.selectUsesKeychain(.google, .macos, null));
-    try testing.expect(Place.selectUsesKeychain(.google, .macos, "0"));
-    try testing.expect(!Place.selectUsesKeychain(.google, .macos, "1"));
-    try testing.expect(!Place.selectUsesKeychain(.google, .macos, "true"));
-    try testing.expect(!Place.selectUsesKeychain(.google, .linux, null));
-    try testing.expectEqualStrings("google-revocations.keychain", Source.google.files().keychain_marker);
-
-    const kc = Place.ofWithLoginInKeychain(.google, true);
-    try testing.expect(kc.keychain != null);
-    try testing.expectEqual(google_keychain_backend.load_fn, kc.keychain.?.load_fn);
-    try testing.expectEqual(google_keychain_backend.store_fn, kc.keychain.?.store_fn);
-    try testing.expectEqual(google_keychain_backend.delete_fn, kc.keychain.?.delete_fn);
-    try testing.expect(Place.ofWithLoginInKeychain(.google, false).keychain == null);
-    try testing.expect(Place.ofWithLoginInKeychain(.codex, true).keychain == null);
-    try testing.expect(Place.ofWithLoginInKeychain(.grok, true).keychain == null);
 }
 
 fn expectNoTokenInDir(dir: std.Io.Dir, needle: []const u8) !void {

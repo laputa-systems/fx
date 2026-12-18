@@ -1,5 +1,4 @@
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const builtin = @import("builtin");
 const bounded_process = @import("../shared/bounded_process.zig");
@@ -79,7 +78,7 @@ const FindGenericPasswordFn = *const fn (
     item_ref: ?*?*anyopaque,
 ) callconv(.c) i32;
 
-pub const service_name = if (fleet_profile.enabled) "FX_PROVIDER_API_KEY" else "FX_AI_GATEWAY_API_KEY";
+pub const service_name = "FX_PROVIDER_API_KEY";
 pub const gemini_api_key_service_name = "FX_GEMINI_API_KEY";
 /// The sign-in credentials the MCP engine hands fx to keep, a different format.
 /// Not `FX_MCP_OAUTH_CREDENTIALS_V2`: fx builds that still run read and

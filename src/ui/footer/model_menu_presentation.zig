@@ -1,6 +1,5 @@
 const std = @import("std");
 const display_width = @import("../../core/shared/display_width.zig");
-const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const list_window = @import("../../core/shared/list_window.zig");
 const model_cache_runtime = @import("../../core/app/model_cache_runtime.zig");
 const model_capabilities = @import("../../core/config/model_capabilities.zig");
@@ -126,16 +125,8 @@ const ModelMenuLayout = struct {
 /// own heading: only for a team that has Token Pass, only while nothing is
 /// typed, since a search ranks models by match, and only when other models
 /// follow them.
-fn tokenPassLeadCount(projection: ModelMenuProjection, match_count: usize) ?usize {
-    if (comptime fleet_profile.enabled) return null;
-    if (!projection.token_pass or projection.query.len > 0) return null;
-    var count: usize = 0;
-    while (count < match_count) : (count += 1) {
-        const item = projection.itemAt(count) orelse break;
-        if (!item.token_pass) break;
-    }
-    if (count == 0 or count == match_count) return null;
-    return count;
+fn tokenPassLeadCount(_: ModelMenuProjection, _: usize) ?usize {
+    return null;
 }
 
 /// One line of a grouped list: the Token Pass heading, its models, a gap,
@@ -224,7 +215,7 @@ pub inline fn composeModelMenuRow(
     const item_row: u16, const display_index: usize = if (layout.token_pass_rows) |token_pass_rows| blk: {
         const line = groupedFirstLine(window_start, token_pass_rows, layout.match_count, layout.body_rows) + body_offset;
         switch (groupedLine(line, token_pass_rows)) {
-            .token_pass_heading => return composeGroupHeading(alloc, if (comptime fleet_profile.enabled) "Models" else "Token Pass", width),
+            .token_pass_heading => return composeGroupHeading(alloc, "Models" , width),
             .gap => return row,
             .others_heading => return composeGroupHeading(alloc, "All Models", width),
             .item => |index| break :blk .{ 0, index },
@@ -291,7 +282,7 @@ fn providerTabLabel(index: usize) []const u8 {
         .all => "All",
         .anthropic => "Anthropic",
         .openai => "OpenAI",
-        .xai => if (comptime fleet_profile.enabled) "Other" else "xAI",
+        .xai => "Other",
         .zai => "Z.AI",
         .others => "Others",
     };
@@ -522,7 +513,7 @@ fn composeTitleRow(
 // offers shows as the footer's mark, so the row reads as one model, not a fast variant.
 const fast_fact = "Fast";
 // Listed first, so a narrow row cuts the other facts and keeps this one.
-const token_pass_fact = if (fleet_profile.enabled) "" else "Token Pass";
+const token_pass_fact = "";
 
 fn composeStateRow(alloc: Allocator, projection: ModelMenuProjection, width: u16) !std.ArrayList(u8) {
     const text = switch (projection.load_state) {
@@ -534,57 +525,19 @@ fn composeStateRow(alloc: Allocator, projection: ModelMenuProjection, width: u16
 }
 
 fn loadedCatalogStatusText(state: model_cache_runtime.ModelMenuCatalogState) ?[]const u8 {
-    if (comptime fleet_profile.enabled) {
-        if (retryableFailureText(state.failure)) |text| return text;
-        if (state.from_profile_settings) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
-        if (state.private_models_hidden) return null;
-        if (state.access_level == .authenticated) return "Provider catalog: models from profile settings.";
-        return null;
-    }
     if (retryableFailureText(state.failure)) |text| return text;
     if (state.from_profile_settings) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
-    if (state.private_models_hidden) {
-        const reason = state.public_only_reason orelse return "Using the public model catalog.";
-        return switch (reason) {
-            .no_credential => "Using the public model catalog; sign in or use an API key for team-private models.",
-            .fx_login_team_required => "Choose a Vercel team to load its private models.",
-            .fx_login_refresh_required => "Vercel sign-in must refresh before team-private models can load.",
-            .credential_refresh_required => "The selected sign-in must refresh before authenticated models can load.",
-            .credential_refresh_failed => "Vercel sign-in refresh failed; using the public model catalog.",
-            .authenticated_credential_rejected => "Your Gateway credential was rejected; using the public model catalog.",
-            .chatgpt_subscription => "Codex models require an authenticated Codex catalog.",
-            .grok_subscription => "Grok models require an authenticated Grok catalog.",
-        };
-    }
-    if (state.access_level == .authenticated) {
-        const source = state.source orelse return "Using an authenticated AI Gateway catalog.";
-        return switch (source) {
-            .fx_login => "Gateway catalog: authenticated with fx login.",
-            .ai_gateway_api_key => "Note: Gateway catalog is authenticated with an API key",
-            .vercel_oidc_token => "Gateway catalog: authenticated with the Vercel session.",
-            .stored_key => "Gateway catalog: authenticated with the stored API key.",
-            .chatgpt_subscription => "Codex catalog: authenticated with a subscription.",
-            .grok_subscription => "Grok catalog: authenticated with a subscription.",
-            .gemini_api_key => "Google catalog: authenticated with Gemini API key.",
-            .google_subscription => "Using your Google AI Ultra plan",
-            .host_managed => "Provider catalog: authentication is managed by the host.",
-            .configured => "Provider catalog: models from profile settings.",
-        };
-    }
+    if (state.private_models_hidden) return null;
+    if (state.access_level == .authenticated) return "Provider catalog: models from profile settings.";
     return null;
 }
 
 fn retryableFailureText(failure: ?model_cache_runtime.ModelMenuCatalogState.Failure) ?[]const u8 {
     const value = failure orelse return null;
     if (!value.retryable) return null;
-    if (comptime fleet_profile.enabled) return switch (value.category) {
+    return switch (value.category) {
         .rate_limited => "The provider rate limited model discovery; fx retries automatically.",
         .transport, .gateway_unavailable => "Could not reach the model provider; fx retries automatically.",
-        else => "Could not refresh model catalog; fx retries automatically.",
-    };
-    return switch (value.category) {
-        .rate_limited => "AI Gateway rate limited model discovery; fx retries automatically.",
-        .transport, .gateway_unavailable => "Could not reach AI Gateway; fx retries automatically.",
         else => "Could not refresh model catalog; fx retries automatically.",
     };
 }

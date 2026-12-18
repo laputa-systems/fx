@@ -6,8 +6,6 @@
 const std = @import("std");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
 const provider_order = @import("../shared/provider_order.zig");
-const fleet_profile = @import("fleet_profile.zig");
-
 const Allocator = std.mem.Allocator;
 
 pub const sandbox_team_key = "sandbox_team";
@@ -257,14 +255,14 @@ const upstream_keys = [_]Key{
     .{ .name = "collapse_tool_calls", .where = .profile, .kind = .boolean, .description = "Show a summary for each group of tool calls" },
     .{ .name = "context", .where = .project_safe, .kind = .boolean, .description = "Load project instructions such as AGENTS.md" },
     .{ .name = "context_limits", .where = .profile, .kind = .object, .map = true, .description = "Context limits by name, in bytes or off, as --context-limit takes them" },
-    .{ .name = "credential_source", .where = .profile, .kind = .string, .extra = &.{ .values = if (fleet_profile.enabled) &.{ "stored_key", "configured" } else &.{ "vercel_oidc_token", fleet_profile.neutralizeText("ai_gateway_api_key"), "fx_login", "stored_key", "chatgpt_subscription", fleet_profile.neutralizeText("grok_subscription"), "gemini_api_key", "google_subscription" } }, .description = if (fleet_profile.enabled) "The saved credential fx uses" else "The saved credential fx uses; fx login sets it" },
+    .{ .name = "credential_source", .where = .profile, .kind = .string, .extra = &.{ .values = &.{ "stored_key", "configured" } }, .description = "The saved credential fx uses" },
     .{ .name = "disabledMcpjsonServers", .where = .profile, .kind = .strings, .workspace_only = true, .description = "Project MCP servers rejected in this workspace; manage them with fx mcp approve and reject" },
     .{ .name = "effort", .where = .profile, .kind = .string_or_null, .description = "Reasoning effort: auto or a name the model supports; null means auto" },
     .{ .name = "enableAllProjectMcpServers", .where = .profile, .kind = .boolean, .workspace_only = true, .description = "Approve every server in this workspace's .mcp.json, also ones added later; set it with /trust, and keep one server off with fx mcp reject" },
     .{ .name = "enabledMcpjsonServers", .where = .profile, .kind = .strings, .workspace_only = true, .description = "Project MCP servers approved in this workspace; manage them with fx mcp approve and reject" },
     .{ .name = "env_allow", .where = .profile, .kind = .strings, .description = "Variables whose names look secret that the agent's commands still get when fx removes such variables" },
     // `experimental.google` turned the Google provider on before it shipped.
-    .{ .name = "experimental", .where = .profile, .kind = .switches, .extra = &.{ .children = &experimental_children, .child_descriptions = &experimental_child_descriptions, .secret_children = &.{ "mods", "inline_tool_images", "child_cooperation", "remove_env_secrets", "provider_usage", "live_steering" }, .retired_children = if (fleet_profile.enabled) &.{} else &.{"google"} }, .description = "Unfinished features, off by default" },
+    .{ .name = "experimental", .where = .profile, .kind = .switches, .extra = &.{ .children = &experimental_children, .child_descriptions = &experimental_child_descriptions, .secret_children = &.{ "mods", "inline_tool_images", "child_cooperation", "remove_env_secrets", "provider_usage", "live_steering" }, .retired_children = &.{} }, .description = "Unfinished features, off by default" },
     .{ .name = "fast_mode", .where = .profile, .kind = .boolean, .description = "Use faster inference when the model supports it" },
     .{ .name = "fast_mode_model_bound", .where = .profile, .kind = .boolean, .description = "Managed by fx alongside fast_mode" },
     .{ .name = "fast_talker", .where = .profile, .kind = .object, .map = true, .top_level_only = true, .description = "The model and effort that answer while fx works, for experimental live steering, by provider or connection, such as {\"codex\": {\"model\": \"<model id>\", \"effort\": \"low\"}}; unset uses the main model at its lowest effort" },
@@ -277,16 +275,16 @@ const upstream_keys = [_]Key{
     .{ .name = "maxxing_mode", .where = .retired, .kind = .any, .description = retired_description },
     .{ .name = "message_background", .where = .profile, .kind = .boolean, .description = "Fill the background behind your sent messages" },
     .{ .name = "model", .where = .profile, .kind = .string, .extra = &.{ .superseded_by = "models.gateway" }, .description = "Older form of models.gateway" },
-    .{ .name = "models", .where = .profile, .kind = .string_map, .map = true, .description = if (fleet_profile.enabled) "The saved model for each provider or connection" else "The saved model for each provider or connection, such as {\"gateway\": \"<model id>\"}" },
+    .{ .name = "models", .where = .profile, .kind = .string_map, .map = true, .description = "The saved model for each provider or connection" },
     .{ .name = "notifications", .where = .profile, .kind = .switches, .extra = &.{ .children = &sound_children, .child_descriptions = &sound_child_descriptions, .renamed_to = "sound" }, .description = "Older name of sound" },
     .{ .name = "permission", .where = .profile, .kind = .object, .map = true, .description = "Permission rules; manage them with /permissions" },
     .{ .name = "permission_mode", .where = .profile, .kind = .string, .extra = &.{ .values = &.{ "ask", "auto", "full-access", "yolo" } }, .description = "How fx handles tool calls that need permission; yolo is an older name for full-access" },
     .{ .name = "prompt_history", .where = .profile, .kind = .switches, .extra = &.{ .children = &.{"enabled"}, .child_descriptions = &.{"Save prompts and slash commands for input history"} }, .description = "Input history" },
-    .{ .name = "provider", .where = .profile, .kind = .string, .description = if (fleet_profile.enabled) "The service for model requests: a name under providers" else "The service for model requests: gateway, google, codex, grok, or a name under providers" },
-    .{ .name = "provider_order", .where = .project_safe, .kind = .strings, .extra = &.{ .max_items = provider_order.max_entries }, .description = if (fleet_profile.enabled) "Preferred providers, in order" else "Preferred AI Gateway providers, in order" },
-    .{ .name = "provider_strict", .where = .project_safe, .kind = .boolean, .description = if (fleet_profile.enabled) "Restrict model requests to provider_order" else "Send AI Gateway model requests only to the providers in provider_order; web search backends are search engines, not providers, so it does not limit them" },
+    .{ .name = "provider", .where = .profile, .kind = .string, .description = "The service for model requests: a name under providers" },
+    .{ .name = "provider_order", .where = .project_safe, .kind = .strings, .extra = &.{ .max_items = provider_order.max_entries }, .description = "Preferred providers, in order" },
+    .{ .name = "provider_strict", .where = .project_safe, .kind = .boolean, .description = "Restrict model requests to provider_order" },
     .{ .name = "providers", .where = .profile, .kind = .object, .map = true, .top_level_only = true, .description = "Named custom model connections" },
-    .{ .name = "review_model", .where = .profile, .kind = .string, .description = if (fleet_profile.enabled) "The model that reviews actions in auto mode" else "The AI Gateway model that reviews actions in auto mode" },
+    .{ .name = "review_model", .where = .profile, .kind = .string, .description = "The model that reviews actions in auto mode" },
     .{ .name = "rex_resume_rule", .where = .profile, .kind = .boolean, .description = "Add fx's resume command to Rex's config, so Rex reopens sessions after a restart" },
     .{ .name = "rex_session_rename", .where = .profile, .kind = .boolean, .description = "In a Rex tab, name the Rex session after the chat's title when Rex lets agents rename sessions" },
     .{ .name = "sandbox", .where = .retired, .kind = .any, .description = retired_description },
@@ -305,7 +303,7 @@ const upstream_keys = [_]Key{
     .{ .name = "theme", .where = .profile, .kind = .string, .description = "off for the terminal's own colors, fx for fx's own (the default), light, dark, a theme fx ships (see /theme), or the name of a theme file in ~/.fx/themes or an enabled mod" },
     .{ .name = "tool_placement", .where = .profile, .kind = .string_map, .map = true, .extra = &.{ .values = &.{ "always", "on_demand", "direct", "toolbox" } }, .description = "When the agent gets each built-in tool: \"always\" puts the tool in every request, and \"on_demand\" lets the agent find it when it needs it (default: on_demand for install_skill and monitor; always for the rest)" },
     .{ .name = "trusted", .where = .retired, .kind = .any, .description = retired_description },
-    .{ .name = "ultrafast_mode", .where = .profile, .kind = .boolean, .description = if (fleet_profile.enabled) "Request the higher-priced Ultrafast tier" else "Request the higher-priced Ultrafast tier for an eligible AI Gateway model" },
+    .{ .name = "ultrafast_mode", .where = .profile, .kind = .boolean, .description = "Request the higher-priced Ultrafast tier" },
     .{ .name = "update_channel", .where = .profile, .kind = .string, .extra = &.{ .values = &.{ "stable", "dev" } }, .description = "Release channel for updates" },
     .{ .name = "web_fetch_worker_model", .where = .retired, .kind = .any, .description = retired_description },
     .{ .name = "workspaces", .where = .profile, .kind = .workspaces, .map = true, .top_level_only = true, .description = "Overrides for each workspace, by absolute path" },
@@ -343,7 +341,7 @@ fn fleetKeys(comptime input: []const Key) []const Key {
     return list;
 }
 
-pub const keys = if (fleet_profile.enabled) fleetKeys(&upstream_keys) else &upstream_keys;
+pub const keys = fleetKeys(&upstream_keys);
 
 const names = blk: {
     var list: [keys.len][]const u8 = undefined;
@@ -887,7 +885,6 @@ test "tool_placement says always and on_demand in plain words, and lists the old
 }
 
 test "fleet profile excludes retired configuration keys" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     for ([_][]const u8{
         "gateway_endpoint",
         "codex_model",

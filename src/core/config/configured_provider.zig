@@ -320,7 +320,7 @@ fn leave(at: ?*FailurePath) void {
 
 // `model_provider.zig` imports this file, so the advice spells the providers
 // out; a test keeps them in the catalog's order.
-const reserved_provider_advice = if (fleet_profile.enabled) "this name is not approved for a configured connection; use opencode-go, openrouter, or omlx" else "gateway, google, codex, and grok are fx's own providers; give the connection another name";
+const reserved_provider_advice = "this name is not approved for a configured connection; use opencode-go, openrouter, or omlx";
 
 /// What the person does about a setting fx refused with `err`, or null when
 /// `err` is not one the settings parser returns.
@@ -507,7 +507,6 @@ pub const Registry = struct {
     }
 
     pub fn requireFleetApproved(self: Registry) fleet_profile.AdmissionError!void {
-        if (!fleet_profile.enabled) return;
         for (self.definitions) |definition| {
             try fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url);
             if (fleet_profile.isOmlx(definition.id) and definition.auth != .none) return error.FleetAuthNotApproved;
@@ -545,9 +544,7 @@ fn parse_definition(owned: Allocator, id: []const u8, value: std.json.Value, at:
     enter(at, "auth");
     const auth = try parse_auth(owned, try required(value, "auth"), at, if (mod_source) |src| src.dir else null);
     leave(at);
-    if (comptime fleet_profile.enabled) {
-        if (fleet_profile.isOmlx(id) and auth != .none) return error.FleetAuthNotApproved;
-    }
+    if (fleet_profile.isOmlx(id) and auth != .none) return error.FleetAuthNotApproved;
     var mode: ToolChoiceMode = .omit;
     if (value.object.get("tool_choice_mode")) |choice| {
         enter(at, "tool_choice_mode");
@@ -605,13 +602,7 @@ fn optional_model(owned: Allocator, parent: std.json.Value, key: []const u8, at:
 
 /// `owned` is the registry's arena; the returned slices live there.
 fn parse_auth(owned: Allocator, value: std.json.Value, at: ?*FailurePath, mod_dir: ?[]const u8) ParseError!Auth {
-    if (comptime fleet_profile.enabled) {
-        if (value == .object and value.object.contains("file")) return error.InvalidAuth;
-    } else if (value == .object and value.object.contains("file")) {
-        if (mod_dir != null or @import("build_options").libfx) return error.InvalidAuth;
-        const name = token_file.parseBearerFile(value) orelse return error.InvalidAuth;
-        return .{ .bearer_file = try owned.dupe(u8, name) };
-    }
+    if (value == .object and value.object.contains("file")) return error.InvalidAuth;
     try check_fields(value, &.{ "type", "env", "command" }, at);
     const kind = try required(value, "type");
     if (kind != .string) return error.InvalidAuth;
@@ -828,7 +819,6 @@ fn parse_efforts(owned: Allocator, connection_id: []const u8, value: std.json.Va
 }
 
 fn validateFleetRequestFields(connection_id: []const u8, value: std.json.Value, at: ?*FailurePath) ParseError!void {
-    if (comptime !fleet_profile.enabled) return;
     if (!fleet_profile.isOpenRouter(connection_id)) return;
     if (value != .object) return error.InvalidRequestFields;
     var iterator = value.object.iterator();
@@ -928,7 +918,7 @@ fn required(value: std.json.Value, name: []const u8) ParseError!std.json.Value {
 
 /// Built-in provider names added after custom connections shipped; skipped
 /// with a non-fatal warning in saved `providers` so existing files stay usable.
-pub const late_reserved_ids: []const []const u8 = if (fleet_profile.enabled) &.{} else &.{"google"};
+pub const late_reserved_ids: []const []const u8 = &.{};
 
 pub fn late_reserved_name(id: []const u8) ?[]const u8 {
     for (late_reserved_ids) |reserved| {
@@ -948,11 +938,6 @@ pub fn validate_id(id: []const u8) error{ LimitExceeded, InvalidProviderId, Rese
     if (id.len == 0 or !std.ascii.isAlphabetic(id[0])) return error.InvalidProviderId;
     for (id) |byte| {
         if (!std.ascii.isAlphanumeric(byte) and byte != '_' and byte != '-') return error.InvalidProviderId;
-    }
-    if (comptime !fleet_profile.enabled) {
-        for ([_][]const u8{ "gateway", "codex", "grok" }) |reserved| {
-            if (std.ascii.eqlIgnoreCase(id, reserved)) return error.ReservedProviderId;
-        }
     }
 }
 
@@ -1976,7 +1961,6 @@ test "the reserved-name advice names fx's providers in catalog order, for settin
 
 
 test "fleet profile admits only approved connections and OpenRouter request constraints" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var approved = try Registry.parse_json(alloc,
         \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}},

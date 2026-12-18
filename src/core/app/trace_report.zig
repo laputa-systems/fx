@@ -1519,19 +1519,11 @@ fn writeAuthState(r: *Records, app: anytype) !void {
     const App = @TypeOf(app.*);
     if (comptime !@hasField(App, "auth")) return;
     const auth_view = app.auth.view();
-    if (comptime fleet_profile.enabled) {
-        try r.writeObject("auth", .{
-            .source = auth_view.activeSourceLabel(),
-            .refreshable = auth_view.refreshable,
-            .provider_team = auth_view.gatewayTeamStatus().label(),
-        });
-    } else {
-        try r.writeObject("auth", .{
-            .source = auth_view.activeSourceLabel(),
-            .refreshable = auth_view.refreshable,
-            .gateway_team = auth_view.gatewayTeamStatus().label(),
-        });
-    }
+    try r.writeObject("auth", .{
+        .source = auth_view.activeSourceLabel(),
+        .refreshable = auth_view.refreshable,
+        .provider_team = auth_view.gatewayTeamStatus().label(),
+    });
 }
 
 /// Writes the `process` object on its own, for the place a snapshot left in
@@ -2539,17 +2531,10 @@ noinline fn writeNetworkCallFields(r: *Records, call: *const diagnostics.Network
         .served_by = optText(call.servedBy()),
         .effort = optText(call.effort()),
     });
-    if (comptime fleet_profile.enabled) {
-        try r.writeFields(.{
-            .provider_error = optMasked(call.gatewayErrorMessage()),
-            .provider_schema = optMasked(call.gatewaySchemaDiagnostic()),
-        });
-    } else {
-        try r.writeFields(.{
-            .gateway_error = optMasked(call.gatewayErrorMessage()),
-            .gateway_schema = optMasked(call.gatewaySchemaDiagnostic()),
-        });
-    }
+    try r.writeFields(.{
+        .provider_error = optMasked(call.gatewayErrorMessage()),
+        .provider_schema = optMasked(call.gatewaySchemaDiagnostic()),
+    });
     try r.writeFields(.{
         .request_shape = optMasked(call.gatewayRequestShape()),
     });
@@ -3377,23 +3362,13 @@ noinline fn writeAutoReviewFields(r: *Records, review: *const diagnostics.AutoRe
     if (attempts.len > 0) {
         try r.beginArray("attempts");
         for (attempts) |*attempt| {
-            if (comptime fleet_profile.enabled) {
-                try r.writeItem(.{
-                    .result = fleet_profile.tagName(attempt.result),
-                    .elapsed_ms = attempt.elapsed_ms,
-                    .@"error" = optText(attempt.errorName()),
-                    .http_status = nzU64(attempt.http_status),
-                    .provider_reason = optMasked(attempt.gatewayReason()),
-                });
-            } else {
-                try r.writeItem(.{
-                    .result = fleet_profile.tagName(attempt.result),
-                    .elapsed_ms = attempt.elapsed_ms,
-                    .@"error" = optText(attempt.errorName()),
-                    .http_status = nzU64(attempt.http_status),
-                    .gateway_reason = optMasked(attempt.gatewayReason()),
-                });
-            }
+            try r.writeItem(.{
+                .result = fleet_profile.tagName(attempt.result),
+                .elapsed_ms = attempt.elapsed_ms,
+                .@"error" = optText(attempt.errorName()),
+                .http_status = nzU64(attempt.http_status),
+                .provider_reason = optMasked(attempt.gatewayReason()),
+            });
         }
         try r.endArray();
     }

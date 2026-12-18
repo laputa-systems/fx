@@ -2241,17 +2241,6 @@ fn putModelPreference(
     };
     const provider_key = if (preference.provider == .configured) try arena.dupe(u8, preference.provider.label()) else preference.provider.label();
     changed = try putString(arena, models, provider_key, preference.model) or changed;
-    if (comptime fleet_profile.enabled) return changed;
-    const legacy_key = switch (preference.provider) {
-        .gateway => "model",
-        .codex => "codex_model",
-        .grok => "grok_model",
-        .google, .configured => return changed,
-    };
-    if (root.contains(legacy_key)) {
-        _ = root.orderedRemove(legacy_key);
-        changed = true;
-    }
     return changed;
 }
 
@@ -2529,16 +2518,6 @@ fn validateKnownSettingsObject(
     if (object.get("provider")) |value| {
         if (value != .string or model_provider.parse(value.string) == null) {
             return error.InvalidSettingsFormat;
-        }
-    }
-    if (comptime !fleet_profile.enabled) {
-        if (object.get("codex_model")) |value| {
-            if (value != .string) return error.InvalidSettingsFormat;
-            try validateModel(value.string);
-        }
-        if (object.get("grok_model")) |value| {
-            if (value != .string) return error.InvalidSettingsFormat;
-            try validateModel(value.string);
         }
     }
     if (object.get("models")) |value| {

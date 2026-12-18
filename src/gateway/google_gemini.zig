@@ -23,7 +23,7 @@ const vercel_model_policy = @import("vercel_model_policy.zig");
 
 const Allocator = std.mem.Allocator;
 
-const default_base_url = if (fleet_profile.enabled) "" else "https://generativelanguage.googleapis.com";
+const default_base_url = "";
 const api_key_path = "/v1beta/interactions";
 const plan_path = "/v1beta/interactions:createPerUserQuota";
 const models_path = "/v1beta/models";

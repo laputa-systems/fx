@@ -72,30 +72,13 @@ pub const Set = struct {
     configured_context: ?*anyopaque = null,
 
     pub fn select(self: Set, provider: model_provider.ProviderId) Bundle {
-        if (comptime fleet_profile.enabled) {
-            if (provider != .configured) return .{};
-            const factory = self.configured_fn orelse return .{};
-            const registry = @import("../config/configured_provider.zig").Registry{ .definitions = self.definitions };
-            const bound = provider.bind(registry) catch return .{};
-            const definition = registry.get(bound.label()).?;
-            fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url) catch return .{};
-            return named(factory(self.configured_context, definition), definition.id);
-        }
-        return switch (provider) {
-            // Built-in labels have static storage.
-            .gateway => named(self.gateway, provider.label()),
-            .codex => named(self.codex, provider.label()),
-            .grok => named(self.grok, provider.label()),
-            .google => named(self.google, provider.label()),
-            .configured => blk: {
-                const factory = self.configured_fn orelse break :blk .{};
-                const registry = @import("../config/configured_provider.zig").Registry{ .definitions = self.definitions };
-                const bound = provider.bind(registry) catch break :blk .{};
-                const definition = registry.get(bound.label()).?;
-                // The id is borrowed from `definitions`, which outlive the bundle.
-                break :blk named(factory(self.configured_context, definition), definition.id);
-            },
-        };
+        if (provider != .configured) return .{};
+        const factory = self.configured_fn orelse return .{};
+        const registry = @import("../config/configured_provider.zig").Registry{ .definitions = self.definitions };
+        const bound = provider.bind(registry) catch return .{};
+        const definition = registry.get(bound.label()).?;
+        fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url) catch return .{};
+        return named(factory(self.configured_context, definition), definition.id);
     }
 
     /// Sends the gateway's chat stream through `pool`, a process-long pool of
@@ -271,7 +254,6 @@ test "a custom connection's stream carries its id for the trace" {
 }
 
 test "fleet profile resolves only approved configured bundles and fails closed otherwise" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     const configured_provider = @import("../config/configured_provider.zig");
     const empty = Set{};
     for ([_]model_provider.ProviderId{ .gateway, .codex, .grok, .google }) |id| {

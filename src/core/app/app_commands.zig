@@ -28,8 +28,6 @@ const credentials = @import("../auth/credentials.zig");
 const credits_lookup = @import("../gateway/credits_lookup.zig");
 const gateway_provider = @import("../gateway/gateway_provider.zig");
 const token_pass = @import("../gateway/token_pass.zig");
-const token_pass_check = @import("../gateway/token_pass_check.zig");
-const token_pass_runtime = @import("token_pass_runtime.zig");
 const update_target = @import("../upgrade/update_target.zig");
 const host = @import("../hosts/host.zig");
 const change_tracker_mod = @import("../workspace/change_tracker.zig");
@@ -48,7 +46,6 @@ const settings_catalog = @import("../config/settings_catalog.zig");
 const setting_change = @import("../config/setting_change.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const pasted_blocks = @import("../input/pasted_blocks.zig");
-const feedback_runtime = @import("../feedback/runtime.zig");
 const output_contracts = @import("../output/output_contracts.zig");
 const workspace_commands = @import("../workspace/workspace_commands.zig");
 const image_commands = @import("../images/image_commands.zig");
@@ -70,7 +67,6 @@ const previousOnOff = setting_change.previousOnOff;
 const holdOnOffSetting = app_agent_runtime.holdOnOffSetting;
 const info_panel = @import("../input/info_panel.zig");
 const usage = @import("../../usage/usage.zig");
-const usage_host = @import("usage_host.zig");
 const types = @import("../shared/types.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
 const transcript_runtime = @import("../../ui/transcript/runtime.zig");
@@ -592,45 +588,17 @@ pub fn Handlers(comptime App: type) type {
         /// (`app_host_calls.zig`), and the tick says how it went once it
         /// ended (`collectFeedbackFacts`). While an open still runs, another
         /// starts nothing. A test app with no jobs opens in place.
-        fn handleFeedback(app: *App) !void {
-            if (comptime fleet_profile.enabled) return;
-            if (comptime !@hasDecl(App, "urlOpener")) return writeFeedbackNotice(app, false);
-            if (comptime @hasField(App, "host_calls")) {
-                var call = try app_host_calls.OpenUrl.init(app.urlOpener(), feedback_runtime.url);
-                app.host_calls.feedback_open.begin(app.alloc, call) catch |err| {
-                    call.deinit();
-                    debug_trace.logf("core", "feedback open not started err={s}", .{@errorName(err)});
-                    if (err != error.JobBusy) try writeFeedbackNotice(app, false);
-                };
-                return;
-            }
-            try writeFeedbackNotice(app, app.urlOpener().open(app.alloc, feedback_runtime.url) catch false);
+        fn handleFeedback(_: *App) !void {
+            return;
         }
 
         /// Says how `/feedback`'s open went, once it ended.
-        pub fn collectFeedbackFacts(app: *App) !void {
-            if (comptime fleet_profile.enabled) return;
-            if (comptime !@hasField(App, "host_calls")) return;
-            var call = app.host_calls.feedback_open.take() orelse return;
-            defer call.deinit();
-            try writeFeedbackNotice(app, call.opened);
+        pub fn collectFeedbackFacts(_: *App) !void {
+            return;
         }
 
-        fn writeFeedbackNotice(app: *App, opened: bool) !void {
-            if (comptime fleet_profile.enabled) return;
-            if (opened) {
-                try status_note.showOn(app, .{
-                    .topic = "",
-                    .tone = .neutral,
-                    .body = "Opened https://fx.sh/feedback.",
-                });
-                return;
-            }
-            try status_note.showOn(app, .{
-                .topic = "",
-                .tone = .@"error",
-                .body = "Could not open https://fx.sh/feedback. Open it manually.",
-            });
+        fn writeFeedbackNotice(_: *App, _: bool) !void {
+            return;
         }
 
         /// Takes the trace's snapshot here, with reads that never wait, and
@@ -1137,99 +1105,33 @@ pub fn Handlers(comptime App: type) type {
 
         pub fn commandShowUsage(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime fleet_profile.enabled) {
-                try app.writeDomainNotice(.{ .topic = "usage", .tone = .warning, .body = "Usage is unavailable in this build profile." }, true);
-                return;
-            }
-            if (comptime !@hasField(App, "usage_dashboard")) {
-                try app.writeDomainNotice(.{
-                    .topic = "usage",
-                    .tone = .neutral,
-                    .body = "Usage is not available in this host.",
-                }, true);
-                return;
-            }
-            const had_active_usage = app.input_runtime.usage_menu.active;
-            if (had_active_usage) {
-                app.shell.render_requests.request(.footer);
-                return;
-            }
-            closeFooterMenus(app);
-            if (comptime @hasDecl(@TypeOf(app.input_runtime), "stashUsageDraft")) {
-                app.input_runtime.stashUsageDraft();
-            }
-            errdefer if (comptime @hasDecl(@TypeOf(app.input_runtime), "restoreUsageDraft")) {
-                _ = app.input_runtime.restoreUsageDraft(app.alloc);
-            };
-            var label_buf: usage_host.LabelBuffer = undefined;
-            if (usage_host.credential(&app.auth, &label_buf)) |credential| {
-                app.usage_dashboard.open(credential);
-            } else {
-                app.usage_dashboard.openUnavailable(usage_host.missingReason(&app.auth));
-            }
-            try installUsageSnapshot(app);
+            try app.writeDomainNotice(.{ .topic = "usage", .tone = .warning, .body = "Usage is unavailable in this build profile." }, true);
+            return;
         }
 
         /// Tab and ←→: lists `period` in the model table; never fetches.
-        pub fn refreshUsageMenu(app: *App, period: usage.Period) !void {
-            if (comptime fleet_profile.enabled) return;
-            if (comptime !@hasField(App, "usage_dashboard")) return;
-            if (app.input_runtime.usage_menu.setPeriod(period)) app.shell.render_requests.request(.footer);
+        pub fn refreshUsageMenu(_: *App, _: usage.Period) !void {
+            return;
         }
 
         /// `ctrl+r`: fetches unless a fetch is already running, then redraws.
-        pub fn reloadUsageMenu(app: *App, period: usage.Period) !void {
-            if (comptime fleet_profile.enabled) return;
-            if (comptime !@hasField(App, "usage_dashboard")) return;
-            _ = period;
-            _ = app.usage_dashboard.refresh();
-            try installUsageSnapshot(app);
+        pub fn reloadUsageMenu(_: *App, _: usage.Period) !void {
+            return;
         }
 
         /// Runs on every event-loop pass while `/usage` is open: starts the
         /// periodic refresh when due, and redraws when the dashboard changed
         /// or the minute turned ("updated 2m ago", and today at midnight).
-        pub fn collectUsageDashboardFacts(app: *App) !bool {
-            if (comptime fleet_profile.enabled) return false;
-            if (comptime !@hasField(App, "usage_dashboard")) return false;
-            const menu = &app.input_runtime.usage_menu;
-            if (!menu.active) return false;
-            app.usage_dashboard.tick();
-            const changed = app.usage_dashboard.generationCount() != menu.generation;
-            const shown_minute = if (menu.snapshot) |*s| @divFloor(s.now_ms, std.time.ms_per_min) else 0;
-            const minute_turned = @divFloor(app.usage_dashboard.nowMs(), std.time.ms_per_min) != shown_minute;
-            if (!changed and !minute_turned) return false;
-            try installUsageSnapshot(app);
-            return true;
+        pub fn collectUsageDashboardFacts(_: *App) !bool {
+            return false;
         }
 
-        pub fn closeUsageMenu(app: *App, reason: []const u8) void {
-            if (comptime fleet_profile.enabled) return;
-            const closed = if (comptime @hasDecl(@TypeOf(app.input_runtime), "closeUsageMenuClearingQuery"))
-                app.input_runtime.closeUsageMenuClearingQuery(app.alloc, reason)
-            else blk: {
-                const was_active = app.input_runtime.usage_menu.active;
-                app.input_runtime.usage_menu.close();
-                break :blk was_active;
-            };
-            if (!closed) return;
-            if (comptime @hasField(App, "usage_dashboard")) app.usage_dashboard.close();
-            app.shell.render_requests.request(.footer);
+        pub fn closeUsageMenu(_: *App, _: []const u8) void {
+            return;
         }
 
-        fn installUsageSnapshot(app: *App) !void {
-            if (comptime fleet_profile.enabled) return;
-            // Read the generation first, so a fetch finishing in between
-            // still triggers a redraw.
-            const generation = app.usage_dashboard.generationCount();
-            const snapshot = try app.usage_dashboard.snapshot(app.alloc);
-            const menu = &app.input_runtime.usage_menu;
-            const query = if (comptime @hasField(@TypeOf(app.input_runtime), "edit_state"))
-                app.input_runtime.edit_state.input.items
-            else
-                "";
-            if (menu.active) menu.replace(snapshot, generation, query) else menu.open(snapshot, generation);
-            app.shell.render_requests.request(.footer);
+        fn installUsageSnapshot(_: *App) !void {
+            return;
         }
 
         fn commandUndoLast(ctx: *anyopaque) !void {
@@ -2073,11 +1975,8 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandSubmitFeedback(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime fleet_profile.enabled) {
-                try app.writeDomainNotice(.{ .topic = "feedback", .tone = .warning, .body = "Feedback is unavailable in this build profile." }, true);
-                return;
-            }
-            try handleFeedback(app);
+            try app.writeDomainNotice(.{ .topic = "feedback", .tone = .warning, .body = "Feedback is unavailable in this build profile." }, true);
+            return;
         }
 
         fn commandCreateTrace(ctx: *anyopaque) !void {
@@ -2117,26 +2016,8 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandShowCredits(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime fleet_profile.enabled) {
-                try app.writeDomainNotice(.{ .topic = "credits", .tone = .warning, .body = "Credits are unavailable in this build profile." }, true);
-                return;
-            }
-            // The lookup runs in a `std.Io` task so a slow Gateway or issuer
-            // never holds the input loop; `collectCreditsFacts` writes its result.
-            if (comptime @hasField(App, "credits_lookup") and !@import("builtin").single_threaded) {
-                return startCreditsLookup(app);
-            }
-            const input: gateway_provider.CreditsLookupInput = .{
-                .credential = app.auth.apiKey(),
-                .credential_source = if (comptime @hasDecl(@TypeOf(app.auth), "credentialSource"))
-                    app.auth.credentialSource()
-                else
-                    null,
-                .tenant = app.auth.gatewayTeam(),
-            };
-            var snapshot = app.creditsProvider().fetch(app.alloc, input);
-            defer snapshot.deinit(app.alloc);
-            try writeCreditsNotice(app, snapshot, .current_credential);
+            try app.writeDomainNotice(.{ .topic = "credits", .tone = .warning, .body = "Credits are unavailable in this build profile." }, true);
+            return;
         }
 
         const CreditsLookupArgs = struct {
@@ -2144,64 +2025,18 @@ pub fn Handlers(comptime App: type) type {
             renewal: ?credits_lookup.Renewal,
         };
 
-        fn creditsLookupArgs(app: *App) CreditsLookupArgs {
-            if (comptime fleet_profile.enabled) return .{ .input = .{ .credential = null, .credential_source = null, .tenant = null }, .renewal = null };
-            // A due token still names the session; the task renews it before
-            // asking for credits.
-            const queued = app.auth.queuedPromptCredential();
-            const source = app.auth.credentialSource();
-            const renewal: ?credits_lookup.Renewal = if (source) |active|
-                if (credentials.sourceRefreshable(active) and app.auth.credentialNeedsRefresh())
-                    .{ .transport = app.auth.oauthTransport(), .source = active, .account_id = app.auth.accountId() }
-                else
-                    null
-            else
-                null;
-            return .{
-                .input = .{
-                    .credential = if (queued) |credential| credential.api_key else null,
-                    .credential_source = source,
-                    .tenant = if (queued) |credential| credential.gateway_team else null,
-                },
-                .renewal = renewal,
-            };
+        fn creditsLookupArgs(_: *App) CreditsLookupArgs {
+            return .{ .input = .{ .credential = null, .credential_source = null, .tenant = null }, .renewal = null };
         }
 
-        fn startCreditsLookup(app: *App) !void {
-            if (comptime fleet_profile.enabled) return;
-            const args = creditsLookupArgs(app);
-            const started = app.credits_lookup.start(app.creditsProvider(), args.input, args.renewal, tokenPassEpoch(app)) catch |err| {
-                if (err == error.OutOfMemory) return err;
-                debug_trace.logf("credits", "lookup start failed err={s}", .{@errorName(err)});
-                return app.writeDomainNotice(.{
-                    .topic = "credits",
-                    .tone = .@"error",
-                    .body = "fx could not start a background task to check credits. Try again.",
-                }, true);
-            };
-            try app.writeDomainNotice(.{
-                .topic = "credits",
-                .tone = .neutral,
-                .body = switch (started) {
-                    .started => "Checking credits…",
-                    .busy => "Credits are still loading.",
-                },
-            }, true);
+        fn startCreditsLookup(_: *App) !void {
+            return;
         }
 
         /// Writes the `/credits` result once its background lookup finishes,
         /// after adopting a credential the lookup renewed.
-        pub fn collectCreditsFacts(app: *App) !void {
-            if (comptime fleet_profile.enabled) return;
-            if (comptime !@hasField(App, "credits_lookup")) return;
-            var result = app.credits_lookup.take() orelse return;
-            defer result.deinit();
-            if (result.renewed) |*renewed| try app.adoptRenewedCredential(renewed);
-            // A reply that started before the credential changed says
-            // nothing about the current team's Token Pass.
-            const current = result.epoch == tokenPassEpoch(app);
-            if (!current) debug_trace.logf("credits", "token pass reply ignored reason=credential_changed", .{});
-            try writeCreditsNotice(app, result.snapshot, if (current) .current_credential else .earlier_credential);
+        pub fn collectCreditsFacts(_: *App) !void {
+            return;
         }
 
         fn tokenPassEpoch(app: *App) u32 {
@@ -2220,38 +2055,8 @@ pub fn Handlers(comptime App: type) type {
 
         /// Writes the credits notice, and records what it says about Token
         /// Pass when it belongs to the current credential.
-        fn writeCreditsNotice(app: *App, snapshot: output_contracts.CreditsSnapshot, reply_for: ReplyFor) !void {
-            if (comptime fleet_profile.enabled) return;
-            const text = snapshot.renderInteractiveBody(app.alloc) catch {
-                try app.writeDomainNotice(.{
-                    .topic = "credits",
-                    .tone = .@"error",
-                    .body = "Failed to render credits.",
-                }, true);
-                return;
-            };
-            defer app.alloc.free(text);
-            try app.writeDomainNotice(.{
-                .topic = "credits",
-                .tone = if (snapshot.err_message == null) .neutral else .@"error",
-                .body = text,
-            }, true);
-            if (reply_for == .earlier_credential) return;
-            if (comptime @hasField(App, "model_cache")) {
-                if (snapshot.err_message == null) {
-                    if (token_pass_check.answerOf(snapshot)) |answer| {
-                        token_pass_runtime.Runtime(App).record(app, answer, "credits");
-                    } else if (app.model_cache.tokenPassStatus() == .active) {
-                        // The team uses Token Pass, but this reply does not
-                        // mention Token Pass: point at the tab that has it.
-                        try app.writeDomainNotice(.{
-                            .topic = "credits",
-                            .tone = .neutral,
-                            .body = "Token Pass credit is a separate balance. See it in the Token Pass tab: " ++ token_pass.dashboard_url,
-                        }, true);
-                    }
-                }
-            }
+        fn writeCreditsNotice(_: *App, _: output_contracts.CreditsSnapshot, _: ReplyFor) !void {
+            return;
         }
 
         fn commandPasteClipboard(ctx: *anyopaque) !void {
@@ -2264,13 +2069,10 @@ pub fn Handlers(comptime App: type) type {
             try session_commands.Commands(App).handleFast(app, agents.screenAgentOf(app), rest);
         }
 
-        fn commandHandleUltrafast(ctx: *anyopaque, rest: []const u8) !void {
+        fn commandHandleUltrafast(ctx: *anyopaque, _: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime fleet_profile.enabled) {
-                try app.writeDomainNotice(.{ .topic = "model", .tone = .warning, .body = "Ultrafast mode is unavailable in this build profile." }, true);
-                return;
-            }
-            try session_commands.Commands(App).handleUltrafast(app, agents.screenAgentOf(app), rest);
+            try app.writeDomainNotice(.{ .topic = "model", .tone = .warning, .body = "Ultrafast mode is unavailable in this build profile." }, true);
+            return;
         }
 
         fn commandHandleStatusline(ctx: *anyopaque, rest: []const u8) !void {

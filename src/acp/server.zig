@@ -4895,13 +4895,8 @@ fn googleLoginMethods(state: *const ServerState, client_terminal_auth: bool) acp
     return if (google_oauth.clientConfigured()) .plan_and_key else .key_only;
 }
 
-fn acceptedAuthMethod(state: *const ServerState, method_id: []const u8) bool {
-    if (comptime fleet_profile.enabled) return false;
-    if (localGoogleTerminalAuth(state)) {
-        if (std.mem.eql(u8, method_id, acp_types.google_api_key_auth_method_id)) return true;
-        return google_oauth.clientConfigured() and std.mem.eql(u8, method_id, acp_types.google_plan_auth_method_id);
-    }
-    return std.mem.eql(u8, method_id, acp_types.terminal_auth_method_id);
+fn acceptedAuthMethod(_: *const ServerState, _: []const u8) bool {
+    return false;
 }
 
 /// `authenticate` for the terminal method fx advertises. ACP v1 clients run

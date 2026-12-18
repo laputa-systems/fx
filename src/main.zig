@@ -8,7 +8,6 @@ const hooks_host = @import("core/hooks_host/hooks_host.zig");
 const self_exe = @import("core/shared/self_exe.zig");
 const profile_paths = @import("core/shared/profile_paths.zig");
 const terminal_env = @import("core/shared/terminal_env.zig");
-const env_settings = @import("core/config/env_settings.zig");
 const pgso_inflate = @import("core/shared/pgso_inflate.zig");
 
 comptime {
@@ -209,7 +208,6 @@ const continuation = @import("core/continuation/continuation.zig");
 const question_prompt = @import("core/agent/question_prompt.zig");
 const wait_card = @import("core/agent/wait_card.zig");
 const input_completion_runtime = @import("core/app/input_completion_runtime.zig");
-const gateway_client = @import("gateway/client.zig");
 const http_pool = @import("core/shared/http_pool.zig");
 const js_host_stream_provider = @import("gateway/js_host_stream_provider.zig");
 const js_host_model_catalog = @import("gateway/js_host_model_catalog.zig");
@@ -454,15 +452,6 @@ else
 const wasm_skill_root_policy: @import("core/skills/skill_contract.zig").RootPolicy = .{
     .managed_root_source = null,
 };
-fn currentBuild() update_target.CurrentBuild {
-    return .{
-        .channel = compiled_update_channel,
-        .version = version,
-        .revision = build_options.git_commit,
-        .build = build_options.build_number,
-    };
-}
-
 const App = struct {
     pub const app_version = version;
     pub const host_profile = selected_host_profile;
@@ -769,7 +758,7 @@ const App = struct {
     agent_step_limit: usize = default_max_agent_steps,
     web_fetch_runtime: web_fetch_runtime.Runtime = web_fetch_runtime.Runtime.init(.{}),
     web_search_runtime: web_search_runtime.Runtime = web_search_runtime.Runtime.init(.{
-        .provider = if (fleet_profile.enabled) null else if (host_profile.web_search) builtin_providers.native.gateway.fx_search else null,
+        .provider = null,
     }),
     web_search_models_path: []const u8 = builtin_gateway.models_path,
     lifecycle_runtime: hooks.Runtime = hooks.Runtime.init(std.heap.c_allocator),
@@ -1095,13 +1084,6 @@ const App = struct {
         );
         if (comptime !host_target.is_wasm) {
             app.provider_selection.ensureGatewayHttpPool();
-            if (comptime !fleet_profile.enabled) {
-                if (app.provider_selection.selection().provider == .gateway) {
-                    if (app.provider_selection.gateway_http_pool) |pool| {
-                        if (gateway_client.resolveChatUrlForWarmup(builtin_gateway.agentChatUrl())) |url| pool.warmAsync(url);
-                    }
-                }
-            }
         }
         app.context_limits.applyCommandLine(launch.modifiers.context_limit_overrides);
         app.toolbox_behind = config_runtime.tool_placement.behindToolbox(app.tool_placement, launch.modifiers.tool_placement_overrides);
@@ -1145,12 +1127,7 @@ const App = struct {
                 SessionAppRuntime.queueInterruptedTurnHint(&app);
             }
         }
-        const env_disabled = env_settings.autoUpgradeEnvOff();
-        if (comptime fleet_profile.enabled) {
-            app.auto_upgrade_enabled = false;
-        } else if (env_disabled or !auto_upgrade.shouldEnableForCurrentExecutable()) {
-            app.auto_upgrade_enabled = false;
-        }
+        app.auto_upgrade_enabled = false;
         if (comptime !host_profile.auto_upgrade) app.auto_upgrade_enabled = false;
         try HostConfigAppRuntime.restore(&app, &app.main_agent, builtin_modes.registry);
         SessionAppRuntime.syncTerminalTitle(&app, &app.main_agent);
@@ -1472,16 +1449,12 @@ const App = struct {
 
     /// Must be called after init() returns so the AutoUpgrade thread
     /// captures a pointer to the final App location (not a temporary).
-    pub fn startAutoUpgrade(self: *App) void {
-        if (comptime fleet_profile.enabled) return;
-        if (self.auto_upgrade_enabled) {
-            self.upgrader.start(self.alloc, currentBuild());
-        }
+    pub fn startAutoUpgrade(_: *App) void {
+        return;
     }
 
-    pub fn applyReadyUpgradeShortcut(self: *App, agent: *agents.Agent) !void {
-        if (comptime fleet_profile.enabled) return;
-        try UpgradeAppRuntime.applyReadyUpgrade(self, agent);
+    pub fn applyReadyUpgradeShortcut(_: *App, _: *agents.Agent) !void {
+        return;
     }
 
     pub fn prepareResumeHandoffForUpgrade(_: *App, agent: *agents.Agent) !void {
@@ -1489,11 +1462,10 @@ const App = struct {
     }
 
     pub fn requestUpgradeRelaunch(
-        self: *App,
-        executable_path: []const u8,
+        _: *App,
+        _: []const u8,
     ) !void {
-        if (comptime fleet_profile.enabled) return;
-        try self.upgrader.requestRelaunch(executable_path);
+        return;
     }
 
     pub fn requestResumeHandoffForUpgrade(_: *App, agent: *agents.Agent) void {
@@ -1505,10 +1477,9 @@ const App = struct {
     }
 
     pub fn takeUpgradeRelaunchRequest(
-        self: *App,
+        _: *App,
     ) ?auto_upgrade.RelaunchRequest {
-        if (comptime fleet_profile.enabled) return null;
-        return UpgradeAppRuntime.takeRelaunchForExit(self);
+        return null;
     }
 
     /// Reads `--control-key-fd` once, before the app starts: a start can run
@@ -1616,7 +1587,6 @@ const App = struct {
         self.stopStream(main_agent);
         main_agent.worker.requestShutdown();
         SessionAppRuntime.requestPersistenceShutdown(main_agent);
-        if (comptime !fleet_profile.enabled) self.upgrader.stopForProcessExit();
         self.rex_rule.stopForProcessExit();
         self.rex_rename.stopForProcessExit();
         self.file_index.requestStop();
@@ -1771,7 +1741,6 @@ const App = struct {
         // queued prompt meanwhile; main's commands' requests stop waiting for its thread first.
         AgentsAppRuntime.stopWorkersThenMainCommands(self, .cooperative);
         self.terminal_client.closeOwnedTerminals();
-        if (comptime !fleet_profile.enabled) self.upgrader.stop();
         self.rex_rule.deinit();
         self.rex_rename.deinit();
         self.file_index.requestStop();
@@ -4678,9 +4647,6 @@ const App = struct {
         if (self.status_note.expire(io_mod.milliTimestamp())) self.shell.render_requests.request(.footer);
         if (comptime !host_target.is_wasm) try TerminalClipboardAppRuntime.collectFacts(self);
 
-        if (comptime !host_target.is_wasm and !fleet_profile.enabled) {
-            UpgradeAppRuntime.collectUpgradeFacts(self);
-        }
         app_permission_runtime.Runtime(App).tick(
             self,
             app_permission_runtime.monotonicMillis(),

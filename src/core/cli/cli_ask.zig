@@ -12523,16 +12523,6 @@ test "fleet-profile fx ask JSON keeps well-formed output when fx_search is absen
             try testPushAssistantText(deps, "assistant text");
         }
     };
-    const SearchPresent = struct {
-        fn run(_: *agent_runtime.Agent, deps: *const agent_runtime.AgentRuntimeDeps, _: ?agent_runtime.SemanticPresentationSink, _: agent_runtime.LifecycleContext, _: agent_runtime.Config, _: worker_runtime.QueuedPrompt) !void {
-            const ctx: *AskContext = @ptrCast(@alignCast(deps.ctx));
-            try std.testing.expect(ctx.web_search_runtime.provider != null);
-            const tool_ctx = ctx.toolContext();
-            try std.testing.expect(tool_ctx.provider_capabilities.fx_search);
-            try std.testing.expect(tool_ctx.web_search_backend != null);
-            try testPushAssistantText(deps, "assistant text");
-        }
-    };
 
     const HostManagedLoader = struct {
         fn load(
@@ -12553,18 +12543,10 @@ test "fleet-profile fx ask JSON keeps well-formed output when fx_search is absen
     var absent_cfg = testConfig();
     absent_cfg.auth_mode = .host_managed;
     absent_cfg.provider_set.gateway = .{};
-    var present_cfg = testConfig();
-    present_cfg.auth_mode = .host_managed;
 
-    const cases = if (comptime fleet_profile.enabled)
-        [_]struct { cfg: *Config, process: ProcessQueuedPromptFn }{
-            .{ .cfg = &absent_cfg, .process = SearchAbsent.run },
-        }
-    else
-        [_]struct { cfg: *Config, process: ProcessQueuedPromptFn }{
-            .{ .cfg = &absent_cfg, .process = SearchAbsent.run },
-            .{ .cfg = &present_cfg, .process = SearchPresent.run },
-        };
+    const cases = [_]struct { cfg: *Config, process: ProcessQueuedPromptFn }{
+        .{ .cfg = &absent_cfg, .process = SearchAbsent.run },
+    };
     for (cases) |case| {
         var stdout_capture: TestCapture = .{};
         defer stdout_capture.deinit(alloc);

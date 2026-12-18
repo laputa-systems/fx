@@ -90,9 +90,8 @@ pub const Failure = struct {
 
 /// Who serves `provider`'s model catalog, as a message about a connection fx
 /// could not make names it.
-pub fn serviceName(provider: model_provider.ProviderId) []const u8 {
-    if (comptime @import("../config/fleet_profile.zig").enabled) return "the model provider";
-    return if (provider == .gateway) "AI Gateway" else "the model provider";
+pub fn serviceName(_: model_provider.ProviderId) []const u8 {
+    return "the model provider";
 }
 
 /// Milliseconds on the clock that times catalog refreshes. Natively it keeps

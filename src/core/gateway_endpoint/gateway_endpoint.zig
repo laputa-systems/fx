@@ -13,12 +13,9 @@
 //! setting out: their host supplies the Gateway credential.
 
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
-const builtin = @import("builtin");
 const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const gateway_base_url = @import("../shared/gateway_base_url.zig");
-const profile_paths = @import("../shared/profile_paths.zig");
 const key_file_store = @import("key_file.zig");
 const secret = @import("../auth/secret.zig");
 
@@ -27,20 +24,20 @@ const Allocator = std.mem.Allocator;
 /// The key after trimming, and the key file on disk, inclusive: the bound
 /// fx's own key file store uses.
 pub const max_key_bytes = 8 * 1024;
-pub const public_origin = if (fleet_profile.enabled) "" else "https://ai-gateway.vercel.sh";
+pub const public_origin = "";
 pub const max_base_url_bytes = public_origin.len + 1;
 pub const max_loopback_bytes = "http://127.0.0.1:65535/".len;
 pub const max_key_file_name_bytes = 64;
 
 /// The path every Gateway chat request takes under the base URL.
-pub const chat_path = if (fleet_profile.enabled) "" else "/v4/ai/language-model";
+pub const chat_path = "";
 
 /// The JSON Schema patterns of the setting's members, which `settings_keys`
 /// publishes. `parse` accepts exactly the strings these accept; a test runs
 /// one table through both.
-pub const base_url_pattern = if (fleet_profile.enabled) "" else "^(https://ai-gateway\\.vercel\\.sh/?|" ++ loopback_pattern[1 .. loopback_pattern.len - 1] ++ ")$";
+pub const base_url_pattern = "";
 pub const loopback_pattern = "^http://(127\\.0\\.0\\.1|\\[::1\\]):(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})/?$";
-pub const key_file_pattern = if (fleet_profile.enabled) "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.key$" else "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.key$";
+pub const key_file_pattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.key$";
 
 pub const LoadError = error{
     EndpointInvalid,
@@ -247,41 +244,13 @@ fn originOf(url: []const u8) []const u8 {
 // ---------------------------------------------------------------------------
 // The process's setting.
 
-var cached: Setting = .off;
-var cache_state = std.atomic.Value(u8).init(0);
-const cache_empty = 0;
-const cache_filling = 1;
-const cache_ready = 2;
-
 /// The setting tests see. Off unless a test sets it, so a developer's own
 /// profile never reaches the unit tests.
 pub var test_setting: Setting = .off;
 
 /// The process's setting, read from the profile on first use and kept.
 pub fn current() *const Setting {
-    if (comptime fleet_profile.enabled) return &.off;
-    if (comptime build_options.libfx) return &.off;
-    if (builtin.is_test) return &test_setting;
-    while (true) switch (cache_state.load(.acquire)) {
-        cache_ready => return &cached,
-        cache_empty => if (cache_state.cmpxchgStrong(cache_empty, cache_filling, .acquire, .monotonic) == null) {
-            cached = readSetting(std.heap.page_allocator);
-            cache_state.store(cache_ready, .release);
-            return &cached;
-        },
-        else => std.atomic.spinLoopHint(),
-    };
-}
-
-fn readSetting(alloc: Allocator) Setting {
-    // A host that manages auth supplies the Gateway credential itself.
-    if (io_mod.getenv("FX_AUTH_MODE")) |mode| if (std.mem.eql(u8, mode, "host-managed")) return .off;
-    const config_runtime = @import("../config/config_runtime.zig");
-    const bytes = config_runtime.readProfileSettings(alloc) catch return .off;
-    const text = bytes orelse return .off;
-    defer alloc.free(text);
-    // The addresses live as long as the process.
-    return fromProfile(alloc, text, io_mod.getenv(gateway_base_url.env_name), io_mod.getenv("FX_GATEWAY_CHAT_URL")) catch .{ .unusable = error.EndpointInvalid };
+    return &.off;
 }
 
 /// Whether the setting is in the profile, usable or not.
@@ -385,39 +354,12 @@ pub fn asLoadError(err: anyerror) ?LoadError {
 /// The text for one load failure, or null for an error this module does not
 /// name. `~/.fx` reads as `$FX_HOME` when it is set.
 pub noinline fn failureText(err: anyerror) ?[]const u8 {
-    if (comptime fleet_profile.enabled) {
-        return switch (err) {
-            error.BearerFileMissing => "The bearer token file is missing. Check auth.file in your profile.",
-            error.BearerFileInsecure => "Use a regular bearer token file you own with no links or extra access permissions. Run chmod 600 on the file.",
-            error.BearerFileInvalid => "The bearer token file must contain one nonempty token without spaces.",
-            error.BearerFileTooLarge => "The bearer token file is larger than 8192 bytes.",
-            error.BearerFileUnreadable => "Could not read the bearer token file. Check auth.file in your profile.",
-            else => null,
-        };
-    }
-    if (comptime build_options.libfx) return null;
     return switch (err) {
-        error.EndpointInvalid => profile_paths.displayText(text_invalid),
         error.BearerFileMissing => "The bearer token file is missing. Check auth.file in your profile.",
         error.BearerFileInsecure => "Use a regular bearer token file you own with no links or extra access permissions. Run chmod 600 on the file.",
         error.BearerFileInvalid => "The bearer token file must contain one nonempty token without spaces.",
         error.BearerFileTooLarge => "The bearer token file is larger than 8192 bytes.",
         error.BearerFileUnreadable => "Could not read the bearer token file. Check auth.file in your profile.",
-        error.EndpointAuthInvalid => "Use gateway_endpoint.auth with type bearer and one .key file. Remove key_file and other token sources.",
-        error.EndpointOriginInvalid => "Set gateway_endpoint.base_url to " ++ public_origin ++ " or a loopback HTTP address with a port.",
-        error.EndpointAddressConflict => "Gateway address conflict: remove FX_GATEWAY_BASE_URL and FX_GATEWAY_CHAT_URL or match the profile address.",
-        error.EndpointBaseUrlInvalid => text_base_url_invalid,
-        error.EndpointKeyFileNameInvalid => text_key_file_name_invalid,
-        error.EndpointKeyFileMissing => text_key_file_missing,
-        error.EndpointKeyFileNotRegular => text_key_file_not_regular,
-        error.EndpointKeyFileNotOwned => text_key_file_not_owned,
-        error.EndpointKeyFileInsecure => text_key_file_insecure,
-        error.EndpointKeyFileLinked => text_key_file_linked,
-        error.EndpointKeyFileTooLarge => text_key_file_too_large,
-        error.EndpointKeyFileEmpty => text_key_file_empty,
-        error.EndpointKeyFileMalformed => text_key_file_malformed,
-        error.EndpointKeyFileUnreadable => text_key_file_unreadable,
-        error.EndpointUnsupported => text_unsupported,
         else => null,
     };
 }
@@ -426,50 +368,27 @@ pub noinline fn failureText(err: anyerror) ?[]const u8 {
 /// setting is on and `url` is the endpoint's: whatever runs the gateway is not
 /// running, so the person's network is not the cause. Null otherwise, such as
 /// for an `FX_GATEWAY_CHAT_URL` on another port. Lives as long as the process.
-pub fn unreachableText(url: []const u8) ?[]const u8 {
-    if (comptime fleet_profile.enabled) return null;
-    const value = active() orelse return null;
-    if (!std.mem.startsWith(u8, url, value.base_url)) return null;
-    const rest = url[value.base_url.len..];
-    if (rest.len > 0 and rest[0] != '/') return null;
-    return value.unreachable_text;
+pub fn unreachableText(_: []const u8) ?[]const u8 {
+    return null;
 }
 
 /// The line `fx login`, `/login` and `/provider` add while the setting is
 /// there, or null.
 pub fn inUseNote() ?[]const u8 {
-    if (comptime fleet_profile.enabled) return null;
-    return if (isSet()) profile_paths.displayText(text_in_use) else null;
+    return null;
 }
 
 /// The line `fx logout` and `/logout` add while the setting is there, or null.
 pub fn logoutNote() ?[]const u8 {
-    if (comptime fleet_profile.enabled) return null;
-    return if (isSet()) profile_paths.displayText(text_logout) else null;
+    return null;
 }
 
 /// The name `fx status` and `fx doctor` give the Gateway credential while
 /// the setting is there.
-pub const source_label = if (fleet_profile.enabled) "endpoint" else "gateway endpoint";
+pub const source_label = "endpoint";
 
-const text_invalid = "gateway_endpoint in ~/.fx/settings.json needs base_url and either auth.file or key_file.";
-const text_base_url_invalid = "gateway_endpoint.base_url must be http://127.0.0.1:<port> or http://[::1]:<port>.";
-const text_key_file_name_invalid = "gateway_endpoint.key_file must be a .key filename with no folder.";
-const text_key_file_missing = "The gateway endpoint key file is missing.";
-const text_key_file_not_regular = "Gateway endpoint key file must be a regular file.";
-const text_key_file_not_owned = "Gateway endpoint key file is owned by another user.";
-const text_key_file_insecure = "Other users can read the gateway endpoint key file; run chmod 600.";
-const text_key_file_linked = "Gateway endpoint key file must not be hard-linked.";
-const text_key_file_too_large = "Gateway endpoint key file is larger than 8192 bytes.";
-const text_key_file_empty = "Gateway endpoint key file is empty.";
-const text_key_file_malformed = "Gateway endpoint key file has invalid characters.";
-const text_key_file_unreadable = "Could not read the gateway endpoint key file.";
-const text_unsupported = "Gateway endpoint is not supported in this build.";
 const text_unreachable_prefix = "Gateway endpoint at ";
 const text_unreachable_suffix = " is not answering";
-const text_in_use = "A gateway endpoint in ~/.fx/settings.json is in use; this sign-in applies once it is removed.";
-const text_logout = "The gateway endpoint in ~/.fx/settings.json is still in use; signing out leaves it and its key file.";
-
 // ---------------------------------------------------------------------------
 // Tests.
 

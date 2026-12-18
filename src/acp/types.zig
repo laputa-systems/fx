@@ -1,7 +1,6 @@
 const std = @import("std");
 const text_utils = @import("../core/shared/text_utils.zig");
 const build_options = @import("build_options");
-const fleet_profile = @import("../core/config/fleet_profile.zig");
 const jsonrpc = @import("jsonrpc.zig");
 const core_types = @import("../core/shared/types.zig");
 const io_mod = @import("../core/shared/io.zig");
@@ -420,23 +419,7 @@ pub fn writeInitializeResponse(w: *std.Io.Writer, capabilities: AgentCapabilitie
     try writeJsonStr(build_options.app_version, w);
     try w.writeAll("},");
     try w.writeAll("\"authMethods\":");
-    if (comptime fleet_profile.enabled) {
-        try w.writeAll("[]");
-    } else if (capabilities.google_login != .none) {
-        try w.writeByte('[');
-        if (capabilities.google_login == .plan_and_key) try w.writeAll(
-            \\{"type":"terminal","id":"google","name":"Sign in with Google (AI Ultra)","args":["login","google"]},
-        );
-        try w.writeAll(
-            \\{"type":"terminal","id":"google-api-key","name":"Gemini API key","args":["login","google","--api-key"]}]
-        );
-    } else if (capabilities.terminal_auth) {
-        try w.writeAll("[{\"id\":\"");
-        try w.writeAll(terminal_auth_method_id);
-        try w.writeAll("\",\"name\":\"Log in from the terminal\",\"description\":\"Run fx login in a terminal to choose a provider and sign in.\",\"type\":\"terminal\",\"args\":[\"login\"]}]");
-    } else {
-        try w.writeAll("[]");
-    }
+    try w.writeAll("[]");
     try w.writeByte('}');
 }
 
@@ -879,7 +862,6 @@ test "writeInitializeResponse offers the terminal login a client can run" {
 }
 
 test "fleet profile offers no ACP authentication methods" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();

@@ -11,7 +11,6 @@ const experiments = @import("experiments.zig");
 const io_mod = @import("../shared/io.zig");
 const host_target = @import("../hosts/target.zig");
 const net_proxy = if (build_options.libfx) struct {} else @import("../shared/net_proxy.zig");
-const gateway_base_url = @import("../shared/gateway_base_url.zig");
 const fleet_profile = @import("fleet_profile.zig");
 const provider_order = @import("../shared/provider_order.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -603,13 +602,8 @@ pub fn selectProviderModel(
     provider_override: ?model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError!model_provider.ProviderSelection {
-    const provider = provider_override orelse settings.provider orelse blk: {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        break :blk .gateway;
-    };
-    if (comptime fleet_profile.enabled) {
-        if (provider != .configured) return error.FleetProviderUnavailable;
-    }
+    const provider = provider_override orelse settings.provider orelse return error.FleetProviderUnavailable;
+    if (provider != .configured) return error.FleetProviderUnavailable;
     return .{ .provider = provider, .model = try settingsModelFor(default_model, &settings.models, provider, run_model) };
 }
 
@@ -626,9 +620,7 @@ pub fn settingsModelFor(
     provider: model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError![]const u8 {
-    if (comptime fleet_profile.enabled) {
-        if (provider != .configured) return error.FleetProviderUnavailable;
-    }
+    if (provider != .configured) return error.FleetProviderUnavailable;
     return models.get(provider) orelse switch (provider) {
         .gateway => default_model,
         .google => run_model orelse google_gemini_models.default_model,
@@ -657,9 +649,7 @@ test "a run's model for a provider is its settings entry, else fx's default for 
 /// Why a run on `provider` has no model when nothing names one, or null when
 /// fx has a model of its own for it (`model_provider.hasDefaultModel`).
 fn modelNotSelectedError(provider: model_provider.ProviderId) ?ModelSelectionError {
-    if (comptime fleet_profile.enabled) {
-        if (provider != .configured) return error.FleetProviderUnavailable;
-    }
+    if (provider != .configured) return error.FleetProviderUnavailable;
     if (model_provider.hasDefaultModel(provider)) return null;
     return switch (provider) {
         .codex => error.CodexModelNotSelected,
@@ -689,19 +679,10 @@ pub fn connectionAuthHome(alloc: Allocator, definition: ?*const configured_provi
 /// User-facing guidance for a `ModelSelectionError`, or null for any other error.
 pub fn modelNotSelectedMessage(err: anyerror) ?[]const u8 {
     const for_this_run = "or set a model for this run with --model or FX_MODEL";
-    if (comptime fleet_profile.enabled) {
-        return switch (err) {
-            error.ConfiguredModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
-            error.FleetProviderUnavailable => "this build profile admits only configured opencode-go, openrouter, and omlx connections; set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json",
-            else => "no model is selected for this provider; run fx provider to choose one, " ++ for_this_run,
-        };
-    }
     return switch (err) {
-        error.CodexModelNotSelected => "no Codex model is selected; run `fx provider codex` to choose one, " ++ for_this_run,
-        error.SecondaryModelNotSelected => "no Grok model is selected; run `fx provider grok` to choose one, " ++ for_this_run,
         error.ConfiguredModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
         error.FleetProviderUnavailable => "this build profile admits only configured opencode-go, openrouter, and omlx connections; set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json",
-        else => null,
+        else => "no model is selected for this provider; run fx provider to choose one, " ++ for_this_run,
     };
 }
 
@@ -721,14 +702,10 @@ fn resolve_provider_selection(settings: *Settings, default_provider: DefaultProv
         settings.provider = model_provider.parse(raw) orelse return error.InvalidProviderValue;
     }
     if (settings.provider) |provider| {
-        if (comptime fleet_profile.enabled) {
-            if (provider != .configured) return error.FleetProviderUnavailable;
-        }
+        if (provider != .configured) return error.FleetProviderUnavailable;
         settings.provider = try provider.bind(settings.providers orelse .{});
     }
-    if (comptime fleet_profile.enabled) {
-        if (settings.provider) |provider| if (provider != .configured) return error.FleetProviderUnavailable;
-    }
+    if (settings.provider) |provider| if (provider != .configured) return error.FleetProviderUnavailable;
 }
 
 /// Reads profile-global and enabled-mod connection definitions. Caller owns the registry.
@@ -982,15 +959,13 @@ pub fn switchConnectionNotice(err: anyerror) ?[]const u8 {
 /// settings again, so call it only on a failure. Caller owns the message.
 pub fn configuredProviderMessage(alloc: Allocator, err: anyerror) Allocator.Error!?[]u8 {
     if (sessionConnectionNotice(err)) |notice| return try alloc.dupe(u8, notice);
-    if (comptime fleet_profile.enabled) {
-        switch (err) {
-            error.FleetProviderUnavailable,
-            error.FleetConnectionNotApproved,
-            error.FleetProtocolNotApproved,
-            error.FleetEndpointNotApproved,
-            => if (configured_provider.failure_advice(err)) |advice| return try alloc.dupe(u8, advice),
-            else => {},
-        }
+    switch (err) {
+        error.FleetProviderUnavailable,
+        error.FleetConnectionNotApproved,
+        error.FleetProtocolNotApproved,
+        error.FleetEndpointNotApproved,
+        => if (configured_provider.failure_advice(err)) |advice| return try alloc.dupe(u8, advice),
+        else => {},
     }
     if (configured_provider.failure_advice(err)) |advice| {
         var at: configured_provider.FailurePath = .{};
@@ -1500,12 +1475,6 @@ pub fn loadMergedSettingsDetailedFor(
             errdefer alloc.free(text);
             try diagnostics.append(alloc, .{ .layer = .user, .cause = .unsupported_proxy, .message = text });
         }
-        if (comptime !fleet_profile.enabled) {
-            if (try refusedGatewayBaseUrlWarning(alloc)) |text| {
-                errdefer alloc.free(text);
-                try diagnostics.append(alloc, .{ .layer = .user, .cause = .refused_gateway_base_url, .message = text });
-            }
-        }
     }
 
     return .{
@@ -1520,15 +1489,6 @@ pub fn loadMergedSettingsDetailedFor(
         .prompt_history_store_allowed = prompt_history_store_allowed,
         .additional_directories = additional_directories,
         .additional_directory_sources = additional_directory_sources,
-    };
-}
-
-/// The startup warning for a refused `FX_GATEWAY_BASE_URL`, or null when the variable is unset or accepted.
-fn refusedGatewayBaseUrlWarning(alloc: Allocator) error{OutOfMemory}!?[]u8 {
-    const value = io_mod.getenv(gateway_base_url.env_name);
-    return switch (gateway_base_url.decide(value)) {
-        .refused => |refusal| try gateway_base_url.warningText(alloc, value.?, refusal),
-        .unset, .accepted => null,
     };
 }
 
@@ -2809,21 +2769,7 @@ fn parseProfileOnlyFields(
             return error.InvalidProviderValue;
     }
 
-    if (comptime !fleet_profile.enabled) {
-        if (root.object.get("codex_model")) |model_value| {
-            if (model_value != .string) return error.InvalidCodexModelType;
-            settings_store.validateModel(model_value.string) catch return error.InvalidCodexModelValue;
-            try settings.models.putCopy(alloc, .codex, model_value.string);
-        }
-    }
 
-    if (comptime !fleet_profile.enabled) {
-        if (root.object.get("grok_model")) |model_value| {
-            if (model_value != .string) return error.InvalidSecondaryModelType;
-            settings_store.validateModel(model_value.string) catch return error.InvalidSecondaryModelValue;
-            try settings.models.putCopy(alloc, .grok, model_value.string);
-        }
-    }
 
     if (root.object.get("models")) |models_value| {
         if (models_value != .object) return error.InvalidModelType;
@@ -7084,13 +7030,6 @@ test "the settings list gives the types, values, and bounds the settings parser 
         const layer: SettingsLayer = if (key.where == .project_safe) .project else .profile;
         // A bad `gateway_endpoint` fails only itself: the Gateway credential
         // says why, and the rest of the profile still loads.
-        if (comptime !fleet_profile.enabled) {
-            if (std.mem.eql(u8, key.name, "gateway_endpoint")) {
-                try expectSettingForTest(layer, key.name, "\"wrong\"", true);
-                try expectSettingForTest(layer, key.name, "{}", true);
-                continue;
-            }
-        }
         // A bad `fast_talker` value fails only itself: `fast_talker.parse`
         // keeps it as a problem for fx doctor, and the rest still loads.
         if (std.mem.eql(u8, key.name, fast_talker.key)) {
@@ -7825,7 +7764,6 @@ test "a mods folder fx can't read says why in words, not by its error's name" {
 
 
 test "fleet profile refuses an unset or built-in provider and admits a configured connection" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var settings: Settings = .{};
     defer settings.deinit(alloc);

@@ -435,26 +435,8 @@ pub fn fetchUsageGetThroughHost(
 
 /// The headers a usage GET sends besides `authorization`: the AI Gateway
 /// team, or the provider account. Borrows from the arguments.
-fn usageExtraHeaders(buf: *[4]std.http.Header, gateway_team: ?[]const u8, account: UsageAccount) []const std.http.Header {
-    if (comptime fleet_profile.enabled) return buf[0..0];
-    var count = gatewayModelCatalogExtraHeaders(buf, gateway_team).len;
-    switch (account) {
-        .none => {},
-        .chatgpt => |id| {
-            buf[count] = .{ .name = "chatgpt-account-id", .value = id };
-            buf[count + 1] = .{ .name = "originator", .value = "fx" };
-            count += 2;
-        },
-        // The proxy reads a subscription token only with the Grok CLI's
-        // token-auth marker, the same one fx's Grok requests send.
-        .grok => |id| {
-            buf[count] = .{ .name = "X-XAI-Token-Auth", .value = comptime fleet_profile.neutralizeText("xai-grok-cli") };
-            buf[count + 1] = .{ .name = "x-userid", .value = id };
-            buf[count + 2] = .{ .name = comptime fleet_profile.neutralizeText("x-grok-client-identifier"), .value = "fx" };
-            count += 3;
-        },
-    }
-    return buf[0..count];
+fn usageExtraHeaders(buf: *[4]std.http.Header, _: ?[]const u8, _: UsageAccount) []const std.http.Header {
+    return buf[0..0];
 }
 
 test "usage GETs send the team or provider account headers, whichever transport carries them" {
@@ -2792,17 +2774,8 @@ pub fn agentTraceHeaders(
     return buf[0..len];
 }
 
-fn gatewayModelCatalogExtraHeaders(buf: []std.http.Header, team: ?[]const u8) []const std.http.Header {
-    if (comptime fleet_profile.enabled) return buf[0..0];
-    std.debug.assert(buf.len >= 1);
-    var len: usize = 0;
-    if (team) |gateway_team| {
-        if (gateway_team.len > 0) {
-            buf[len] = .{ .name = vercel_ai_gateway_team_header, .value = gateway_team };
-            len += 1;
-        }
-    }
-    return buf[0..len];
+fn gatewayModelCatalogExtraHeaders(buf: []std.http.Header, _: ?[]const u8) []const std.http.Header {
+    return buf[0..0];
 }
 
 test "gateway extra headers request extended execution time" {
@@ -5062,12 +5035,12 @@ const transient_provider_error_codes = [_][]const u8{
     "provider_unavailable",
     "no_available_providers",
     "service_unavailable",
-    if (fleet_profile.enabled) "bad_route" else "bad_gateway",
+    "bad_route",
     "overloaded",
     "overloaded_error",
     "timeout_error",
-    if (fleet_profile.enabled) "route_timeout" else "gateway_timeout",
-    if (fleet_profile.enabled) "route_stream_terminated" else "gateway_stream_terminated",
+    "route_timeout",
+    "route_stream_terminated",
 };
 
 const rate_limit_error_codes = [_][]const u8{

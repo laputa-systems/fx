@@ -6,9 +6,6 @@ const mcp_call_client = @import("../mcp_host/mcp_call_client.zig");
 const terminal_env = @import("../shared/terminal_env.zig");
 const startup_state = @import("../config/startup_state.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
-const chatgpt_oauth = @import("../auth/chatgpt_oauth.zig");
-const google_oauth = @import("../auth/google_oauth.zig");
-const grok_oauth = @import("../auth/grok_oauth.zig");
 const acp_runner = @import("acp_runner.zig");
 const cli_ask = @import("cli_ask.zig");
 const decision_line = @import("decision_line.zig");
@@ -34,7 +31,6 @@ const fleet_profile = @import("../config/fleet_profile.zig");
 const credentials = @import("../auth/credentials.zig");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
 const model_provider = @import("../config/model_provider.zig");
-const team_readiness = @import("../team_readiness/team_readiness.zig");
 const configured_provider = @import("../config/configured_provider.zig");
 const profiles = @import("../profiles/profiles.zig");
 const app_profile_runtime = @import("../app/app_profile_runtime.zig");
@@ -49,11 +45,7 @@ const mcp_tool_names = @import("../mcp/tool_names.zig");
 const self_exe = @import("../shared/self_exe.zig");
 const gateway_provider = @import("../gateway/gateway_provider.zig");
 const model_catalog = @import("../gateway/model_catalog.zig");
-const catalog_failure_text = @import("../gateway/catalog_failure_text.zig");
 const model_catalog_metadata = @import("../gateway/model_catalog_metadata.zig");
-const token_pass = @import("../gateway/token_pass.zig");
-const token_pass_memory = @import("../gateway/token_pass_memory.zig");
-const token_pass_check = @import("../gateway/token_pass_check.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const provider_set = @import("../gateway/provider_set.zig");
 const execution_process_provider = @import("../execution/process_provider.zig");
@@ -66,7 +58,6 @@ const oauth = @import("../auth/oauth.zig");
 const oauth_transport = @import("../auth/oauth_transport.zig");
 const provider_catalog = @import("../auth/provider_catalog.zig");
 const provider_picker_catalog = @import("../auth/provider_picker_catalog.zig");
-const store_file = @import("../auth/store.zig");
 const gemini_api_key = @import("../auth/gemini_api_key.zig");
 const google_gemini_models = @import("../../gateway/google_gemini_models.zig");
 const secret = @import("../auth/secret.zig");
@@ -257,17 +248,6 @@ pub const LaunchModifiers = struct {
     }
 };
 
-/// Parses one `--provider-order` value, replacing any earlier occurrence.
-/// The returned slice is owned by `alloc`.
-fn parseProviderOrderFlag(alloc: Allocator, raw: []const u8, previous: ?[][]const u8) ![][]const u8 {
-    const parsed = switch (try provider_order.parse(alloc, raw)) {
-        .list => |list| list,
-        .unset, .invalid => return error.InvalidProviderOrderValue,
-    };
-    if (previous) |old| provider_order.free(alloc, old);
-    return parsed;
-}
-
 /// Frees argv words that `LaunchModifiers.relaunch_args` owns.
 pub fn freeArgs(alloc: Allocator, args: []const []u8) void {
     for (args) |arg| alloc.free(arg);
@@ -418,20 +398,6 @@ fn parseLoginArgs(rest: []const [:0]const u8) error{ InvalidLoginProviderArgs, A
     return parsed;
 }
 
-/// The provider `fx login` signs in to. With none named, fx asks in a terminal,
-/// as `/login` does in the TUI. `--api-key`, pipes, and scripts keep Vercel,
-/// so a run with no terminal never waits on the question (R5.2). Null when
-/// the person leaves the question without a choice.
-fn loginProvider(alloc: Allocator, deps: RunDeps, args: LoginArgs) !?model_provider.ProviderId {
-    if (args.provider) |provider| return provider;
-    if (args.api_key) return .gateway;
-    return switch (try deps.pick_login_provider(deps.setup_ctx, alloc)) {
-        .no_terminal => .gateway,
-        .cancelled => null,
-        .chosen => |provider| provider,
-    };
-}
-
 fn pickLoginProviderDefault(_: ?*anyopaque, alloc: Allocator) !LoginProviderChoice {
     if (builtin.is_test) return .no_terminal;
     var slugs: [provider_picker_catalog.max_provider_options][]const u8 = undefined;
@@ -442,46 +408,6 @@ fn pickLoginProviderDefault(_: ?*anyopaque, alloc: Allocator) !LoginProviderChoi
     };
     const index = picked orelse return .cancelled;
     return .{ .chosen = provider_catalog.parse(slugs[index]).? };
-}
-
-const LogoutArgs = struct {
-    provider: ?model_provider.ProviderId = null,
-    disconnect: bool = false,
-};
-
-const LogoutFlag = enum { disconnect };
-const logout_flag_ids = cli_flags.idTable(LogoutFlag, builtin_commands.google_logout_options);
-
-/// `fx logout [<provider>] [--disconnect]`, in either order.
-fn parseLogoutArgs(rest: []const [:0]const u8) error{ InvalidLogoutArgs, DisconnectNeedsGoogle }!LogoutArgs {
-    var parsed: LogoutArgs = .{};
-    var provider_arg: ?[]const u8 = null;
-    var parser: cli_flags.Parser = .init(builtin_commands.google_logout_options, rest);
-    while (parser.next() catch return error.InvalidLogoutArgs) |item| switch (item) {
-        .positional => |arg| {
-            if (provider_arg != null) return error.InvalidLogoutArgs;
-            provider_arg = arg;
-        },
-        .option => |match| switch (logout_flag_ids[match.index].?) {
-            .disconnect => parsed.disconnect = true,
-        },
-    };
-    if (provider_arg) |name| {
-        parsed.provider = provider_catalog.parse(name) orelse return error.InvalidLogoutArgs;
-    }
-    const provider = parsed.provider orelse .gateway;
-    if (parsed.disconnect and provider != .google) return error.DisconnectNeedsGoogle;
-    return parsed;
-}
-
-fn selectCatalogModel(
-    entries: []const model_catalog.ModelCatalogEntry,
-    saved: ?[]const u8,
-) ?[]const u8 {
-    if (saved) |candidate| {
-        if (model_catalog.findEntry(entries, candidate) != null) return candidate;
-    }
-    return if (entries.len > 0) entries[0].id else null;
 }
 
 const UpgradeOptions = struct {
@@ -678,10 +604,6 @@ const RunDeps = struct {
     stdout_is_tty: ?bool = null,
 };
 
-fn stdoutIsTerminal(deps: RunDeps) bool {
-    return deps.stdout_is_tty orelse (!builtin.is_test and terminal_env.stdoutIsTerminal());
-}
-
 const GlobalLaunchArgs = struct {
     remaining: []const [:0]const u8,
     modifiers: LaunchModifiers = .{},
@@ -828,25 +750,19 @@ fn parseLaunchFlags(alloc: Allocator, args: []const [:0]const u8, mode: LaunchFl
             },
             .no_fast => modifiers.fast_override = false,
             .ultrafast => {
-                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
-                modifiers.ultrafast_override = true;
-                modifiers.fast_override = false;
+                return error.FleetFlagUnavailable;
             },
             .no_ultrafast => {
-                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
-                modifiers.ultrafast_override = false;
+                return error.FleetFlagUnavailable;
             },
             .provider_order => {
-                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
-                modifiers.provider_order_override = try parseProviderOrderFlag(alloc, value, modifiers.provider_order_override);
+                return error.FleetFlagUnavailable;
             },
             .provider_strict => {
-                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
-                modifiers.provider_strict_override = true;
+                return error.FleetFlagUnavailable;
             },
             .no_provider_strict => {
-                if (comptime fleet_profile.enabled) return error.FleetFlagUnavailable;
-                modifiers.provider_strict_override = false;
+                return error.FleetFlagUnavailable;
             },
             .permission_mode => modifiers.permission_override = types.PermissionMode.parse(value) orelse
                 return error.InvalidPermissionModeValue,
@@ -1566,26 +1482,6 @@ const ProviderActivationCaller = enum {
     provider_login,
 };
 
-const CliTeamValidationContext = struct {
-    alloc: Allocator,
-    cfg: *const Config,
-    /// AI Gateway is the provider and has a model, so a team it does not
-    /// answer for can still be chosen: nothing needs its model list now.
-    gateway_ready: bool = false,
-    /// What AI Gateway answered when it did not serve the pick: the HTTP
-    /// status, or 0 for no connection, and the team's slug. Owns `slug`.
-    unanswered: ?struct { status: u16, slug: []u8 } = null,
-    /// Watches stdout for all of `fx teams`'s waits. When the terminal hangs
-    /// up while the pick's check waits, the check stops and the pick is
-    /// refused with nothing saved.
-    hangup_watch: *StdoutHangupWatch,
-
-    fn deinit(self: *CliTeamValidationContext) void {
-        if (self.unanswered) |value| self.alloc.free(value.slug);
-        self.unanswered = null;
-    }
-};
-
 /// Says why the gateway endpoint setting cannot be used, when the Gateway
 /// credential failed to load for that reason; it has no stand-in, so the
 /// command ends there. True when it wrote.
@@ -1609,104 +1505,6 @@ fn writeGatewayEndpointFailure(
     return true;
 }
 
-/// Writes `note` and a newline to stdout, when there is one.
-fn writeNoteLine(deps: RunDeps, note: ?[]const u8) !void {
-    const text = note orelse return;
-    try writeStdout(deps, text);
-    try writeStdout(deps, "\n");
-}
-
-/// Saves the fx login as the credential choice after `fx teams` changed the
-/// team. False, after it says so, when the save failed.
-fn saveTeamsLoginChoice(alloc: Allocator, deps: RunDeps) !bool {
-    var attempt = config_runtime.attemptUserPreferences(alloc, .{ .credential_source = .fx_login });
-    defer attempt.deinit(alloc);
-    switch (attempt) {
-        .failure => |failure| {
-            debug_trace.logf("config", "teams credential source save failed err={t}", .{failure.err});
-            try writeStderr(deps, "fx teams: changed the team, but failed to save the fx login as the credential\n");
-            return false;
-        },
-        .outcome => return true,
-    }
-}
-
-/// Whether AI Gateway is the saved provider with a model for it.
-fn gatewayReadyForTeams(alloc: Allocator, cfg: Config) bool {
-    const workspace_root = io_mod.realpathAlloc(alloc, ".") catch return false;
-    defer alloc.free(workspace_root);
-    var settings = config_runtime.loadMergedSettings(alloc, workspace_root) catch return false;
-    defer settings.deinit(alloc);
-    const provider: model_provider.ProviderId = settings.provider orelse .gateway;
-    if (!provider.eql(.gateway)) return false;
-    return if (config_runtime.selectProviderModel(cfg.default_model, &settings, .gateway, null)) |_| true else |_| false;
-}
-
-fn validateCliTeamCredential(
-    raw: ?*anyopaque,
-    candidate: credentials.Credential,
-) std.mem.Allocator.Error!login_flow.TeamValidationResult {
-    const context: *CliTeamValidationContext = @ptrCast(@alignCast(raw.?));
-    // While the gateway endpoint is set, the login goes to no Gateway
-    // address, so the team is kept unchecked for when the setting is removed.
-    if (credentials.gatewayEndpointRefuses(candidate.source)) return .accepted;
-    const access = credentials.catalogAccessAt(candidate, io_mod.milliTimestamp());
-    if (access.authorizationCredential() == null) return .rejected;
-    const provider = context.cfg.provider_set.gateway.model_catalog orelse return .rejected;
-    const fetched = try provider.fetch(context.alloc, .{
-        .access = access,
-        .endpoint = context.cfg.models_path,
-        .cancel_flag = &context.hangup_watch.cancel,
-        .view = .picker,
-    });
-    return switch (fetched) {
-        .failure => |failure| failed: {
-            // The same line as the TUI team pick's check
-            // (`app_auth_runtime.zig` `validateTeamCatalog`), so a trace shows
-            // why `fx teams` kept or refused the picked team.
-            debug_trace.logf("auth", "team catalog failed category={t} http_status={d}", .{ failure.category, if (failure.http_status) |code| @backingInt(code) else 0 });
-            // The terminal hung up while the check waited: a refused pick
-            // saves nothing, and `fx teams` then exits quietly.
-            if (context.hangup_watch.hungUp()) break :failed .rejected;
-            // The pick's request is the team's last try: only a lasting answer
-            // refuses it (`tests/tla/team_readiness/TeamPick.tla` PassingNeverRefused).
-            break :failed switch (team_readiness.afterAnswer(team_readiness.max_tries_per_team - 1, auth_runtime.answerOfCatalogFailure(failure))) {
-                .settled => |state| switch (state) {
-                    .busy => |busy| result: {
-                        const slug = try context.alloc.dupe(u8, candidate.team_slug orelse candidate.team_id orelse "");
-                        if (context.unanswered) |old| context.alloc.free(old.slug);
-                        context.unanswered = .{ .status = busy.http_status, .slug = slug };
-                        break :result if (context.gateway_ready) .accepted else .unanswered;
-                    },
-                    .usable, .unchecked, .refused, .needs_team_sign_in => .rejected,
-                },
-                .retry_after_ms => .rejected,
-            };
-        },
-        .catalog => |catalog_value| result: {
-            var catalog = catalog_value;
-            defer model_catalog.freeModelCatalog(context.alloc, &catalog);
-            // The terminal hung up while the check waited, even though it
-            // answered: the pick is refused, so no team is saved.
-            if (context.hangup_watch.hungUp()) break :result .rejected;
-            break :result if (catalog.items.len > 0) .accepted else .rejected;
-        },
-    };
-}
-
-/// The `fx provider` error for a custom connection whose credential is missing.
-/// Caller owns the text.
-fn configuredCredentialDetail(alloc: Allocator, definition: ?*const configured_provider.Definition) ![]u8 {
-    const where = try config_runtime.connectionAuthHome(alloc, definition);
-    defer alloc.free(where);
-    return alloc.print("configure the connection's auth in {s} first", .{where});
-}
-
-/// What `fx login` says after it signs in a custom connection.
-fn configuredLoginNotice() []const u8 {
-    return profile_paths.displayText("Custom connections configure auth in ~/.fx/settings.json or in their mod.\n");
-}
-
 fn writeProviderActivationError(
     alloc: Allocator,
     deps: RunDeps,
@@ -1720,13 +1518,6 @@ fn writeProviderActivationError(
     defer alloc.free(message);
     try writeStderr(deps, message);
 }
-
-fn writeHostManagedAuthResult(deps: RunDeps) !void {
-    try writeStdout(deps, credentials.host_managed_auth_message);
-    try writeStdout(deps, "\n");
-}
-
-const team_credits_poll_ms: u64 = 10;
 
 const TokenPassLoginNotice = struct {
     active: bool = false,
@@ -1752,108 +1543,6 @@ const ProviderSwitchLoginNotice = struct {
         try writeStdout(deps, "\n");
     }
 };
-
-fn formatLoginProviderSwitchNotice(
-    alloc: Allocator,
-    previous_provider: model_provider.ProviderId,
-    target: model_provider.ProviderId,
-    selected_model: []const u8,
-) !?[]u8 {
-    if (previous_provider.eql(target)) return null;
-    const display_name = switch (target) {
-        .gateway, .codex, .grok, .google => provider_catalog.find(target).name,
-        .configured => target.label(),
-    };
-    // The model comes from a catalog, and a configured name from the profile.
-    return try alloc.print(
-        "New chats now use {f} with {f}. To go back, run fx provider {f}.",
-        .{ text_utils.terminalSafe(display_name), text_utils.terminalSafe(selected_model), text_utils.terminalSafe(previous_provider.label()) },
-    );
-}
-
-const CliTeamCreditsTask = struct {
-    alloc: Allocator,
-    provider: gateway_provider.CreditsProvider,
-    credential: ?[]const u8,
-    credential_source: credentials.Source,
-    tenant: ?[]const u8,
-    cancel: std.atomic.Value(bool) = .init(false),
-    done: std.atomic.Value(bool) = .init(false),
-    snapshot: output_contracts.CreditsSnapshot = .{},
-
-    fn run(self: *CliTeamCreditsTask) void {
-        self.snapshot = self.provider.fetch(self.alloc, .{
-            .credential = self.credential,
-            .credential_source = self.credential_source,
-            .tenant = self.tenant,
-            .cancel_flag = &self.cancel,
-        });
-        self.done.store(true, .release);
-    }
-};
-
-/// Waits until `task` is done, `wait_ms` passes (`RULES.md` R2.3), or the
-/// terminal hangs up. The last two cancel the task's request.
-fn waitForTeamCredits(task: *CliTeamCreditsTask, hung_up: *const std.atomic.Value(bool), wait_ms: i64) void {
-    const deadline = io_mod.awakeMilliTimestamp() + wait_ms;
-    while (!task.done.load(.acquire)) {
-        if (hung_up.load(.seq_cst) or io_mod.awakeMilliTimestamp() >= deadline) {
-            task.cancel.store(true, .seq_cst);
-            return;
-        }
-        // The task and the hang-up watch only set flags, so the wait polls them.
-        io_mod.sleep(team_credits_poll_ms * std.time.ns_per_ms);
-    }
-}
-
-test "the wait for a team's credits ends at once when the terminal hung up" {
-    var task: CliTeamCreditsTask = .{
-        .alloc = std.testing.allocator,
-        .provider = gateway_provider.unavailable_credits_provider,
-        .credential = null,
-        .credential_source = .fx_login,
-        .tenant = null,
-    };
-    const long_wait_ms: i64 = 10_000;
-    var hung_up = std.atomic.Value(bool).init(false);
-    // A task that is done ends the wait without a cancel.
-    task.done.store(true, .release);
-    waitForTeamCredits(&task, &hung_up, long_wait_ms);
-    try std.testing.expect(!task.cancel.load(.seq_cst));
-    // A hang-up ends the wait for a task that never answers, long before its budget.
-    task.done.store(false, .release);
-    hung_up.store(true, .seq_cst);
-    const started_ms = io_mod.awakeMilliTimestamp();
-    waitForTeamCredits(&task, &hung_up, long_wait_ms);
-    try std.testing.expect(io_mod.awakeMilliTimestamp() - started_ms < long_wait_ms);
-    try std.testing.expect(task.cancel.load(.seq_cst));
-}
-
-fn catalogHasTokenPassMarks(entries: []const model_catalog.ModelCatalogEntry) bool {
-    for (entries) |entry| {
-        if (entry.token_pass) return true;
-    }
-    return false;
-}
-
-fn saveCliTokenPassAnswer(
-    alloc: Allocator,
-    credential: credentials.Credential,
-    answer: token_pass.Answer,
-) void {
-    const home = io_mod.homeDir() orelse return;
-    const named = token_pass_check.name(
-        alloc,
-        credential.source,
-        credential.token,
-        credential.accountId(),
-        credential.gatewayTeam(),
-    ) orelse return;
-    const id = named.saved_as orelse return;
-    token_pass_memory.save(alloc, home, &id, answer) catch |err| {
-        debug_trace.logf("token_pass", "saved answer not written err={s}", .{@errorName(err)});
-    };
-}
 
 fn activateProviderSelection(
     alloc: Allocator,
@@ -1891,99 +1580,6 @@ fn configureCommandTrace(alloc: Allocator) void {
     const workspace_root = io_mod.realpathAlloc(alloc, ".") catch return;
     defer alloc.free(workspace_root);
     debug_trace.configureFromEnv(alloc, workspace_root);
-}
-
-/// Its callers, `fx login` and `fx provider`, start the command trace first.
-/// `hangup_watch` covers the sign-in's waits. The Vercel sign-in sends each
-/// request, its device code, its polls, and its team list, through the
-/// watch's transport, so a hang-up stops the one in flight at once. The
-/// browser sign-ins run on a `login_flow.SignInRuntime`, which stops its own
-/// callback wait and requests when its loop sees the hang-up; the watch's
-/// transport would replace the runtime's cancel flag on each request
-/// (`oauth_transport.Cancellable`), so they keep the plain one. A granted
-/// login that the sign-in did not save stays kept to revoke.
-/// A Vercel sign-in that keeps the saved login, because AI Gateway refuses
-/// the new login's team, ends with `error.NewLoginKept` and sets `kept_text`
-/// to why. The caller owns the text.
-fn runProviderLogin(alloc: Allocator, cfg: Config, provider: model_provider.ProviderId, hangup_watch: *StdoutHangupWatch, kept_text: ?*?[]u8) !void {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    var sign_in_transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
-    // While the gateway endpoint is set, the login goes to no Gateway
-    // address, so no team is checked: the new login is saved for when the
-    // endpoint is removed, and `runLoginCommand` says the endpoint is in use.
-    const team_check: ?auth_runtime.GatewayTeamCheck = if (credentials.gatewayEndpointRefuses(.fx_login))
-        null
-    else if (cfg.provider_set.gateway.model_catalog) |catalog|
-        .{ .catalog_provider = catalog, .models_path = cfg.models_path }
-    else
-        null;
-    const signed_in = switch (provider) {
-        .gateway => login_flow.runLogin(alloc, sign_in_transport.provider(), cfg.url_opener, .{
-            .checker = if (team_check) |*check| check.checker() else null,
-            .cancel_flag = &hangup_watch.cancel,
-            .kept_text = kept_text,
-        }),
-        .codex => chatgpt_oauth.runLogin(alloc, cfg.gateway_provider.oauth_transport, cfg.url_opener),
-        .grok => grok_oauth.runLogin(alloc, cfg.gateway_provider.oauth_transport, cfg.url_opener),
-        .google => return error.GoogleLoginUsesDedicatedRunner,
-        .configured => return error.ConfiguredProviderUsesEnvironmentAuth,
-    };
-    signed_in catch |err| return signInFailure(hangup_watch, err);
-}
-
-/// `runProviderLogin` for `fx login`, which runs no watch of its own: stdout
-/// is watched only while the sign-in waits.
-fn runProviderLoginWatched(alloc: Allocator, cfg: Config, provider: model_provider.ProviderId, kept_text: *?[]u8) !void {
-    var hangup_watch: StdoutHangupWatch = .{};
-    hangup_watch.start();
-    defer hangup_watch.stop();
-    try runProviderLogin(alloc, cfg, provider, &hangup_watch, kept_text);
-}
-
-/// The error a sign-in that failed with `err` ends with. Once the terminal
-/// hung up, any failure, such as a request the watch cancelled or one that
-/// failed in the watch's poll interval, ends quietly
-/// (`tests/tla/cli_hangup/CliHangup.tla` `GoneIsQuiet`).
-fn signInFailure(hangup_watch: *StdoutHangupWatch, err: anyerror) anyerror {
-    if (!isTerminalOrOutputGone(err) and hangup_watch.hungUp()) return error.TerminalHungUp;
-    return err;
-}
-
-fn writeProviderLoginFailure(alloc: Allocator, deps: RunDeps, provider: model_provider.ProviderId, caller: ProviderActivationCaller, err: anyerror) !void {
-    debug_trace.logf("auth", "provider sign-in failed provider={t} err={s}", .{ provider, @errorName(err) });
-    const failure = auth_runtime.classifyCredentialFailure(provider_catalog.find(provider).login_source, err);
-    if (failure.reason == .invalid_storage or failure.reason == .persistence_uncertain) {
-        const detail = try auth_runtime.preparationFailureText(alloc, provider, err);
-        defer alloc.free(detail);
-        try writeProviderActivationError(alloc, deps, caller, detail);
-        return;
-    }
-    const known: ?[]const u8 = switch (err) {
-        error.ClientIdMissing => "missing FX_OAUTH_CLIENT_ID; configure the fx Vercel App client id first",
-        error.AccessDenied, error.ChatGptAuthorizationFailed, error.SecondaryAuthorizationFailed => "authorization denied",
-        error.ExpiredToken, error.LoginTimedOut, error.ChatGptLoginTimedOut, error.SecondaryLoginTimedOut => "authorization expired; run fx login again",
-        error.TeamRequestFailed => "Vercel teams could not be loaded; the current credential is unchanged",
-        else => null,
-    };
-    if (known) |detail| return writeProviderActivationError(alloc, deps, caller, detail);
-    const reason = auth_runtime.signInFailureReason(failure.source, err) orelse
-        return writeProviderActivationError(alloc, deps, caller, "failed to sign in");
-    const detail = try alloc.print("failed to sign in: {s}", .{reason});
-    defer alloc.free(detail);
-    try writeProviderActivationError(alloc, deps, caller, detail);
-}
-
-test "fx login names a DNS failure and keeps an error fx has no words for unnamed" {
-    const alloc = std.testing.allocator;
-    var capture = CaptureOutput.init(alloc);
-    defer capture.deinit();
-
-    try writeProviderLoginFailure(alloc, capture.deps(), .gateway, .provider_login, error.NameServerFailure);
-    try std.testing.expectEqualStrings("fx login: failed to sign in: DNS lookup failed\n", capture.stderr.written());
-
-    capture.stderr.clearRetainingCapacity();
-    try writeProviderLoginFailure(alloc, capture.deps(), .gateway, .provider_login, error.OAuthRequestFailed);
-    try std.testing.expectEqualStrings("fx login: failed to sign in\n", capture.stderr.written());
 }
 
 /// Watches stdout while a CLI command waits on requests: the sign-in refresh,
@@ -2090,38 +1686,15 @@ const StdoutHangupWatch = struct {
     }
 };
 
-/// `auth_runtime.prepareCredential` over `sign_in_transport`, which stops a
-/// refresh that has not started to send when the terminal hangs up. Then fx
-/// exits quietly before any other request (`tests/tla/cli_hangup/CliHangup.tla`
-/// `GoneIsQuiet`), whatever the refresh returned.
-fn prepareCredentialUnlessHungUp(
-    alloc: Allocator,
-    cfg: Config,
-    sign_in_transport: *oauth_transport.Cancellable,
-    hangup_watch: *StdoutHangupWatch,
-    target: model_provider.ProviderId,
-    preferred_source: ?credentials.Source,
-) !?credentials.Credential {
-    var prepared = auth_runtime.prepareCredential(alloc, sign_in_transport.provider(), cfg.secret_store, target, preferred_source) catch |err| {
-        if (hangup_watch.hungUp()) return error.TerminalHungUp;
-        return err;
-    };
-    if (hangup_watch.hungUp()) {
-        if (prepared) |*credential| credential.deinit(alloc);
-        return error.TerminalHungUp;
-    }
-    return prepared;
-}
-
 fn activateProviderSelectionFallible(
     alloc: Allocator,
-    cfg: Config,
+    _: Config,
     deps: RunDeps,
     target: model_provider.ProviderId,
     caller: ProviderActivationCaller,
-    exact_source: ?credentials.Source,
-    out_token_pass: ?*TokenPassLoginNotice,
-    out_switch_notice: ?*ProviderSwitchLoginNotice,
+    _: ?credentials.Source,
+    _: ?*TokenPassLoginNotice,
+    _: ?*ProviderSwitchLoginNotice,
 ) !bool {
     const workspace_root = try io_mod.realpathAlloc(alloc, ".");
     defer alloc.free(workspace_root);
@@ -2178,251 +1751,7 @@ fn activateProviderSelectionFallible(
         if (caller == .provider_command) try writeStdout(deps, message);
         return true;
     }
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    // The watch covers every wait from here on: the sign-in refresh, the
-    // model list, and the team's credits.
-    var hangup_watch: StdoutHangupWatch = .{};
-    hangup_watch.start();
-    defer hangup_watch.stop();
-    var sign_in_transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
-    const preferred_source = exact_source orelse settings.credential_source;
-    var prepared_credential = if (cfg.auth_mode == .host_managed)
-        null
-    else
-        try prepareCredentialUnlessHungUp(alloc, cfg, &sign_in_transport, &hangup_watch, target, preferred_source);
-    defer if (prepared_credential) |*credential| credential.deinit(alloc);
-
-    const previous_provider: model_provider.ProviderId = settings.provider orelse .gateway;
-    const already_selected = previous_provider.eql(target);
-    // A selected provider without a persisted model still needs one chosen
-    // below; FX_MODEL only covers a single run, so it does not count here.
-    const has_persisted_model = if (config_runtime.selectProviderModel(cfg.default_model, &settings, target, null)) |_| true else |_| false;
-    if (caller == .provider_command and already_selected and has_persisted_model and
-        (cfg.auth_mode == .host_managed or prepared_credential != null))
-    {
-        try writeStdout(deps, switch (target) {
-            .gateway => comptime fleet_profile.neutralizeText("Gateway is already selected.\n"),
-            .codex => "Codex is already selected.\n",
-            .grok => comptime fleet_profile.neutralizeText("Grok is already selected.\n"),
-            .google => "Google is already selected.\n",
-            .configured => "Configured provider is already selected.\n",
-        });
-        return true;
-    }
-
-    var performed_login: ?model_provider.ProviderId = null;
-    if (cfg.auth_mode == .local and prepared_credential == null and provider_catalog.find(target).subscription and caller == .provider_command) {
-        // As in `fx login`, `failIfLoginTerminalHungUp` ends the sign-in on a
-        // hung-up terminal before any request (for `fx login`,
-        // `tests/e2e/cli.test.ts` "fx login vercel on a hung-up terminal exits
-        // 129 before it sends the sign-outs earlier logins kept"), and the
-        // sign-outs that earlier stopped logins kept are sent first.
-        try failIfLoginTerminalHungUp();
-        try retryKeptSignOuts(alloc, cfg, deps, &hangup_watch, target);
-        runProviderLogin(alloc, cfg, target, &hangup_watch, null) catch |err| {
-            if (isTerminalOrOutputGone(err)) return err;
-            try writeProviderLoginFailure(alloc, deps, target, caller, err);
-            return false;
-        };
-        performed_login = target;
-        prepared_credential = try prepareCredentialUnlessHungUp(alloc, cfg, &sign_in_transport, &hangup_watch, target, preferred_source);
-    }
-
-    const credential = if (cfg.auth_mode == .host_managed)
-        null
-    else if (prepared_credential) |*value|
-        value
-    else {
-        var configured_detail: ?[]u8 = null;
-        defer if (configured_detail) |text| alloc.free(text);
-        const definition = if (settings.providers) |*registry| registry.get(target.label()) else null;
-        try writeProviderActivationError(
-            alloc,
-            deps,
-            caller,
-            switch (target) {
-                .codex => "Codex credential is unavailable",
-                .grok => comptime fleet_profile.neutralizeText("Grok credential is unavailable"),
-                .google => "configure a Google credential first: run fx login google to use your Google AI Ultra plan, or, for a Gemini API key, run fx login google --api-key or set GEMINI_API_KEY",
-                .gateway => comptime fleet_profile.neutralizeText("configure a Gateway credential first"),
-                .configured => blk: {
-                    configured_detail = try configuredCredentialDetail(alloc, definition);
-                    break :blk configured_detail.?;
-                },
-            },
-        );
-        return false;
-    };
-    const catalog_provider = cfg.provider_set.select(target).model_catalog orelse {
-        try writeProviderActivationError(alloc, deps, caller, switch (target) {
-            .codex => "Codex model catalog is unavailable",
-            .grok => comptime fleet_profile.neutralizeText("Grok model catalog is unavailable"),
-            .google => "Google model catalog is unavailable",
-            .gateway => comptime fleet_profile.neutralizeText("Gateway model catalog is unavailable"),
-            .configured => "Configured model catalog is unavailable",
-        });
-        return false;
-    };
-    var credits_task: CliTeamCreditsTask = undefined;
-    var credits_future: ?std.Io.Future(void) = null;
-    if (comptime !builtin.single_threaded) {
-        if (out_token_pass != null and target == .gateway and credential != null) {
-            if (cfg.provider_set.select(.gateway).credits) |credits_provider| {
-                credits_task = .{
-                    .alloc = alloc,
-                    .provider = credits_provider,
-                    .credential = credential.?.token,
-                    .credential_source = credential.?.source,
-                    .tenant = credential.?.gatewayTeam(),
-                };
-                credits_future = io_mod.getIo().concurrent(CliTeamCreditsTask.run, .{&credits_task}) catch null;
-            }
-        }
-    }
-    defer if (credits_future) |*future| {
-        credits_task.cancel.store(true, .seq_cst);
-        future.await(io_mod.getIo());
-        credits_task.snapshot.deinit(alloc);
-    };
-
-    const fetch_result = model_catalog.fetchWithPublicFallback(catalog_provider, alloc, .{
-        .access = if (cfg.auth_mode == .host_managed)
-            .host_managed
-        else
-            credentials.catalogAccessAt(
-                credential.?.*,
-                io_mod.milliTimestamp(),
-            ).withExplicitAuthority(),
-        .endpoint = cfg.models_path,
-        .cancel_flag = &hangup_watch.cancel,
-        .view = .picker,
-    });
-    // The terminal hung up while the list loaded: whatever the list returned,
-    // also one fx would refuse or an empty one, the login stays saved, the
-    // provider stays unchanged, and fx exits quietly.
-    if (hangup_watch.hungUp()) {
-        switch (fetch_result) {
-            .loaded => |loaded| {
-                var catalog = loaded.catalog;
-                model_catalog.freeModelCatalog(alloc, &catalog);
-            },
-            .failed => {},
-        }
-        return error.TerminalHungUp;
-    }
-    var loaded = switch (fetch_result) {
-        .loaded => |loaded| blk: {
-            if (loaded.provenance.access.level != .authenticated or
-                loaded.provenance.anonymous_fallback_used)
-            {
-                var rejected = loaded.catalog;
-                model_catalog.freeModelCatalog(alloc, &rejected);
-                try writeProviderActivationError(
-                    alloc,
-                    deps,
-                    caller,
-                    "target credential did not produce an authenticated model catalog",
-                );
-                return false;
-            }
-            break :blk loaded;
-        },
-        .failed => |failure| {
-            const http_status: u16 = if (failure.failure.http_status) |code| @backingInt(code) else 0;
-            debug_trace.logf("catalog", "provider selection catalog failed provider={s} category={s} http_status={d}", .{ fleet_profile.tagName(target), fleet_profile.tagName(failure.failure.category), http_status });
-            // A lost connection keeps its own words, which scripts may match.
-            const detail = if (failure.failure.category == .transport)
-                try alloc.print(
-                    "couldn't connect to {s} to load the target model catalog; check your network connection or firewall",
-                    .{model_catalog.serviceName(target)},
-                )
-            else
-                try catalog_failure_text.reason(alloc, target, failure.failure, .{
-                    .surface = .cli,
-                    .source = if (cfg.auth_mode == .host_managed) .host_managed else credential.?.source,
-                });
-            defer alloc.free(detail);
-            try writeProviderActivationError(alloc, deps, caller, detail);
-            return false;
-        },
-    };
-    defer model_catalog.freeModelCatalog(alloc, &loaded.catalog);
-    const saved_model = settings.models.get(target);
-    const selected_model = selectCatalogModel(loaded.catalog.items, saved_model) orelse {
-        try writeProviderActivationError(alloc, deps, caller, "target model catalog is empty");
-        return false;
-    };
-    var attempt = config_runtime.attemptUserPreferences(alloc, .{
-        .provider = target,
-        .model_preference = .{ .provider = target, .model = selected_model },
-        .credential_source = if (exact_source == .google_subscription) null else exact_source,
-        .clear_credential_source = exact_source == .google_subscription and
-            (settings.credential_source == .gemini_api_key or settings.credential_source == .google_subscription),
-    });
-    defer attempt.deinit(alloc);
-    switch (attempt) {
-        .failure => |failure| {
-            debug_trace.logf("config", "provider selection persistence failed err={s}", .{@errorName(failure.err)});
-            try writeProviderActivationError(alloc, deps, caller, "failed to save provider selection");
-            return false;
-        },
-        .outcome => {},
-    }
-    if (out_switch_notice) |dest| {
-        dest.line = try formatLoginProviderSwitchNotice(alloc, previous_provider, target, selected_model);
-    }
-    if (out_token_pass) |dest| {
-        if (target == .gateway and credential != null) {
-            var credits_snapshot: ?output_contracts.CreditsSnapshot = null;
-            defer if (credits_snapshot) |*snapshot| snapshot.deinit(alloc);
-            if (credits_future) |*future| {
-                waitForTeamCredits(&credits_task, &hangup_watch.hung_up, auth_runtime.default_team_credits_wait_ms);
-                const finished_in_time = credits_task.done.load(.acquire);
-                future.await(io_mod.getIo());
-                credits_future = null;
-                if (finished_in_time) {
-                    credits_snapshot = credits_task.snapshot;
-                } else {
-                    credits_task.snapshot.deinit(alloc);
-                }
-            }
-            // The terminal hung up while the credits waited: fx saves no
-            // Token Pass answer and exits quietly.
-            if (hangup_watch.hungUp()) return error.TerminalHungUp;
-            const catalog_has_marks = catalogHasTokenPassMarks(loaded.catalog.items);
-            const credits_answer = if (credits_snapshot) |snapshot| token_pass_check.answerOf(snapshot) else null;
-            const remaining = if (credits_snapshot) |snapshot|
-                if (snapshot.token_pass) |credit| credit.remaining else null
-            else
-                null;
-            if (credits_answer orelse (if (catalog_has_marks) token_pass.Answer.has_pass else null)) |answer| {
-                saveCliTokenPassAnswer(alloc, credential.?.*, answer);
-            }
-            const notice = token_pass.resolveTeamNotice(credits_answer, remaining, catalog_has_marks);
-            dest.* = .{
-                .active = notice == .active,
-                .line = try token_pass.formatTeamNotice(alloc, notice, .plain),
-            };
-        }
-    }
-    // As `fx login` does once it signed in: the sign-outs a refused retry
-    // before the sign-in left kept go again.
-    if (performed_login) |provider| try retryKeptSignOuts(alloc, cfg, deps, &hangup_watch, provider);
-    if (performed_login) |provider| switch (provider) {
-        .codex => try writeStdout(deps, "Signed in with Codex.\n"),
-        .grok => try writeStdout(deps, comptime fleet_profile.neutralizeText("Signed in with Grok.\n")),
-        .gateway, .google, .configured => {},
-    };
-    if (caller == .provider_command) {
-        try writeStdout(deps, switch (target) {
-            .gateway => comptime fleet_profile.neutralizeText("Provider set to Gateway.\n"),
-            .codex => "Provider set to Codex.\n",
-            .grok => comptime fleet_profile.neutralizeText("Provider set to Grok.\n"),
-            .google => "Provider set to Google.\n",
-            .configured => "Provider set to configured connection.\n",
-        });
-    }
-    return true;
+    return error.FleetProviderUnavailable;
 }
 
 fn runIfRequestedWithDeps(alloc: Allocator, args: []const [:0]const u8, cfg: Config, deps: RunDeps) !RunResult {
@@ -2610,9 +1939,6 @@ fn runNonInteractiveWithDeps(
             var acp_opts = parseAcpArgs(alloc, rest, &bad) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => {
-                    if (comptime !fleet_profile.enabled) {
-                        if (try acpLoginArgs(alloc, rest)) |login_rest| return runLoginCommand(alloc, cfg, deps, login_rest);
-                    }
                     if (bad) |value| {
                         try writeBadAgentValue(alloc, deps, "acp", value);
                     } else {
@@ -2665,290 +1991,31 @@ fn runNonInteractiveWithDeps(
         },
         .pr => |rest| return runGithubWorkflow(alloc, rest, cfg, global_args.modifiers, deps, .pull_request),
         .issue => |rest| return runGithubWorkflow(alloc, rest, cfg, global_args.modifiers, deps, .issue),
-        .login => |rest| {
-            if (comptime fleet_profile.enabled) {
-                try writeStderr(deps, "fx login: unavailable in this build profile\n");
-                return .handled_failure;
-            }
-            return runLoginCommand(alloc, cfg, deps, rest);
+        .login => {
+            try writeStderr(deps, "fx login: unavailable in this build profile\n");
+            return .handled_failure;
         },
-        .logout => |rest| {
-            if (comptime fleet_profile.enabled) {
-                try writeStderr(deps, "fx logout: unavailable in this build profile\n");
-                return .handled_failure;
-            }
-            const logout_args = parseLogoutArgs(rest) catch |err| {
-                switch (err) {
-                    error.DisconnectNeedsGoogle => try writeStderr(deps, "fx logout: --disconnect works only with google\n"),
-                    error.InvalidLogoutArgs => {
-                        try writeFlagFailure(alloc, deps, .logout, rest);
-                        try writeStderr(deps, "usage: fx " ++ builtin_commands.logout_usage ++ "\n");
-                    },
-                }
-                return usage_failure;
-            };
-            if (cfg.auth_mode == .host_managed) {
-                try writeHostManagedAuthResult(deps);
-                return .handled_success;
-            }
-            configureCommandTrace(alloc);
-            // The watch covers the revocation and the kept sign-outs sent
-            // after it. The login is removed before the revocation, so a
-            // hang-up leaves it removed, keeps the sign-out for a later retry,
-            // and ends fx quietly.
-            var hangup_watch: StdoutHangupWatch = .{};
-            hangup_watch.start();
-            defer hangup_watch.stop();
-            var revocation_transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
-            // Preserve the original `fx logout` behavior for scripts and users.
-            const login_provider = logout_args.provider orelse .gateway;
-            if (login_provider == .codex) {
-                const wait_line: LogoutWaitLine = .{ .deps = deps, .text = LogoutWaitLine.codex };
-                const outcome = chatgpt_oauth.logout(alloc, revocation_transport.provider(), wait_line.notice()) catch {
-                    try writeStderr(deps, "fx logout: failed to durably remove saved Codex login\n");
-                    return .handled_failure;
-                };
-                if (hangup_watch.hungUp()) return error.TerminalHungUp;
-                if (outcome.revocation_failed) {
-                    try writeStderr(deps, if (outcome.retry_kept)
-                        "fx logout: local Codex session removed, but remote revocation could not be confirmed; " ++ pending_revocation.retry_later ++ "\n"
-                    else
-                        "fx logout: local Codex session removed, but remote revocation could not be confirmed\n");
-                } else {
-                    try retryKeptSignOuts(alloc, cfg, deps, &hangup_watch, .codex);
-                }
-                return switch (outcome.deletion) {
-                    .deleted => result: {
-                        try writeStdout(deps, "Signed out of Codex.\n");
-                        break :result .handled_success;
-                    },
-                    .missing => result: {
-                        try writeStdout(deps, "No Codex login session found.\n");
-                        break :result .handled_success;
-                    },
-                    .deleted_not_durable => result: {
-                        try writeStderr(deps, "fx logout: failed to durably remove saved Codex login\n");
-                        break :result .handled_failure;
-                    },
-                };
-            }
-            if (login_provider == .grok) {
-                const wait_line: LogoutWaitLine = .{ .deps = deps, .text = LogoutWaitLine.grok };
-                const outcome = grok_oauth.logout(alloc, revocation_transport.provider(), wait_line.notice()) catch {
-                    try writeStderr(deps, comptime fleet_profile.neutralizeText("fx logout: failed to durably remove saved Grok login\n"));
-                    return .handled_failure;
-                };
-                if (hangup_watch.hungUp()) return error.TerminalHungUp;
-                if (outcome.revocation_failed) {
-                    try writeStderr(deps, if (outcome.retry_kept)
-                        comptime fleet_profile.neutralizeText("fx logout: local Grok session removed, but remote revocation could not be confirmed; ") ++ pending_revocation.retry_later ++ "\n"
-                    else
-                        comptime fleet_profile.neutralizeText("fx logout: local Grok session removed, but remote revocation could not be confirmed\n"));
-                } else {
-                    try retryKeptSignOuts(alloc, cfg, deps, &hangup_watch, .grok);
-                }
-                return switch (outcome.deletion) {
-                    .deleted => result: {
-                        try writeStdout(deps, comptime fleet_profile.neutralizeText("Signed out of Grok.\n"));
-                        break :result .handled_success;
-                    },
-                    .missing => result: {
-                        try writeStdout(deps, comptime fleet_profile.neutralizeText("No Grok login session found.\n"));
-                        break :result .handled_success;
-                    },
-                    .deleted_not_durable => result: {
-                        try writeStderr(deps, comptime fleet_profile.neutralizeText("fx logout: failed to durably remove saved Grok login\n"));
-                        break :result .handled_failure;
-                    },
-                };
-            }
-            if (login_provider == .google) return runGoogleLogout(alloc, cfg, deps, &hangup_watch, &revocation_transport, logout_args.disconnect);
-            const wait_line: LogoutWaitLine = .{ .deps = deps, .text = LogoutWaitLine.fx_login };
-            const result = login_flow.logout(alloc, revocation_transport.provider(), wait_line.notice()) catch |err| switch (err) {
-                error.SessionDeleteFailed => {
-                    try writeStderr(deps, "fx logout: failed to durably remove saved fx login\n");
-                    return .handled_failure;
-                },
-            };
-            if (!result.local_durability_failed) {
-                var preference = config_runtime.attemptUserPreferences(
-                    alloc,
-                    .{ .clear_credential_source = true },
-                );
-                defer preference.deinit(alloc);
-                switch (preference) {
-                    .outcome => {},
-                    .failure => |failure| {
-                        debug_trace.logf(
-                            "auth",
-                            "logout credential preference clear failed err={t}",
-                            .{failure.err},
-                        );
-                        if (hangup_watch.hungUp()) return error.TerminalHungUp;
-                        try writeStderr(deps, "fx logout: signed out, but failed to clear the saved fx login selection\n");
-                        return .handled_failure;
-                    },
-                }
-            }
-            // A hang-up during the revocation still lets the local sign-out
-            // finish above: the login is gone, so its selection goes too.
-            if (hangup_watch.hungUp()) return error.TerminalHungUp;
-            if (result.local_durability_failed) {
-                try writeStderr(deps, "fx logout: failed to durably remove saved fx login\n");
-            } else {
-                try writeStdout(
-                    deps,
-                    if (result.session_deleted) "Signed out of fx.\n" else "No fx login session found.\n",
-                );
-                try writeNoteLine(deps, gateway_endpoint.logoutNote());
-            }
-            if (result.remote_revocation_failed) {
-                try writeStderr(deps, if (result.retry_kept) login_flow.remote_revocation_retry_warning else login_flow.remote_revocation_warning);
-                try writeStderr(deps, "\n");
-            } else {
-                try retryKeptSignOuts(alloc, cfg, deps, &hangup_watch, .gateway);
-            }
-            return if (result.local_durability_failed) .handled_failure else .handled_success;
+        .logout => {
+            try writeStderr(deps, "fx logout: unavailable in this build profile\n");
+            return .handled_failure;
         },
-        .teams => |rest| {
-            if (comptime fleet_profile.enabled) {
-                try writeStderr(deps, "fx teams: unavailable in this build profile\n");
-                return .handled_failure;
-            }
-            if (rest.len != 0) {
-                try writeStderr(deps, "usage: fx teams\n");
-                return usage_failure;
-            }
-            if (cfg.auth_mode == .host_managed) {
-                try writeHostManagedAuthResult(deps);
-                return .handled_success;
-            }
-            configureCommandTrace(alloc);
-            var hangup_watch: StdoutHangupWatch = .{};
-            var validation_context = CliTeamValidationContext{
-                .alloc = alloc,
-                .cfg = &cfg,
-                .gateway_ready = gatewayReadyForTeams(alloc, cfg),
-                .hangup_watch = &hangup_watch,
-            };
-            defer validation_context.deinit();
-            // While the gateway endpoint is set, the login goes to no Gateway
-            // address, so no team is checked.
-            const team_check: ?auth_runtime.GatewayTeamCheck = if (credentials.gatewayEndpointRefuses(.fx_login))
-                null
-            else if (cfg.provider_set.gateway.model_catalog) |provider|
-                .{ .catalog_provider = provider, .models_path = cfg.models_path }
-            else
-                null;
-            hangup_watch.start();
-            const teams_result = login_flow.runTeams(
-                alloc,
-                cfg.gateway_provider.oauth_transport,
-                .{
-                    .context = &validation_context,
-                    .validate_fn = validateCliTeamCredential,
-                },
-                if (team_check) |*check| check.checker() else null,
-                &hangup_watch.cancel,
-            );
-            hangup_watch.stop();
-            teams_result catch |err| {
-                // The terminal hung up while the team list, a team's check,
-                // or the pick's check waited: fx saves no team and exits
-                // quietly.
-                if (hangup_watch.hungUp()) return error.TerminalHungUp;
-                if (isTerminalOrOutputGone(err)) return err;
-                const message = switch (err) {
-                    error.NoSession => "fx teams: run fx login first\n",
-                    error.TeamNeedsSignIn => "fx teams: the selected team needs its own sign-in, such as SAML single sign-on; choose it with /login in fx\n",
-                    error.SessionChanged => "fx teams: authentication changed; try again\n",
-                    error.TeamRequestFailed => "fx teams: failed to list Vercel teams\n",
-                    error.InvalidTeamSelection => "fx teams: no team selected\n",
-                    error.AccessDenied => "fx teams: authorization denied\n",
-                    error.TeamValidationFailed => comptime fleet_profile.neutralizeText("fx teams: selected team could not access AI Gateway\n"),
-                    error.TeamUnanswered => {
-                        const unanswered = validation_context.unanswered.?;
-                        const reason = try login_flow.teamUnansweredSwitchText(alloc, unanswered.slug, unanswered.status);
-                        defer alloc.free(reason);
-                        const text = try alloc.print("fx teams: {s}\n", .{reason});
-                        defer alloc.free(text);
-                        try writeStderr(deps, text);
-                        return .handled_failure;
-                    },
-                    else => "fx teams: failed to switch team\n",
-                };
-                try writeStderr(deps, message);
-                return .handled_failure;
-            };
-            // While the gateway endpoint is set, the team and its login apply
-            // once the setting is removed: the provider stays as it is.
-            if (gateway_endpoint.isSet()) {
-                if (!try saveTeamsLoginChoice(alloc, deps)) return .handled_failure;
-                try writeNoteLine(deps, gateway_endpoint.inUseNote());
-                return .handled_success;
-            }
-            // AI Gateway did not answer for the team, but it is already the
-            // provider with a model: keep both, use the login, and warn. Its
-            // model list is not needed until the next prompt.
-            if (validation_context.unanswered) |unanswered| {
-                if (!try saveTeamsLoginChoice(alloc, deps)) return .handled_failure;
-                const reason = try login_flow.teamUnansweredText(alloc, unanswered.slug, unanswered.status);
-                defer alloc.free(reason);
-                const warning = try alloc.print("{s}\n", .{reason});
-                defer alloc.free(warning);
-                try writeStderr(deps, warning);
-                return .handled_success;
-            }
-            var token_pass_notice: TokenPassLoginNotice = .{};
-            defer token_pass_notice.deinit(alloc);
-            var switch_notice: ProviderSwitchLoginNotice = .{};
-            defer switch_notice.deinit(alloc);
-            if (!try activateProviderSelection(
-                alloc,
-                cfg,
-                deps,
-                .gateway,
-                .provider_login,
-                .fx_login,
-                &token_pass_notice,
-                &switch_notice,
-            )) return .handled_failure;
-            if (token_pass_notice.line) |line| {
-                try writeStdout(deps, line);
-                try writeStdout(deps, "\n");
-            }
-            try switch_notice.write(deps);
-            return .handled_success;
+        .teams => {
+            try writeStderr(deps, "fx teams: unavailable in this build profile\n");
+            return .handled_failure;
         },
         .provider => |rest| {
-            if (comptime fleet_profile.enabled) {
-                if (rest.len != 1) {
-                    try writeStderr(deps, "usage: fx provider <name>\n");
-                    return usage_failure;
-                }
-                const target = model_provider.parse(rest[0]) orelse {
-                    try writeStderr(deps, "fx provider: expected a configured connection name\n");
-                    return usage_failure;
-                };
-                if (target != .configured or !fleet_profile.approvedConfiguredId(target.label())) {
-                    try writeStderr(deps, "fx provider: only configured opencode-go, openrouter, and omlx connections are available\n");
-                    return usage_failure;
-                }
-                configureCommandTrace(alloc);
-                const activated = activateProviderSelection(alloc, cfg, deps, target, .provider_command, null, null, null) catch |err| switch (err) {
-                    error.UnknownConfiguredProvider => return usage_failure,
-                    else => return err,
-                };
-                return if (activated) .handled_success else .handled_failure;
-            }
             if (rest.len != 1) {
                 try writeStderr(deps, "usage: fx provider <name>\n");
                 return usage_failure;
             }
             const target = model_provider.parse(rest[0]) orelse {
-                try writeStderr(deps, "fx provider: expected " ++ provider_catalog.provider_name_list ++ ", or a configured name\n");
+                try writeStderr(deps, "fx provider: expected a configured connection name\n");
                 return usage_failure;
             };
+            if (target != .configured or !fleet_profile.approvedConfiguredId(target.label())) {
+                try writeStderr(deps, "fx provider: only configured opencode-go, openrouter, and omlx connections are available\n");
+                return usage_failure;
+            }
             configureCommandTrace(alloc);
             const activated = activateProviderSelection(alloc, cfg, deps, target, .provider_command, null, null, null) catch |err| switch (err) {
                 error.UnknownConfiguredProvider => return usage_failure,
@@ -3368,222 +2435,17 @@ fn runNonInteractiveWithDeps(
                 },
             }
         },
-        .credits => |rest| {
-            if (comptime fleet_profile.enabled) {
-                try writeStderr(deps, "fx credits: unavailable in this build profile\n");
-                return .handled_failure;
-            }
-            const opts = parseLocalSurfaceArgs(rest) catch |err| {
-                try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .credits, "credits", err, rest);
-                return usage_failure;
-            };
-            var hangup_watch: StdoutHangupWatch = .{};
-            hangup_watch.start();
-            defer hangup_watch.stop();
-            var sign_in_transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
-            const startup_result = if (cfg.auth_mode == .host_managed)
-                deps.load_startup_state_with_auth_mode(
-                    alloc,
-                    sign_in_transport.provider(),
-                    cfg.secret_store,
-                    cfg.default_model,
-                    cfg.default_agent_step_limit,
-                    cfg.auth_mode,
-                )
-            else
-                deps.load_startup_state(
-                    alloc,
-                    sign_in_transport.provider(),
-                    cfg.secret_store,
-                    cfg.default_model,
-                    cfg.default_agent_step_limit,
-                );
-            var startup = startup_result catch |err| {
-                if (hangup_watch.hungUp()) return error.TerminalHungUp;
-                return err;
-            };
-            defer startup.deinit(alloc);
-            // The terminal hung up while a sign-in refresh waited: fx exits
-            // quietly before it asks for the credits.
-            if (hangup_watch.hungUp()) return error.TerminalHungUp;
-            try writeConfigDiagnostics(alloc, deps, startup.config_diagnostics);
-            if (try writeGatewayEndpointFailure(alloc, deps, "credits", opts.format, &startup)) return .handled_failure;
-
-            const credits = cfg.provider_set.select(startup.provider).credits orelse
-                gateway_provider.unavailable_credits_provider;
-            var snapshot = credits.fetch(alloc, .{
-                .credential = startup.apiKey(),
-                .credential_source = if (startup.auth_mode == .host_managed)
-                    .host_managed
-                else if (startup.credential) |credential|
-                    credential.source
-                else
-                    null,
-                .tenant = startup.gatewayTeam(),
-                .cancel_flag = &hangup_watch.cancel,
-            });
-            hangup_watch.stop();
-            defer snapshot.deinit(alloc);
-            // The terminal hung up while the lookup waited: fx exits quietly.
-            if (snapshot.err_message != null and hangup_watch.hungUp()) return error.TerminalHungUp;
-            const text = try snapshot.render(alloc, opts.format);
-            defer alloc.free(text);
-            if (snapshot.err_message != null) {
-                if (opts.format == .json) {
-                    try writeFormattedOutput(deps, text, opts.format);
-                } else {
-                    try writeStderr(deps, text);
-                }
-                return .handled_failure;
-            }
-            try writeFormattedOutput(deps, text, opts.format);
-            return .handled_success;
+        .credits => {
+            try writeStderr(deps, "fx credits: unavailable in this build profile\n");
+            return .handled_failure;
         },
-        .usage => |rest| {
-            if (comptime fleet_profile.enabled) {
-                try writeStderr(deps, "fx usage: unavailable in this build profile\n");
-                return .handled_failure;
-            }
-            const opts = parseUsageArgs(rest) catch |err| {
-                try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .usage, "usage", err, rest);
-                return usage_failure;
-            };
-            const home = io_mod.homeDir() orelse {
-                try writeUsageCommandFailure(alloc, deps, error.HomeNotSet, opts.format);
-                return .handled_failure;
-            };
-            var hangup_watch: StdoutHangupWatch = .{};
-            hangup_watch.start();
-            defer hangup_watch.stop();
-            var sign_in_transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
-            var startup = (if (cfg.auth_mode == .host_managed)
-                deps.load_startup_state_with_auth_mode(
-                    alloc,
-                    sign_in_transport.provider(),
-                    cfg.secret_store,
-                    cfg.default_model,
-                    cfg.default_agent_step_limit,
-                    cfg.auth_mode,
-                )
-            else
-                deps.load_startup_state(
-                    alloc,
-                    sign_in_transport.provider(),
-                    cfg.secret_store,
-                    cfg.default_model,
-                    cfg.default_agent_step_limit,
-                )) catch |err| {
-                if (hangup_watch.hungUp()) return error.TerminalHungUp;
-                try writeUsageCommandFailure(alloc, deps, err, opts.format);
-                return .handled_failure;
-            };
-            defer startup.deinit(alloc);
-            // The terminal hung up while a sign-in refresh waited: fx exits
-            // quietly before it asks for the usage.
-            if (hangup_watch.hungUp()) return error.TerminalHungUp;
-            if (try writeGatewayEndpointFailure(alloc, deps, "usage", opts.format, &startup)) return .handled_failure;
-
-            var dashboard = usage.Dashboard.init(alloc, usage_host.host(home));
-            defer dashboard.deinit();
-            var label_buf: usage_host.LabelBuffer = undefined;
-            if (startup.credential) |c| {
-                if (usage_host.fromCredential(c, &label_buf)) |credential| {
-                    dashboard.open(credential);
-                } else {
-                    dashboard.openUnavailable(usage_host.unavailableFor(c.source));
-                }
-            } else {
-                dashboard.openUnavailable(.no_gateway_sign_in);
-            }
-            dashboard.waitForFetchUnless(&hangup_watch.hung_up);
-            // The terminal hung up while the usage loaded: fx cancelled the
-            // fetch and exits quietly.
-            if (hangup_watch.hungUp()) return error.TerminalHungUp;
-            hangup_watch.stop();
-            var snapshot = try dashboard.snapshot(alloc);
-            defer snapshot.deinit();
-            const text = try (output_contracts.UsageSnapshot{ .snapshot = &snapshot, .period = opts.period }).render(alloc, opts.format);
-            defer alloc.free(text);
-            try writeFormattedOutput(deps, text, opts.format);
-            return if (snapshot.status == .ready) .handled_success else .handled_failure;
+        .usage => {
+            try writeStderr(deps, "fx usage: unavailable in this build profile\n");
+            return .handled_failure;
         },
-        .upgrade => |rest| {
-            if (comptime fleet_profile.enabled) {
-                try writeStderr(deps, "fx upgrade: unavailable in this build profile\n");
-                return .handled_failure;
-            }
-            const upgrade_runtime = @import("../upgrade/upgrade_runtime.zig");
-            var rejected_channel: ?[]const u8 = null;
-            const opts = parseUpgradeArgs(rest, &rejected_channel) catch |err| {
-                if (rejected_channel) |value| if (!argsContainJson(.upgrade, rest)) {
-                    const line = try alloc.print("fx upgrade: invalid value for --channel: {f}\n", .{text_utils.terminalSafe(value)});
-                    defer alloc.free(line);
-                    try writeStderr(deps, line);
-                };
-                try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .upgrade, "upgrade", err, rest);
-                return usage_failure;
-            };
-
-            var startup = deps.load_startup_state_without_credentials(
-                alloc,
-                cfg.default_model,
-                cfg.default_agent_step_limit,
-            ) catch |err| {
-                if (opts.format == .json) {
-                    try writeJsonCommandFailure(alloc, deps, "upgrade", err, "failed to load update settings");
-                } else {
-                    try writeStderr(deps, "fx upgrade: failed to load update settings\n");
-                }
-                return .handled_failure;
-            };
-            defer startup.deinit(alloc);
-            try writeConfigDiagnostics(alloc, deps, startup.config_diagnostics);
-
-            const channel = opts.channel orelse startup.update_channel;
-            if (opts.format == .text and stdoutIsTerminal(deps)) {
-                const header = try output_contracts.oneOffHeaderMessageStyled(alloc, !terminal_env.colorDisabled());
-                defer alloc.free(header);
-                try writeStdout(deps, header);
-                try writeStdout(deps, "\n");
-            }
-            if (opts.channel) |selected| {
-                var outcome = config_runtime.setUserPreferences(alloc, .{ .update_channel = selected }) catch |err| {
-                    if (opts.format == .json) {
-                        try writeJsonCommandFailure(alloc, deps, "upgrade", err, "failed to save update channel");
-                    } else {
-                        try writeStderr(deps, "fx upgrade: failed to save update channel\n");
-                    }
-                    return .handled_failure;
-                };
-                defer outcome.deinit(alloc);
-                if (opts.format == .text) {
-                    const line = try channelSavedLine(alloc, selected, outcome);
-                    defer alloc.free(line);
-                    try writeStdout(deps, line);
-                }
-            }
-
-            var result = upgrade_runtime.run(alloc, .{
-                .channel = cfg.build_channel,
-                .version = cfg.version,
-                .revision = cfg.revision,
-                .build = cfg.build_number,
-            }, channel, switch (opts.format) {
-                .text => .text,
-                .json => .json,
-            });
-            defer result.deinit(alloc);
-            const text = result.snapshot.render(alloc, switch (opts.format) {
-                .text => .text,
-                .json => .json,
-            }) catch {
-                try writeStderr(deps, "fx upgrade: render failed\n");
-                return .handled_failure;
-            };
-            defer alloc.free(text);
-            try writeStdout(deps, text);
-            if (opts.format == .json) try writeStdout(deps, "\n");
-            return if (result.snapshot.status == .failed) .handled_failure else .handled_success;
+        .upgrade => {
+            try writeStderr(deps, "fx upgrade: unavailable in this build profile\n");
+            return .handled_failure;
         },
         .completion => |rest| {
             const shell = if (rest.len == 1) completion.parseShell(rest[0]) else null;
@@ -3764,77 +2626,6 @@ fn writeStderr(deps: RunDeps, text: []const u8) !void {
     try deps.write_stderr(deps.stderr_ctx, text);
 }
 
-/// Reads and stores an AI Gateway API key. `command` names the command in
-/// failure messages, such as `fx login`.
-fn runPasteSetup(
-    alloc: Allocator,
-    secret_store: host.SecretStore,
-    deps: RunDeps,
-    command: []const u8,
-) !bool {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    if (!try deps.setup_terminal_available(deps.setup_ctx)) {
-        try writePasteFailure(alloc, deps, command, "an interactive terminal is required to paste an API key");
-        return false;
-    }
-
-    try writeStderr(deps, comptime fleet_profile.neutralizeText("Paste AI Gateway API key (input hidden): "));
-    const stored_interactively = secret_store.storeInteractive() catch |err| {
-        if (isTerminalOrOutputGone(err)) return err;
-        try writeStderr(deps, "\n");
-        try writePasteFailure(alloc, deps, command, "API key was not saved");
-        return false;
-    };
-    if (!stored_interactively) {
-        const key = deps.read_masked_key(
-            deps.setup_ctx,
-            alloc,
-            deps.write_stderr,
-            deps.stderr_ctx,
-        ) catch |err| {
-            if (isTerminalOrOutputGone(err)) return err;
-            try writeStderr(deps, "\n");
-            try writePasteFailure(alloc, deps, command, "API key was not saved");
-            return false;
-        };
-        defer secret.zeroAndFree(alloc, key);
-        try writeStderr(deps, "\n");
-        secret_store.store(alloc, key) catch |err| {
-            if (isTerminalOrOutputGone(err)) return err;
-            if (err == error.StoredKeyUnsupportedForKeychain) {
-                try writePasteFailure(alloc, deps, command, credentials.keychain_gateway_key_unsupported_message);
-            } else {
-                var buffer: [store_file.fix_text_bytes]u8 = undefined;
-                try writeKeyNotSaved(alloc, deps, command, credentials.storedKeyRefusalText(&buffer));
-            }
-            return false;
-        };
-    }
-
-    const message = try alloc.print(
-        "Saved API key to {s}.\n",
-        .{secret_store.backendLabel()},
-    );
-    defer alloc.free(message);
-    try writeStdout(deps, message);
-    return true;
-}
-
-/// A pasted key that was not saved, with why when the profile store refused
-/// the file in its place, which fx never replaces.
-fn writeKeyNotSaved(alloc: Allocator, deps: RunDeps, command: []const u8, refusal: ?[]const u8) !void {
-    const why = refusal orelse return writePasteFailure(alloc, deps, command, "API key was not saved");
-    const detail = try alloc.print("API key was not saved. {s}", .{why});
-    defer alloc.free(detail);
-    try writePasteFailure(alloc, deps, command, detail);
-}
-
-fn writePasteFailure(alloc: Allocator, deps: RunDeps, command: []const u8, problem: []const u8) !void {
-    const message = try alloc.print("{s}: {s}\n", .{ command, problem });
-    defer alloc.free(message);
-    try writeStderr(deps, message);
-}
-
 /// Whether `fx acp`'s args, which the server refused, are the login a
 /// client's terminal auth method starts: the client appends the method's
 /// args (`login`, `login google`, or `login google --api-key`) to the command
@@ -3884,221 +2675,8 @@ test "fx acp runs the login a client's terminal auth method appends to the edito
     try std.testing.expect((try acpLoginArgs(alloc, &.{"--model"})) == null);
 }
 
-/// `fx login`. A client's terminal auth method runs it as `fx acp login`
-/// when the client appends the method's args to the agent invocation.
-fn runLoginCommand(alloc: Allocator, cfg: Config, deps: RunDeps, rest: []const [:0]const u8) !RunResult {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    const login_args = parseLoginArgs(rest) catch |err| {
-        switch (err) {
-            error.ApiKeyNeedsVercelOrGoogle => try writeStderr(deps, "fx login: --api-key works only with vercel or google\n"),
-            error.InvalidLoginProviderArgs => {
-                try writeFlagFailure(alloc, deps, .login, rest);
-                try writeStderr(deps, "usage: fx " ++ builtin_commands.login_usage ++ "\n");
-            },
-        }
-        return usage_failure;
-    };
-    if (cfg.auth_mode == .host_managed) {
-        try writeHostManagedAuthResult(deps);
-        return .handled_success;
-    }
-    const login_provider = try loginProvider(alloc, deps, login_args) orelse {
-        try writeStderr(deps, "fx login: no provider selected\n");
-        return .handled_failure;
-    };
-    if (login_args.api_key) {
-        const saved = if (login_provider == .google)
-            try runGeminiPasteSetup(alloc, deps, "fx login google")
-        else
-            try runPasteSetup(alloc, cfg.secret_store, deps, "fx login");
-        if (saved and login_provider != .google) try writeNoteLine(deps, gateway_endpoint.inUseNote());
-        return if (saved) .handled_success else .handled_failure;
-    }
-    // A hung-up terminal still ends the login before any request
-    // (`tests/e2e/cli.test.ts` "fx login vercel on a hung-up terminal
-    // exits 129 before it sends the sign-outs earlier logins kept").
-    // Then the sign-outs that earlier stopped logins or failed logouts kept are
-    // sent first, so logins stopped one after another do not fill the
-    // record past `pending_revocation.max_entries`, which drops the
-    // oldest unrevoked. The trace starts before them, so it keeps
-    // their failures.
-    try failIfLoginTerminalHungUp();
-    configureCommandTrace(alloc);
-    try retryKeptSignOutsWatched(alloc, cfg, deps, login_provider);
-    if (login_provider == .google) {
-        return runGooglePlanLogin(alloc, cfg, deps);
-    }
-    // Preserve the original `fx login` behavior for scripts and users.
-    var kept_text: ?[]u8 = null;
-    defer if (kept_text) |text| alloc.free(text);
-    runProviderLoginWatched(alloc, cfg, login_provider, &kept_text) catch |err| {
-        if (isTerminalOrOutputGone(err)) return err;
-        // A Ctrl+C during the team check kept the saved login.
-        if (err == error.Interrupted) return .{ .handled_exit = 130 };
-        if (err == error.NewLoginKept) {
-            const line = try alloc.print("fx login: {s}\n", .{kept_text orelse "fx kept your earlier login."});
-            defer alloc.free(line);
-            try writeStderr(deps, line);
-            return .handled_failure;
-        }
-        try writeProviderLoginFailure(alloc, deps, login_provider, .provider_login, err);
-        return .handled_failure;
-    };
-    var token_pass_notice: TokenPassLoginNotice = .{};
-    defer token_pass_notice.deinit(alloc);
-    var switch_notice: ProviderSwitchLoginNotice = .{};
-    defer switch_notice.deinit(alloc);
-    if (!try activateProviderSelection(
-        alloc,
-        cfg,
-        deps,
-        login_provider,
-        .provider_login,
-        if (login_provider == .gateway) .fx_login else null,
-        if (login_provider == .gateway) &token_pass_notice else null,
-        &switch_notice,
-    )) return .handled_failure;
-    try retryKeptSignOutsWatched(alloc, cfg, deps, login_provider);
-    switch (login_provider) {
-        .gateway => {
-            try writeStdout(deps, "Signed in to Vercel.\n");
-            if (!token_pass_notice.active) {
-                try writeStdout(deps, comptime fleet_profile.neutralizeText("AI Gateway access may still require billing or API setup for the selected account.\n"));
-            }
-            if (token_pass_notice.line) |line| {
-                try writeStdout(deps, line);
-                try writeStdout(deps, "\n");
-            }
-            try writeNoteLine(deps, gateway_endpoint.inUseNote());
-        },
-        .codex => try writeStdout(deps, "Signed in with Codex.\n"),
-        .grok => try writeStdout(deps, comptime fleet_profile.neutralizeText("Signed in with Grok.\n")),
-        .google => unreachable,
-        .configured => try writeStdout(deps, configuredLoginNotice()),
-    }
-    try switch_notice.write(deps);
-    return .handled_success;
-}
-
-/// `fx login google`, which starts the command trace first. On a terminal it
-/// holds bracketed paste mode from the sign-in's start to the end, as
-/// `fx mod add` does, so a paste during the sign-in has markers and never
-/// answers the retry question; what the sign-in reads from stdin goes
-/// through the same paste tracker, and the end finishes a paste or line it
-/// read part of (vercel-labs/fx/206, FXC-4585).
-fn runGooglePlanLogin(alloc: Allocator, cfg: Config, deps: RunDeps) !RunResult {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    var decision: decision_line.OneShot = .{};
-    decision.beginSpan();
-    defer decision.endSpan();
-    login_flow.stdin_watch = if (decision.span) .{ .ctx = &decision, .note = noteSignInRead } else null;
-    defer login_flow.stdin_watch = null;
-    const email = runGoogleLoginAttempt(alloc, cfg, deps, false) catch |err| switch (err) {
-        error.GoogleScopeMissing => blk: {
-            try writeStderr(deps, "Google did not grant permission to run Gemini models on your Google AI Ultra plan.\n");
-            if (!try deps.setup_terminal_available(deps.setup_ctx)) {
-                try writeStderr(deps, "Run fx login google to try again.\n");
-                return .handled_failure;
-            }
-            if (!try promptYesNoConsentRetry(deps, &decision)) {
-                return .handled_failure;
-            }
-            break :blk runGoogleLoginAttempt(alloc, cfg, deps, true) catch |retry_err| {
-                return try handleGoogleLoginError(alloc, deps, retry_err);
-            };
-        },
-        else => return try handleGoogleLoginError(alloc, deps, err),
-    };
-    defer alloc.free(email);
-
-    var switch_notice: ProviderSwitchLoginNotice = .{};
-    defer switch_notice.deinit(alloc);
-    if (!try activateProviderSelection(
-        alloc,
-        cfg,
-        deps,
-        .google,
-        .provider_login,
-        .google_subscription,
-        null,
-        &switch_notice,
-    )) return .handled_failure;
-    try retryKeptSignOutsWatched(alloc, cfg, deps, .google);
-
-    const line = try alloc.print("Google AI Ultra plan connected ({f}).\n", .{text_utils.terminalSafe(email)});
-    defer alloc.free(line);
-    try writeStdout(deps, line);
-    try writeStdout(
-        deps,
-        "Requests follow the Gemini API Unpaid Services Terms: https://ai.google.dev/gemini-api/terms#unpaid-services\n",
-    );
-    try switch_notice.write(deps);
-    return .handled_success;
-}
-
-/// As `runProviderLogin`'s browser sign-ins, the sign-in's runtime stops its
-/// own requests when its loop sees the hang-up, so no watch task runs here:
-/// one look at stdout decides whether a failure ends quietly.
-fn runGoogleLoginAttempt(alloc: Allocator, cfg: Config, _: RunDeps, force_consent: bool) ![]u8 {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    var look: StdoutHangupWatch = .{};
-    return google_oauth.runLoginWithOptions(
-        alloc,
-        cfg.gateway_provider.oauth_transport,
-        cfg.url_opener,
-        .{ .force_consent = force_consent },
-    ) catch |err| return signInFailure(&look, err);
-}
-
-fn handleGoogleLoginError(alloc: Allocator, deps: RunDeps, err: anyerror) !RunResult {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    if (isTerminalOrOutputGone(err)) return err;
-    switch (err) {
-        error.Interrupted => return .{ .handled_exit = 130 },
-        error.GoogleAccessDenied => {
-            try writeStderr(deps, "Sign-in was canceled.\n");
-            return .handled_failure;
-        },
-        error.GoogleClientNotConfigured => {
-            try writeStderr(
-                deps,
-                "fx login google: this build has no Google client secret, so it cannot sign in with Google. Use fx login google --api-key.\n",
-            );
-            return .handled_failure;
-        },
-        error.GoogleScopeMissing => {
-            try writeStderr(
-                deps,
-                "Google did not grant permission to run Gemini models on your Google AI Ultra plan. Run fx login google to try again.\n",
-            );
-            return .handled_failure;
-        },
-        error.InvalidGoogleCallbackUrl => {
-            try writeStderr(
-                deps,
-                "fx login google: paste the full callback URL from your browser (http://127.0.0.1:.../oauth2callback?...)\n",
-            );
-            return .handled_failure;
-        },
-        error.GoogleOAuthStateMismatch => {
-            try writeStderr(deps, "fx login google: sign-in state could not be verified\n");
-            return .handled_failure;
-        },
-        error.LoginTimedOut => {
-            try writeStderr(deps, "fx login google: sign-in timed out; run fx login google to try again\n");
-            return .handled_failure;
-        },
-        else => {
-            try writeProviderLoginFailure(alloc, deps, .google, .provider_login, err);
-            return .handled_failure;
-        },
-    }
-}
-
-/// `login_flow.stdin_watch` for `fx login google`'s span.
-fn noteSignInRead(ctx: *anyopaque, bytes: []const u8) void {
-    const decision: *decision_line.OneShot = @ptrCast(@alignCast(ctx));
-    decision.noteRead(bytes);
+fn handleGoogleLoginError(_: Allocator, _: RunDeps, _: anyerror) !RunResult {
+    return error.FleetProviderUnavailable;
 }
 
 fn promptYesNoConsentRetry(deps: RunDeps, decision: *decision_line.OneShot) !bool {
@@ -4134,125 +2712,8 @@ fn storeGeminiKeyDefault(_: ?*anyopaque, alloc: Allocator, value: []const u8) ho
 
 /// Reads a Gemini API key with the same choice as the AI Gateway paste: the
 /// Keychain prompt when it stores the key, otherwise the hidden input here.
-fn runGeminiPasteSetup(alloc: Allocator, deps: RunDeps, command: []const u8) !bool {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    if (!try deps.setup_terminal_available(deps.setup_ctx)) {
-        try writePasteFailure(alloc, deps, command, "an interactive terminal is required to paste an API key");
-        return false;
-    }
-
-    try writeStderr(deps, "Paste Gemini API key (input hidden): ");
-    const stored_interactively = deps.store_gemini_interactive(deps.setup_ctx) catch |err| {
-        if (isTerminalOrOutputGone(err)) return err;
-        try writeStderr(deps, "\n");
-        try writePasteFailure(alloc, deps, command, "API key was not saved");
-        return false;
-    };
-    if (!stored_interactively) {
-        const key = deps.read_masked_key(
-            deps.setup_ctx,
-            alloc,
-            deps.write_stderr,
-            deps.stderr_ctx,
-        ) catch |err| {
-            if (isTerminalOrOutputGone(err)) return err;
-            try writeStderr(deps, "\n");
-            try writePasteFailure(alloc, deps, command, "API key was not saved");
-            return false;
-        };
-        defer secret.zeroAndFree(alloc, key);
-        try writeStderr(deps, "\n");
-        deps.store_gemini_key(deps.setup_ctx, alloc, key) catch |err| {
-            if (isTerminalOrOutputGone(err)) return err;
-            if (err == error.StoredKeyUnsupportedForKeychain) {
-                try writePasteFailure(alloc, deps, command, credentials.keychain_gemini_key_unsupported_message);
-            } else {
-                var buffer: [store_file.fix_text_bytes]u8 = undefined;
-                try writeKeyNotSaved(alloc, deps, command, gemini_api_key.refusalText(&buffer));
-            }
-            return false;
-        };
-    }
-
-    const label = if (stored_interactively) gemini_api_key.keychain_label else gemini_api_key.backendLabel();
-    const message = try alloc.print("Saved Gemini API key to {s}.\n", .{label});
-    defer alloc.free(message);
-    try writeStdout(deps, message);
-    return true;
-}
-
-/// `fx logout google`. `revocation_transport` carries `hangup_watch`'s cancel,
-/// so a hang-up stops the disconnect's revocation, which stays kept.
-/// Why `fx logout google` left the saved Gemini API key: the file and the
-/// fix when the profile store refuses it, as fx never deletes such a file.
-fn writeGeminiKeyDeleteFailure(alloc: Allocator, deps: RunDeps) !void {
-    var buffer: [store_file.fix_text_bytes]u8 = undefined;
-    const why = gemini_api_key.refusalText(&buffer) orelse {
-        try writeStderr(deps, "fx logout: failed to durably remove saved Gemini API key\n");
-        return;
-    };
-    const line = try alloc.print("fx logout: kept the saved Gemini API key. {s}\n", .{why});
-    defer alloc.free(line);
-    try writeStderr(deps, line);
-}
-
-fn runGoogleLogout(
-    alloc: Allocator,
-    cfg: Config,
-    deps: RunDeps,
-    hangup_watch: *StdoutHangupWatch,
-    revocation_transport: *oauth_transport.Cancellable,
-    disconnect: bool,
-) !RunResult {
-    if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-    if (disconnect) {
-        const wait_line: LogoutWaitLine = .{ .deps = deps, .text = LogoutWaitLine.google };
-        _ = wait_line;
-        const disconnect_res = google_oauth.disconnectAccount(alloc, revocation_transport.provider(), null) catch {
-            try writeStderr(deps, "fx logout: failed to durably remove saved Google session\n");
-            return .handled_failure;
-        };
-        const key_deleted = gemini_api_key.delete(alloc) catch {
-            try writeGeminiKeyDeleteFailure(alloc, deps);
-            return .handled_failure;
-        };
-        if (hangup_watch.hungUp()) return error.TerminalHungUp;
-        if (key_deleted) try writeStdout(deps, "Signed out of Google.\n");
-        if (disconnect_res.local_deleted) {
-            if (disconnect_res.remote_revoked) {
-                try retryKeptSignOuts(alloc, cfg, deps, hangup_watch, .google);
-                try writeStdout(deps, "Disconnected your Google Account.\n");
-            } else {
-                try writeStderr(deps, if (disconnect_res.retry_kept)
-                    "fx logout: local Google session removed, but remote revocation could not be confirmed; " ++ pending_revocation.retry_later ++ ".\n"
-                else
-                    "fx logout: local Google session removed, but remote revocation could not be confirmed.\n");
-                try writeStderr(deps, "You can also remove fx at " ++ google_oauth.connections_url ++ ".\n");
-            }
-            return .handled_success;
-        }
-        // No saved session to revoke, but an earlier disconnect or a stopped
-        // sign-in may have kept one.
-        try retryKeptSignOuts(alloc, cfg, deps, hangup_watch, .google);
-        if (!key_deleted) try writeStdout(deps, "No Google Account session found.\n");
-        return .handled_success;
-    }
-
-    const plan_deleted = google_oauth.signOutOnDevice(alloc, null) catch {
-        try writeStderr(deps, "fx logout: failed to durably remove saved Google session\n");
-        return .handled_failure;
-    };
-    const key_deleted = gemini_api_key.delete(alloc) catch {
-        try writeGeminiKeyDeleteFailure(alloc, deps);
-        return .handled_failure;
-    };
-    // Sign-outs that an earlier disconnect or a stopped sign-in kept are
-    // sent now, as `fx logout codex` and `fx logout grok` do.
-    try retryKeptSignOuts(alloc, cfg, deps, hangup_watch, .google);
-    if (plan_deleted) try writeStdout(deps, "Signed out of Google AI Ultra plan on this device.\n");
-    if (key_deleted) try writeStdout(deps, "Signed out of Google.\n");
-    if (!plan_deleted and !key_deleted) try writeStdout(deps, "No Google API key found.\n");
-    return .handled_success;
+fn runGeminiPasteSetup(_: Allocator, _: RunDeps, _: []const u8) !bool {
+    return error.FleetProviderUnavailable;
 }
 
 /// Whether stdin and stderr are terminals a key can be pasted into. A
@@ -5124,26 +3585,6 @@ test "a deps writer drops its bytes once its stdout watch sees the hang-up, befo
     try std.testing.expect(err.failure == null);
 }
 
-test "a sign-in failure ends quietly once stdout hung up, and keeps its error before" {
-    const test_pty = @import("../shared/test_pty.zig");
-    if (!test_pty.supports_test_pty) return error.SkipZigTest;
-    const pty = try test_pty.TestPty.open();
-    var master: ?std.posix.fd_t = pty.master;
-    defer if (master) |fd| test_pty.closeTestFd(fd);
-    defer test_pty.closeTestFd(pty.slave);
-    var watch: StdoutHangupWatch = .{ .stdout = pty.slave };
-    try std.testing.expectEqual(error.TeamRequestFailed, signInFailure(&watch, error.TeamRequestFailed));
-
-    test_pty.closeTestFd(pty.master);
-    master = null;
-    // A request the watch cancelled, or one that failed just after the
-    // hang-up, before the watch looked again.
-    try std.testing.expectEqual(error.TerminalHungUp, signInFailure(&watch, error.Cancelled));
-    try std.testing.expectEqual(error.TerminalHungUp, signInFailure(&watch, error.ChatGptOAuthRequestFailed));
-    // A gone stream keeps its own error.
-    try std.testing.expectEqual(error.OutputReaderGone, signInFailure(&watch, error.OutputReaderGone));
-}
-
 test "a deps writer still writes its stream when the stream it is quiet after failed with a broken pipe" {
     var recorder: StderrRecorder = .{};
     var out_buffer: [64]u8 = undefined;
@@ -5449,37 +3890,6 @@ test "a doctor usage error names the flag that is wrong, not --fix" {
     defer alloc.free(problem);
     try std.testing.expect(std.mem.find(u8, problem, "--bogus") != null);
     try std.testing.expect(std.mem.find(u8, problem, "--fix") == null);
-}
-
-fn writeUsageCommandFailure(
-    alloc: Allocator,
-    deps: RunDeps,
-    err: anyerror,
-    format: output_contracts.OutputFormat,
-) !void {
-    const message = usageFailureMessage(err);
-    if (format == .json) {
-        return writeJsonCommandFailure(
-            alloc,
-            deps,
-            "usage",
-            err,
-            message,
-        );
-    }
-    try writeStderr(deps, "fx usage: ");
-    try writeStderr(deps, message);
-    try writeStderr(deps, "\n");
-}
-
-fn usageFailureMessage(err: anyerror) []const u8 {
-    return switch (err) {
-        error.HomeNotSet => io_mod.no_home_dir_reason,
-        error.DurablePathUnsafe,
-        error.PrivateStatePermissionsUnsupported,
-        => "the ~/.fx folder is unsafe",
-        else => "couldn't load the fx profile",
-    };
 }
 
 fn writeWorkspaceCommandError(
@@ -7225,59 +5635,6 @@ const LogoutWaitLine = struct {
     }
 };
 
-/// Ends `fx login`, or the sign-in of `fx provider`, before its first request
-/// when its terminal hung up, with the same check each sign-in starts with.
-fn failIfLoginTerminalHungUp() error{TerminalHungUp}!void {
-    try login_flow.failIfTerminalHungUp(std.posix.STDIN_FILENO, std.posix.STDOUT_FILENO);
-}
-
-/// Revokes the provider's sign-outs that earlier logouts kept because it did
-/// not confirm them (`pending_revocation`). A refused retry keeps them for the
-/// next one and prints nothing: the logout that kept them already warned.
-/// Sign-outs fx dropped before it could revoke them get one stderr line.
-/// `hangup_watch` stops the revocation in flight when the terminal hangs up;
-/// it stays kept, and fx exits quietly (`tests/tla/cli_hangup/CliHangup.tla`
-/// `GoneIsQuiet`).
-fn retryKeptSignOuts(
-    alloc: Allocator,
-    cfg: Config,
-    deps: RunDeps,
-    hangup_watch: *StdoutHangupWatch,
-    provider: model_provider.ProviderId,
-) error{TerminalHungUp}!void {
-    const Retry = *const fn (Allocator, oauth_transport.Provider, ?oauth.BeforeRevocation) pending_revocation.RetryOutcome;
-    const source: pending_revocation.Source, const label: []const u8, const wait_text: []const u8, const retry: Retry = switch (provider) {
-        .codex => .{ .codex, "Codex", LogoutWaitLine.codex_kept, chatgpt_oauth.retryKeptSignOuts },
-        .grok => .{ .grok, comptime fleet_profile.neutralizeText("Grok"), LogoutWaitLine.grok_kept, grok_oauth.retryKeptSignOuts },
-        .google => .{ .google, "Google", LogoutWaitLine.google_kept, google_oauth.retryKeptSignOuts },
-        .gateway => .{ .fx_login, "Vercel", LogoutWaitLine.fx_login_kept, login_flow.retryKeptSignOuts },
-        .configured => return,
-    };
-    var transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
-    const wait_line: LogoutWaitLine = .{ .deps = deps, .text = wait_text };
-    const outcome = retry(alloc, transport.provider(), wait_line.notice());
-    writeDroppedKeptSignOuts(alloc, deps, hangup_watch, label, outcome.dropped) catch |err| {
-        // Nobody heard of the dropped count, so it stays in the record for
-        // the next retry to tell. Only a hang-up, of stdout or of stderr,
-        // ends fx quietly; a line that failed on a live terminal, such as on
-        // a full disk, leaves the command to go on and end as it would.
-        pending_revocation.endDropped(alloc, source, outcome, .not_told);
-        if (err == error.TerminalHungUp or hangup_watch.hungUp()) return error.TerminalHungUp;
-        return;
-    };
-    pending_revocation.endDropped(alloc, source, outcome, .told);
-}
-
-/// `retryKeptSignOuts` for a command that runs no watch of its own: stdout is
-/// watched only while the retry waits.
-fn retryKeptSignOutsWatched(alloc: Allocator, cfg: Config, deps: RunDeps, provider: model_provider.ProviderId) error{TerminalHungUp}!void {
-    if (comptime fleet_profile.enabled) return;
-    var hangup_watch: StdoutHangupWatch = .{};
-    hangup_watch.start();
-    defer hangup_watch.stop();
-    try retryKeptSignOuts(alloc, cfg, deps, &hangup_watch, provider);
-}
-
 /// Tells the person on stderr how many of `provider`'s kept sign-outs fx
 /// dropped before it could revoke them, when the retry reports any. Fails with
 /// `error.TerminalHungUp` when stdout's terminal hung up or stderr's did as the
@@ -8506,7 +6863,6 @@ test "global launch modifiers accept configured provider names" {
 }
 
 test "fleet profile rejects retired launch flags and provider overrides fail admission" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{@constCast("--ultrafast")}));
     try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{@constCast("--no-ultrafast")}));
@@ -9748,24 +8104,6 @@ test "login arguments take one provider and --api-key only for vercel and google
     try std.testing.expectError(error.ApiKeyNeedsVercelOrGoogle, parseLoginArgs(&.{ "codex", "--api-key" }));
     try std.testing.expectError(error.InvalidLoginProviderArgs, parseLoginArgs(&.{ "vercel", "codex" }));
     try std.testing.expectError(error.InvalidLoginProviderArgs, parseLoginArgs(&.{"--bogus"}));
-}
-
-test "fx login asks for a provider only when none is named and no key is pasted" {
-    var capture = CaptureOutput.init(std.testing.allocator);
-    defer capture.deinit();
-    const deps = capture.deps();
-
-    capture.login_choice = .{ .chosen = .grok };
-    try std.testing.expectEqual(model_provider.ProviderId.codex, (try loginProvider(std.testing.allocator, deps, .{ .provider = .codex })).?);
-    try std.testing.expectEqual(model_provider.ProviderId.gateway, (try loginProvider(std.testing.allocator, deps, .{ .api_key = true })).?);
-    try std.testing.expectEqual(@as(usize, 0), capture.login_pick_calls);
-
-    try std.testing.expectEqual(model_provider.ProviderId.grok, (try loginProvider(std.testing.allocator, deps, .{})).?);
-    capture.login_choice = .no_terminal;
-    try std.testing.expectEqual(model_provider.ProviderId.gateway, (try loginProvider(std.testing.allocator, deps, .{})).?);
-    capture.login_choice = .cancelled;
-    try std.testing.expect((try loginProvider(std.testing.allocator, deps, .{})) == null);
-    try std.testing.expectEqual(@as(usize, 3), capture.login_pick_calls);
 }
 
 test "fx login stops without signing in when the provider question is left" {
@@ -11706,105 +10044,6 @@ const CreditsProviderProbe = struct {
 
 fn ownedCreditsErrorSnapshot(alloc: Allocator, message: []const u8) output_contracts.CreditsSnapshot {
     return .{ .err_message = alloc.dupe(u8, message) catch null };
-}
-
-test "a custom connection without its credential names its mod, or settings.json, in the fx provider error" {
-    const alloc = std.testing.allocator;
-    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"vault\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
-    defer mod_parsed.deinit();
-    var mod_registry = try configured_provider.Registry.parse_located_for_mod(alloc, mod_parsed.value, null, .{ .name = "demo-kit", .dir = "/Users/example/mods/demo-kit" });
-    defer mod_registry.deinit(alloc);
-    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"vault\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
-    defer settings_parsed.deinit();
-    var settings_registry = try configured_provider.Registry.parse_located(alloc, settings_parsed.value, null);
-    defer settings_registry.deinit(alloc);
-
-    const from_mod = try configuredCredentialDetail(alloc, mod_registry.get("vault"));
-    defer alloc.free(from_mod);
-    try std.testing.expectEqualStrings("configure the connection's auth in mod demo-kit first", from_mod);
-    const from_settings = try configuredCredentialDetail(alloc, settings_registry.get("vault"));
-    defer alloc.free(from_settings);
-    try std.testing.expectEqualStrings("configure the connection's auth in ~/.fx/settings.json first", from_settings);
-    const unknown = try configuredCredentialDetail(alloc, null);
-    defer alloc.free(unknown);
-    try std.testing.expectEqualStrings("configure the connection's auth in ~/.fx/settings.json or its mod first", unknown);
-
-    try profile_paths.useFxHome("/Users/example/fx-home", "/Users/example");
-    defer profile_paths.resetFxHomeForTest();
-    const moved = try configuredCredentialDetail(alloc, settings_registry.get("vault"));
-    defer alloc.free(moved);
-    try std.testing.expectEqualStrings("configure the connection's auth in $FX_HOME/settings.json first", moved);
-}
-
-test "fx login names settings.json or the mod for a custom connection's auth" {
-    try std.testing.expectEqualStrings(
-        "Custom connections configure auth in ~/.fx/settings.json or in their mod.\n",
-        configuredLoginNotice(),
-    );
-    try profile_paths.useFxHome("/Users/example/fx-home", "/Users/example");
-    defer profile_paths.resetFxHomeForTest();
-    try std.testing.expectEqualStrings(
-        "Custom connections configure auth in $FX_HOME/settings.json or in their mod.\n",
-        configuredLoginNotice(),
-    );
-}
-
-test "formatLoginProviderSwitchNotice formats cross-provider switches and returns null when unchanged" {
-    const alloc = std.testing.allocator;
-
-    const google_notice = (try formatLoginProviderSwitchNotice(alloc, .gateway, .google, "gemini-4-hydrogen")).?;
-    defer alloc.free(google_notice);
-    try std.testing.expectEqualStrings(
-        "New chats now use Google with gemini-4-hydrogen. To go back, run fx provider gateway.",
-        google_notice,
-    );
-
-    const codex_notice = (try formatLoginProviderSwitchNotice(alloc, .gateway, .codex, "gpt-5.6-sol")).?;
-    defer alloc.free(codex_notice);
-    try std.testing.expectEqualStrings(
-        "New chats now use Codex with gpt-5.6-sol. To go back, run fx provider gateway.",
-        codex_notice,
-    );
-
-    const grok_notice = (try formatLoginProviderSwitchNotice(alloc, .codex, .grok, "grok-4.20")).?;
-    defer alloc.free(grok_notice);
-    try std.testing.expectEqualStrings(
-        "New chats now use Grok with grok-4.20. To go back, run fx provider codex.",
-        grok_notice,
-    );
-
-    const gateway_notice = (try formatLoginProviderSwitchNotice(alloc, .google, .gateway, "spacexai/grok-4.7")).?;
-    defer alloc.free(gateway_notice);
-    try std.testing.expectEqualStrings(
-        "New chats now use Vercel AI Gateway with spacexai/grok-4.7. To go back, run fx provider google.",
-        gateway_notice,
-    );
-
-    try std.testing.expectEqual(@as(?[]u8, null), try formatLoginProviderSwitchNotice(alloc, .google, .google, "gemini-4-hydrogen"));
-    try std.testing.expectEqual(@as(?[]u8, null), try formatLoginProviderSwitchNotice(alloc, .gateway, .gateway, "spacexai/grok-4.7"));
-}
-
-test "formatLoginProviderSwitchNotice draws escapes in the model and provider names as text" {
-    const alloc = std.testing.allocator;
-    var named: model_provider.ProviderId = .{ .configured = .{ .len = 0 } };
-    const name = "lab\x1b]0;t\x07";
-    @memcpy(named.configured.bytes[0..name.len], name);
-    named.configured.len = name.len;
-
-    // To a configured provider: its name and the catalog's model.
-    const to_named = (try formatLoginProviderSwitchNotice(alloc, .gateway, named, "acme/\x1b[31mred")).?;
-    defer alloc.free(to_named);
-    try std.testing.expectEqualStrings(
-        "New chats now use lab\\x1b]0;t\\x07 with acme/\\x1b[31mred. To go back, run fx provider gateway.",
-        to_named,
-    );
-    // Back from it: the name it leaves.
-    const from_named = (try formatLoginProviderSwitchNotice(alloc, named, .gateway, "acme/plain")).?;
-    defer alloc.free(from_named);
-    try std.testing.expectEqualStrings(
-        "New chats now use Vercel AI Gateway with acme/plain. To go back, run fx provider lab\\x1b]0;t\\x07.",
-        from_named,
-    );
 }
 
 test "activateProviderSelection reports switch notice when switching back to gateway from google and omits when unchanged" {

@@ -1,6 +1,5 @@
 const std = @import("std");
 const test_env = @import("build_test_env.zig");
-const build_profile = @import("src/core/config/build_profile.zig");
 
 const UpdateChannel = enum { stable, dev };
 
@@ -27,10 +26,13 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const profile = b.option(
-        build_profile.Profile,
+        []const u8,
         "profile",
-        "Build profile: upstream (all upstream providers and surfaces) or fleet (OpenCode Go, OpenRouter, and local oMLX only)",
-    ) orelse .upstream;
+        "Temporary alias: only fleet is accepted, and it changes nothing because FX has one build",
+    ) orelse "fleet";
+    if (!std.mem.eql(u8, profile, "fleet")) {
+        std.process.fatal("-Dprofile={s} is not supported: FX has one build; omit -Dprofile or pass -Dprofile=fleet", .{profile});
+    }
     const pgso_artifact = b.option(
         PgsoArtifact,
         "pgso-artifact",
@@ -51,9 +53,6 @@ pub fn build(b: *std.Build) void {
         "libfx-symbols",
         "Keep function names in the WebAssembly surfaces and the Node-API addon, for size reports",
     ) orelse false;
-    if (profile == .fleet and (wasm_surface != .none or napi_surface != .none or libfx_symbols)) {
-        std.process.fatal("-Dprofile=fleet excludes the WASM and Node-API distribution surfaces", .{});
-    }
 
     const sanitize_thread = b.option(
         bool,
@@ -90,12 +89,6 @@ pub fn build(b: *std.Build) void {
     // full kernel; unit tests set the switches per config
     // (src/core/cli/acp_runner.zig).
     build_options.addOption(bool, "libfx_kernel", false);
-    build_options.addOption(build_profile.Profile, "profile", profile);
-    build_options.addOption(
-        []const u8,
-        "google_oauth_client_secret",
-        if (profile == .fleet) "" else readGoogleOAuthClientSecret(b),
-    );
 
     const fuzz_target = b.option(
         []const u8,
@@ -614,9 +607,6 @@ fn addWasmArtifact(
     wasm_options.addOption(bool, "trace_log", surface == .term);
     wasm_options.addOption(bool, "builtin_tools", surface == .term);
     wasm_options.addOption(bool, "libfx_kernel", surface == .core);
-    wasm_options.addOption(build_profile.Profile, "profile", .upstream);
-    // libfx has no Google plan sign-in, so it never carries the secret.
-    wasm_options.addOption([]const u8, "google_oauth_client_secret", "");
 
     const wasm_root = switch (surface) {
         .core => "src/wasm_core_main.zig",
@@ -678,8 +668,6 @@ fn addNapiArtifact(
     // libfx agents run only the host's tools, so the addon leaves fx's out.
     napi_options.addOption(bool, "builtin_tools", false);
     napi_options.addOption(bool, "libfx_kernel", true);
-    napi_options.addOption(build_profile.Profile, "profile", .upstream);
-    napi_options.addOption([]const u8, "google_oauth_client_secret", "");
 
     const root = switch (surface) {
         .core => "src/napi_core_main.zig",
@@ -827,28 +815,6 @@ fn sessionManagerModule(
     });
     module.addImport("build_options", options.createModule());
     return module;
-}
-
-/// fx's Google Desktop OAuth client secret, which stays out of the source:
-/// the `google-oauth-client-secret` option, else FX_GOOGLE_OAUTH_CLIENT_SECRET
-/// (release workflows set it), else the git-ignored
-/// `.google-oauth-client-secret` file for hand builds. Empty when none is
-/// set; plan sign-in then says the build has no Google client secret.
-fn readGoogleOAuthClientSecret(b: *std.Build) []const u8 {
-    const value = b.option(
-        []const u8,
-        "google-oauth-client-secret",
-        "fx's Google Desktop OAuth client secret, for Google AI Ultra plan sign-in",
-    ) orelse b.graph.environ_map.get("FX_GOOGLE_OAUTH_CLIENT_SECRET") orelse readGoogleOAuthClientSecretFile(b);
-    return std.mem.trim(u8, value, " \t\r\n");
-}
-
-fn readGoogleOAuthClientSecretFile(b: *std.Build) []const u8 {
-    const path = b.pathJoin(&.{ b.root.sub_path, ".google-oauth-client-secret" });
-    return b.root.root_dir.handle.readFileAlloc(b.graph.io, path, b.allocator, .limited(4096)) catch |err| switch (err) {
-        error.FileNotFound => "",
-        else => std.debug.panic("could not read .google-oauth-client-secret: {t}", .{err}),
-    };
 }
 
 const fuzz_registry_path = "tests/fuzz/targets.json";

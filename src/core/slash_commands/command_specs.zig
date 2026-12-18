@@ -15,7 +15,6 @@ pub const old_spelling_removal = "0.0.24";
 const Allocator = std.mem.Allocator;
 
 pub fn fleetExcludedTopLevel(kind: TopLevelKind) bool {
-    if (comptime !fleet_profile.enabled) return false;
     return switch (kind) {
         .login, .logout, .teams, .credits, .usage, .upgrade => true,
         else => false,
@@ -23,7 +22,6 @@ pub fn fleetExcludedTopLevel(kind: TopLevelKind) bool {
 }
 
 pub fn fleetExcludedSlash(kind: SlashKind) bool {
-    if (comptime !fleet_profile.enabled) return false;
     return switch (kind) {
         .login, .logout, .usage, .feedback, .credits, .sandbox, .ultrafast => true,
         else => false,
@@ -779,9 +777,7 @@ pub fn packCatalog(
         var resources_len: usize = 0;
         var resources_arr: [spec.resources.len]PackedResource = undefined;
         for (spec.resources) |r| {
-            if (fleet_profile.enabled) {
-                if (std.mem.find(u8, r.value, "feedback") != null) continue;
-            }
+            if (std.mem.find(u8, r.value, "feedback") != null) continue;
             resources_arr[resources_len] = .{
                 .label = internBytes(&blob_buf, &blob_len, r.label),
                 .value = internBytes(&blob_buf, &blob_len, r.value),

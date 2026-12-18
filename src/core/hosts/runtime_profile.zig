@@ -1,5 +1,4 @@
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const host_target = @import("target.zig");
 
 pub const Profile = struct {
@@ -44,7 +43,7 @@ pub const native = Profile{
     .hooks = true,
     .mods = true,
     .subagents = true,
-    .auto_upgrade = !fleet_profile.enabled,
+    .auto_upgrade = false,
     .skills = true,
     .clipboard = true,
     .url_opening = true,

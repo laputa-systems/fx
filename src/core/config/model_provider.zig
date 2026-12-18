@@ -68,18 +68,9 @@ pub const ProviderId = union(enum) {
 
     /// Borrows the inline name; built-in names have static storage.
     pub fn label(self: *const ProviderId) []const u8 {
-        if (comptime fleet_profile.enabled) {
-            return switch (self.*) {
-                .configured => |*value| value.bytes[0..value.len],
-                else => "unsupported",
-            };
-        }
         return switch (self.*) {
-            .gateway => "gateway",
-            .codex => "codex",
-            .grok => "grok",
-            .google => "google",
             .configured => |*value| value.bytes[0..value.len],
+            else => "unsupported",
         };
     }
 
@@ -95,8 +86,7 @@ pub const ProviderId = union(enum) {
     pub fn jsonStringify(self: ProviderId, writer: anytype) !void {
         if (self == .configured) {
             const binding = self.configured.binding orelse {
-                if (comptime fleet_profile.enabled) return writer.write(self.label());
-                return error.WriteFailed;
+                return writer.write(self.label());
             };
             const encoded = std.fmt.bytesToHex(binding, .lower);
             try writer.write(.{ .name = self.label(), .binding = encoded[0..] });
@@ -117,12 +107,10 @@ pub const ProviderId = union(enum) {
     /// saved session's bound name whose definition is gone was removed.
     pub fn bind(self: ProviderId, registry: configured_provider.Registry) (error{ UnknownConfiguredProvider, ConfiguredProviderChanged, ConfiguredProviderRemoved } || fleet_profile.AdmissionError)!ProviderId {
         if (self != .configured) {
-            if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-            return self;
+            return error.FleetProviderUnavailable;
         }
         const definition = registry.get(self.label()) orelse {
-            if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-            return if (self.configured.binding != null) error.ConfiguredProviderRemoved else error.UnknownConfiguredProvider;
+            return error.FleetProviderUnavailable;
         };
         try fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url);
         const binding = definition.binding_identity();
@@ -200,43 +188,22 @@ fn configured_with_name(value: []const u8) ProviderId {
 }
 
 pub fn parse(value: []const u8) ?ProviderId {
-    if (comptime fleet_profile.enabled) {
-        configured_provider.validate_id(value) catch return null;
-        return configured_with_name(value);
-    } else {
-        if (std.ascii.eqlIgnoreCase(value, "gateway")) return .gateway;
-        if (std.ascii.eqlIgnoreCase(value, "codex")) return .codex;
-        if (std.ascii.eqlIgnoreCase(value, "grok")) return .grok;
-        if (std.ascii.eqlIgnoreCase(value, "google")) return .google;
-    }
     configured_provider.validate_id(value) catch return null;
     return configured_with_name(value);
 }
 
 pub fn parse_saved(value: std.json.Value) error{InvalidProviderBinding}!ProviderId {
     if (value == .string) {
-        if (comptime fleet_profile.enabled) {
-            configured_provider.validate_id(value.string) catch return error.InvalidProviderBinding;
-            return configured_with_name(value.string);
-        }
-        const provider = parse(value.string) orelse return error.InvalidProviderBinding;
-        if (provider == .configured) return error.InvalidProviderBinding;
-        return provider;
+        configured_provider.validate_id(value.string) catch return error.InvalidProviderBinding;
+        return configured_with_name(value.string);
     }
     if (value != .object or value.object.count() != 2) return error.InvalidProviderBinding;
     const name = value.object.get("name") orelse return error.InvalidProviderBinding;
     const encoded = value.object.get("binding") orelse return error.InvalidProviderBinding;
     if (name != .string or encoded != .string or encoded.string.len != 64) return error.InvalidProviderBinding;
-    var provider = if (comptime fleet_profile.enabled) blk: {
+    var provider = blk: {
         configured_provider.validate_id(name.string) catch return error.InvalidProviderBinding;
         break :blk configured_with_name(name.string);
-    } else if (configured_provider.is_late_reserved_id(name.string)) blk: {
-        configured_provider.validate_id(name.string) catch return error.InvalidProviderBinding;
-        break :blk configured_with_name(name.string);
-    } else blk: {
-        const parsed = parse(name.string) orelse return error.InvalidProviderBinding;
-        if (parsed != .configured) return error.InvalidProviderBinding;
-        break :blk parsed;
     };
     var binding: [32]u8 = undefined;
     _ = std.fmt.hexToBytes(&binding, encoded.string) catch return error.InvalidProviderBinding;
@@ -263,15 +230,7 @@ test "a host that manages provider routes manages every route but Gateway" {
 
 pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSource) bool {
     const selected = source orelse return false;
-    if (comptime fleet_profile.enabled) return provider == .configured and selected == .configured;
-    if (selected == .host_managed) return true;
-    return switch (provider) {
-        .gateway => selected != .chatgpt_subscription and selected != .grok_subscription and selected != .gemini_api_key and selected != .google_subscription and selected != .configured,
-        .configured => selected == .configured,
-        .codex => selected == .chatgpt_subscription,
-        .grok => selected == .grok_subscription,
-        .google => selected == .gemini_api_key or selected == .google_subscription,
-    };
+    return provider == .configured and selected == .configured;
 }
 
 test "explicit providers authorize only their own credential origins" {
@@ -371,7 +330,6 @@ test "provider parsing recognizes builtins and validated configured names" {
 
 
 test "fleet profile binds only approved configured connections and refuses saved built-ins" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var registry = try configured_provider.Registry.parse_json(alloc,
         \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}},

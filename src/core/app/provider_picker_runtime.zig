@@ -16,7 +16,6 @@ const team_readiness = @import("../team_readiness/team_readiness.zig");
 const agents = @import("../agents/agents.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
 const configured_provider = @import("../config/configured_provider.zig");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const credentials = @import("../auth/credentials.zig");
 const mod_manifest = @import("../mods/manifest.zig");
 const provider_catalog = @import("../auth/provider_catalog.zig");
@@ -602,28 +601,15 @@ pub fn Runtime(comptime App: type) type {
         /// for a worker. The line borrows the composer, so the person's draft
         /// waits aside until the prompt closes, saved or not
         /// (`closeKeyColumn`).
-        pub fn openGoogleApiKeyPrompt(app: *App) !void {
-            if (comptime fleet_profile.enabled) return;
-            if (comptime !supported(App)) return;
-            // First: opening the field closes the menus that set a draft
-            // aside (`auth.picker_opening`), and so would give this one back.
-            app.auth.openGoogleApiKeyPickerInline(app.alloc);
-            // Before anything that can fail, so an error as the prompt opens
-            // closes the key field (`closeKeyColumn`).
-            app.input_runtime.picker.key_field_open = true;
-            try app_commands.Handlers(App).openModelPickerOverDraft(app, .google_api_key, writeGoogleApiKeyLine, .{});
+        pub fn openGoogleApiKeyPrompt(_: *App) !void {
+            return;
         }
 
         /// Writes the key prompt's `/provider google api-key` line over the
         /// composer. A line that fails to write closes the key column, which
         /// gives the draft back (`closeKeyColumn`).
-        fn writeGoogleApiKeyLine(app: *App) !void {
-            if (comptime fleet_profile.enabled) return;
-            errdefer _ = closeKeyColumn(app);
-            const provider_slug = provider_catalog.find(.google).slug;
-            const method_slug = provider_picker_catalog.methodSlug(.api_key);
-            try setComposerText(app, "{s}{s} {s} ", .{ picker_state.provider_prefix, provider_slug, method_slug });
-            app.shell.render_requests.request(.footer);
+        fn writeGoogleApiKeyLine(_: *App) !void {
+            return;
         }
 
         /// Whether the composer holds the key column's line as the column
@@ -665,11 +651,7 @@ pub fn Runtime(comptime App: type) type {
             if (app.input_runtime.modelPickerHoldingDraft() == .google_api_key) {
                 const borrowed_bytes = app.input_runtime.edit_state.input.items.len;
                 if (!line_held and borrowed_bytes > 0) {
-                    if (comptime fleet_profile.enabled) {
-                        debug_trace.logf("input", "key column closed; discarding borrowed composer bytes={d} to restore the draft", .{borrowed_bytes});
-                    } else {
-                        debug_trace.logf("input", "key column closed; discarding borrowed composer bytes={d} picker=google_api_key to restore the draft", .{borrowed_bytes});
-                    }
+                    debug_trace.logf("input", "key column closed; discarding borrowed composer bytes={d} to restore the draft", .{borrowed_bytes});
                 }
                 return app_commands.Handlers(App).giveBackModelPickerDraftOf(app, .google_api_key) or was_open;
             }
@@ -770,7 +752,7 @@ pub fn Runtime(comptime App: type) type {
             prefix: []const u8,
             provider: model_provider.ProviderId,
             stage: ProviderPickerStage,
-            target: auth_runtime.ApiKeyTarget,
+            _: auth_runtime.ApiKeyTarget,
         ) !void {
             const provider_slug = provider_catalog.find(provider).slug;
             const method_slug = provider_picker_catalog.methodSlug(.api_key);
@@ -781,13 +763,7 @@ pub fn Runtime(comptime App: type) type {
                 // First: opening the field closes the surfaces that hold the
                 // composer, with any key column open before (`auth.picker_opening`),
                 // which would take this column's line too.
-                if (comptime fleet_profile.enabled) {
-                    app.auth.openApiKeyPickerInline(app.alloc);
-                } else switch (target) {
-                    .gateway => app.auth.openApiKeyPickerInline(app.alloc),
-                    .google => app.auth.openGoogleApiKeyPickerInline(app.alloc),
-                }
-            }
+                app.auth.openApiKeyPickerInline(app.alloc);}
             errdefer if (stage == .api_key) app.auth.cancelInlineApiKeyEntry(app.alloc);
             try setComposerText(app, "{s}{s} {s} ", .{ stable_prefix, provider_slug, method_slug });
             app.input_runtime.picker.key_field_open = stage == .api_key;
@@ -944,27 +920,7 @@ pub fn Runtime(comptime App: type) type {
         /// `sign_in` when there is none to use, so the picker signs in.
         const GooglePlanChoice = enum { done, sign_in };
 
-        fn commitGooglePlanSource(app: *App, agent: *AppAgent) !GooglePlanChoice {
-            if (comptime fleet_profile.enabled) return .done;
-            app.input_runtime.inputResetState().clearCurrent(app.alloc);
-            const choice = AuthRuntime.applySourceChoice(app, agent, .google_subscription) catch |err| switch (err) {
-                error.GoogleSignInRequired => return .sign_in,
-                else => return err,
-            };
-            switch (choice) {
-                .switched => {},
-                // The refusal said why. A sign-in would change the credential
-                // just as the choice would, so none opens (R4.8).
-                .busy => {
-                    app.shell.render_requests.request(.footer);
-                    return .done;
-                },
-                .unavailable => return .sign_in,
-            }
-            if (!provider_runtime.providerOf(app, agent).eql(.google)) {
-                try AuthRuntime.applyPickerChoice(app, agent, .{ .provider = .google });
-            }
-            app.shell.render_requests.request(.footer);
+        fn commitGooglePlanSource(_: *App, _: *AppAgent) !GooglePlanChoice {
             return .done;
         }
 
@@ -1127,18 +1083,11 @@ pub fn Runtime(comptime App: type) type {
 }
 
 fn providerAnnotation(
-    id: model_provider.ProviderId,
+    _: model_provider.ProviderId,
     is_current: bool,
-    active_source: ?credentials.Source,
+    _: ?credentials.Source,
 ) []const u8 {
     if (!is_current) return "";
-    if (comptime fleet_profile.enabled) return "current";
-    if (id == .google) {
-        return if (active_source == .google_subscription)
-            "Google AI Ultra plan · current"
-        else
-            "Gemini API key · current";
-    }
     return "current";
 }
 
@@ -1160,19 +1109,11 @@ fn configuredProviderAnnotation(
 }
 
 fn methodAnnotation(
-    provider: model_provider.ProviderId,
-    method: provider_picker_catalog.Method,
+    _: model_provider.ProviderId,
+    _: provider_picker_catalog.Method,
     in_use: bool,
-    view: auth_runtime.PickerView,
+    _: auth_runtime.PickerView,
 ) []const u8 {
-    if (comptime fleet_profile.enabled) return if (in_use) "current" else "";
-    if (provider == .google) {
-        return switch (method) {
-            .plan => if (in_use) view.googlePlanCurrentLabel() else view.googlePlanLabel(),
-            .api_key => if (in_use) "Gemini API key · current" else "Gemini API key",
-            .oauth => "",
-        };
-    }
     return if (in_use) "current" else "";
 }
 

@@ -10,8 +10,6 @@
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const fleet_profile = @import("../config/fleet_profile.zig");
-const text_utils = @import("../shared/text_utils.zig");
-
 pub const ring_capacity = 32;
 /// Failed events kept apart from the window, so later events never push them
 /// out.
@@ -124,32 +122,8 @@ var failures: Ring(failure_ring_capacity) = std.mem.zeroes(Ring(failure_ring_cap
 
 /// Records one sign-in event. Any thread may call it: a prompt's refresh runs
 /// on its own thread and a request's on the worker's.
-pub fn record(kind: Kind, failed: bool, comptime fmt: []const u8, args: anytype) void {
-    if (comptime fleet_profile.enabled) return;
-    var event: Event = .{
-        .timestamp_ms = io_mod.milliTimestamp(),
-        .failed = failed,
-        .kind = kind,
-    };
-    var writer: std.Io.Writer = .fixed(&event.detail_buf);
-    writer.print(fmt, args) catch {
-        event.truncated = true;
-    };
-    keepDetail(&event, writer.buffered().len);
-    const io = io_mod.getIo();
-    mutex.lockUncancelable(io);
-    defer mutex.unlock(io);
-    ring.append(event);
-    // Under the same lock, and with the window's sequence number, so a kept
-    // failure and its line in the window carry the same `sequence`.
-    if (event.failed) failures.keep(ring.newest().?.*);
-}
-
-/// Cuts the formatted detail back to `max_detail_bytes`, on a UTF-8 boundary.
-fn keepDetail(event: *Event, written: usize) void {
-    const kept = text_utils.utf8PrefixByBytes(event.detail_buf[0..written], max_detail_bytes);
-    if (kept.len < written) event.truncated = true;
-    event.detail_len = @intCast(kept.len);
+pub fn record(_: Kind, _: bool, comptime _: []const u8, _: anytype) void {
+    return;
 }
 
 /// Copies the newest events into `out`, oldest first.

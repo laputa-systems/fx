@@ -1,6 +1,5 @@
 const std = @import("std");
 const auth_runtime = @import("../../core/auth/auth_runtime.zig");
-const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const credentials = @import("../../core/auth/credentials.zig");
 const login_flow = @import("../../core/auth/login_flow.zig");
 const picker_state = @import("../../core/input/picker_state.zig");
@@ -20,7 +19,7 @@ const vt_emulator = @import("../../core/terminal/engine.zig");
 
 const Allocator = std.mem.Allocator;
 pub const inline_picker_column_gap_width: usize = 4;
-const team_query_prefix = if (fleet_profile.enabled) "Search: " else "Vercel team · Search: ";
+const team_query_prefix = "Search: ";
 const compact_team_query_prefix = "Search: ";
 
 const TeamQueryProjection = struct {
@@ -89,7 +88,7 @@ fn setupChoiceLabel(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
             .action => |action| switch (action) {
                 .connections => "Connections",
                 .switch_provider => "Model provider",
-                .change_team => if (comptime fleet_profile.enabled) "Connection" else "Vercel team",
+                .change_team => "Connection",
                 .switch_credential => "Credential source",
                 .login, .chatgpt_login, .grok_login, .google_login, .gemini_api_key, .setup, .automatic => "",
             },
@@ -97,12 +96,12 @@ fn setupChoiceLabel(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
         },
         .connections => switch (choice) {
             .action => |action| switch (action) {
-                .login => if (comptime fleet_profile.enabled) "Account" else "Vercel account",
-                .chatgpt_login => if (comptime fleet_profile.enabled) "Subscription" else "Codex subscription",
-                .grok_login => if (comptime fleet_profile.enabled) "Subscription" else "Grok subscription",
+                .login => "Account",
+                .chatgpt_login => "Subscription",
+                .grok_login => "Subscription",
                 .google_login => view.googlePlanLabel(),
-                .gemini_api_key => if (comptime fleet_profile.enabled) "API key" else "Gemini API key",
-                .setup => if (comptime fleet_profile.enabled) "Configured credential" else "AI Gateway API key",
+                .gemini_api_key => "API key",
+                .setup => "Configured credential",
                 .connections, .change_team, .switch_credential, .switch_provider, .automatic => "",
             },
             .provider, .source, .team => "",
@@ -129,11 +128,11 @@ fn setupChoiceValue(view: auth_runtime.PickerView, choice: auth_runtime.Choice) 
         },
         .connections => switch (choice) {
             .action => |action| switch (action) {
-                .login => if (comptime fleet_profile.enabled) "not configured" else if (view.fx_login_session_available) "connected" else "not connected",
-                .chatgpt_login => if (comptime fleet_profile.enabled) "not configured" else if (view.available_sources.contains(.chatgpt_subscription)) "connected" else "not connected",
-                .grok_login => if (comptime fleet_profile.enabled) "not configured" else if (view.available_sources.contains(.grok_subscription)) "connected" else "not connected",
-                .google_login => if (comptime fleet_profile.enabled) "not configured" else if (view.available_sources.contains(.google_subscription)) "connected" else "not connected",
-                .gemini_api_key => if (comptime fleet_profile.enabled) "not configured" else if (view.available_sources.contains(.gemini_api_key)) "connected" else "not connected",
+                .login => "not configured",
+                .chatgpt_login => "not configured",
+                .grok_login => "not configured",
+                .google_login => "not configured",
+                .gemini_api_key => "not configured",
                 .setup => if (view.available_sources.contains(.stored_key))
                     "stored"
                 else if (view.available_sources.contains(.ai_gateway_api_key))
@@ -157,7 +156,7 @@ fn changeTeamSetupValue(view: auth_runtime.PickerView) []const u8 {
 
 fn detailValueColumn(width: u16) usize {
     const width_usize: usize = width;
-    const minimum = display_width.visibleWidth(if (comptime fleet_profile.enabled) "  Configured credential" else "  AI Gateway API key") + 2;
+    const minimum = display_width.visibleWidth("  Configured credential" ) + 2;
     return @min(width_usize, @max(width_usize * 2 / 3, minimum));
 }
 
@@ -240,12 +239,8 @@ fn composeSetupEmptyRow(
     try row.appendSlice(alloc, ui_render.dim_style);
     try row_text.appendClipped(alloc, &row, switch (view.stage) {
         .provider => "  No providers available",
-        .change_team => if (comptime fleet_profile.enabled)
-            "  No connections available"
-        else if (view.team_query.len == 0)
-            "  No Vercel teams available"
-        else
-            "  No matching Vercel teams",
+        .change_team => "  No connections available"
+        ,
         .switch_credential => "  No credentials available",
         .root, .connections, .sign_in, .api_key => "",
     }, width);
@@ -468,280 +463,25 @@ fn composeOnboardingPickerRow(
     return row;
 }
 
-/// The device page as a link, the way Codex and Grok open theirs; null when
-/// the address can't be a link target, its link is longer than a terminal
-/// grid reads, or the row is too narrow for it.
-fn vercelOpenLabel(buf: []u8, url: []const u8, width: u16) ?[]const u8 {
-    if (comptime fleet_profile.enabled) return null;
-    if (!text_utils.isLinkTarget(url) or !vt_emulator.linkFits("id=fx-vercel-auth", url)) return null;
-    const label = std.mem.print(
-        buf,
-        "   Open   \x1b]8;id=fx-vercel-auth;{s}\x1b\\\x1b[4mAuthorize with Vercel\x1b[24m\x1b]8;;\x1b\\",
-        .{url},
-    ) catch return null;
-    return if (display_width.visibleWidthIgnoringAnsi(label) <= width) label else null;
-}
-
 fn composeSignInPickerRow(
-    alloc: Allocator,
-    snapshot: login_flow.SignInSnapshot,
-    source: credentials.Source,
-    manual_code_visible: bool,
-    manual_code_mask_count: usize,
-    row_index: u16,
-    width: u16,
+    _: Allocator,
+    _: login_flow.SignInSnapshot,
+    _: credentials.Source,
+    _: bool,
+    _: usize,
+    _: u16,
+    _: u16,
 ) !std.ArrayList(u8) {
-    if (comptime fleet_profile.enabled) return .empty;
-    var row: std.ArrayList(u8) = .empty;
-    errdefer row.deinit(alloc);
-    if (width == 0) return row;
-    const accepts_manual_code = snapshot.accepts_manual_code;
-
-    const subscription_source = source == .chatgpt_subscription or
-        source == .grok_subscription or
-        source == .google_subscription;
-    if (subscription_source and row_index == 0) {
-        try row.appendSlice(alloc, ui_render.dim_style);
-        const value_col = detailValueColumn(width);
-        const status = switch (snapshot.state) {
-            .idle => "Preparing sign-in…",
-            .polling => "Waiting for authorization…",
-            .saving => "Saving sign-in…",
-            .succeeded => "Authorization complete",
-            .failed => "Sign-in failed",
-            .cancelled => "Sign-in cancelled",
-        };
-        const status_col = @max(
-            value_col,
-            @as(usize, width) -| display_width.visibleWidth(status),
-        );
-        try row_text.appendSingleLineEllipsized(
-            alloc,
-            &row,
-            if (comptime fleet_profile.enabled) "Sign in" else switch (source) {
-                .chatgpt_subscription => "Sign in with Codex",
-                .grok_subscription => "Sign in with Grok",
-                .google_subscription => "Sign in with Google (AI Ultra)",
-                else => unreachable,
-            },
-            value_col,
-        );
-        if (status_col < width) {
-            try row_text.appendSpacesToColumn(alloc, &row, status_col);
-            try row_text.appendSingleLineEllipsized(
-                alloc,
-                &row,
-                status,
-                @as(usize, width) - status_col,
-            );
-        }
-        try row.appendSlice(alloc, ui_render.reset_style);
-        return row;
-    }
-
-    if (subscription_source and row_index == 2) {
-        try row.appendSlice(alloc, ui_render.selected_completion_style);
-        const prefix = "  Open   ";
-        try row_text.appendClipped(alloc, &row, prefix, width);
-        const used: u16 = @intCast(@min(display_width.visibleWidth(prefix), width));
-        const remaining = width -| used;
-        if (remaining > 0) {
-            const params: []const u8 = if (comptime fleet_profile.enabled) "id=fx-auth" else switch (source) {
-                .chatgpt_subscription => "id=fx-codex-auth",
-                .grok_subscription => "id=fx-grok-auth",
-                .google_subscription => "id=fx-google-auth",
-                else => unreachable,
-            };
-            // The provider's address is a link only when it can be a link
-            // target and its link fits what a terminal grid reads; otherwise
-            // the label is drawn as text.
-            const uri = snapshot.verification_uri;
-            const linked = text_utils.isLinkTarget(uri) and vt_emulator.linkFits(params, uri);
-            if (linked) {
-                try row.appendSlice(alloc, "\x1b]8;");
-                try row.appendSlice(alloc, params);
-                try row.append(alloc, ';');
-                try row.appendSlice(alloc, uri);
-                try row.appendSlice(alloc, "\x1b\\\x1b[4m");
-            }
-            try row_text.appendClipped(
-                alloc,
-                &row,
-                if (comptime fleet_profile.enabled) "Authorize" else switch (source) {
-                    .chatgpt_subscription => "Authorize with Codex",
-                    .grok_subscription => "Authorize with Grok",
-                    .google_subscription => "Continue with Google",
-                    else => unreachable,
-                },
-                remaining,
-            );
-            if (linked) try row.appendSlice(alloc, "\x1b[24m\x1b]8;;\x1b\\");
-        }
-        try row.appendSlice(alloc, ui_render.reset_style);
-        return row;
-    }
-
-    if ((source == .grok_subscription or source == .google_subscription) and !manual_code_visible) {
-        try row.appendSlice(alloc, ui_render.dim_style);
-        if (row_index == 3) {
-            try row_text.appendClipped(
-                alloc,
-                &row,
-                if (source == .google_subscription)
-                    "  Browser didn't return? press tab to paste the callback URL"
-                else
-                    "  Browser didn't return? press tab to enter a code",
-                width,
-            );
-        }
-        try row.appendSlice(alloc, ui_render.reset_style);
-        return row;
-    }
-
-    try row.appendSlice(
-        alloc,
-        if ((accepts_manual_code and row_index == 5) or
-            (!accepts_manual_code and (row_index == 2 or row_index == 3)))
-            ui_render.selected_completion_style
-        else
-            ui_render.dim_style,
-    );
-    if ((source == .grok_subscription or source == .google_subscription) and manual_code_visible and row_index == 4) {
-        try row_text.appendClipped(
-            alloc,
-            &row,
-            if (source == .google_subscription)
-                "  Paste the full callback URL from your browser"
-            else
-                "  Paste the code shown by xAI",
-            width,
-        );
-        try row.appendSlice(alloc, ui_render.reset_style);
-        return row;
-    }
-    if ((source == .grok_subscription or source == .google_subscription) and manual_code_visible and row_index == 5) {
-        const prefix = "  ┃ ";
-        try row_text.appendClipped(alloc, &row, prefix, width);
-        const used: u16 = @intCast(@min(display_width.visibleWidth(prefix), width));
-        if (manual_code_mask_count == 0) {
-            try row.appendSlice(alloc, ui_render.dim_style);
-            const placeholder = if (source == .google_subscription)
-                "Paste the full callback URL (http://127.0.0.1:...)"
-            else
-                "Paste or type the code";
-            try row_text.appendClipped(alloc, &row, placeholder, width -| used);
-        } else {
-            const visible_mask_count = @min(manual_code_mask_count, width -| used);
-            for (0..visible_mask_count) |_| try row.appendSlice(alloc, "•");
-        }
-        try row.appendSlice(alloc, ui_render.reset_style);
-        return row;
-    }
-    if ((source == .grok_subscription or source == .google_subscription) and manual_code_visible and row_index == 6) {
-        try row.appendSlice(alloc, ui_render.reset_style);
-        return row;
-    }
-    var label_buf: [512]u8 = undefined;
-    // The address and the code come from the sign-in server, so as text they
-    // draw with visible escapes and never reach the terminal as sequences
-    // (R4.6).
-    const label = switch (row_index) {
-        0 => if (source == .chatgpt_subscription)
-            "   Sign in with Codex"
-        else if (source == .grok_subscription)
-            "   Sign in with Grok"
-        else if (source == .google_subscription)
-            "   Sign in with Google (AI Ultra)"
-        else
-            "   Sign in with Vercel",
-        1, 4 => "",
-        2 => if (snapshot.preparing) "" else vercelOpenLabel(&label_buf, snapshot.verification_uri, width) orelse std.mem.print(
-            &label_buf,
-            "   Open   {f}",
-            .{text_utils.terminalSafe(snapshot.verification_uri)},
-        ) catch if (source == .chatgpt_subscription)
-            "   Open the Codex authorization page"
-        else if (source == .grok_subscription)
-            "   Open the Grok authorization page"
-        else if (source == .google_subscription)
-            "   Open the Google authorization page"
-        else
-            "   Open the Vercel device authorization page",
-        3 => if (snapshot.user_code.len == 0)
-            ""
-        else
-            std.mem.print(
-                &label_buf,
-                "   Code   {f}",
-                .{text_utils.terminalSafe(snapshot.user_code)},
-            ) catch "   Code unavailable",
-        5 => if (snapshot.preparing) "   Preparing sign-in…" else switch (snapshot.state) {
-            .idle => "   Preparing sign-in…",
-            .polling => "   Waiting for authorization…",
-            .saving => "   Saving sign-in…",
-            .succeeded => "   Authorization complete",
-            .failed => "   Sign-in failed",
-            .cancelled => "   Sign-in cancelled",
-        },
-        6 => if (accepts_manual_code)
-            "   enter submits or reopens browser · esc cancels"
-        else
-            "   enter reopens browser · esc cancels",
-        else => "",
-    };
-    try row_text.appendClipped(alloc, &row, label, width);
-    try row.appendSlice(alloc, ui_render.reset_style);
-    return row;
+    return .empty;
 }
 
 fn composeApiKeyPickerRow(
-    alloc: Allocator,
-    view: auth_runtime.PickerView,
-    row_index: u16,
-    width: u16,
+    _: Allocator,
+    _: auth_runtime.PickerView,
+    _: u16,
+    _: u16,
 ) !std.ArrayList(u8) {
-    if (comptime fleet_profile.enabled) return .empty;
-    var row: std.ArrayList(u8) = .empty;
-    errdefer row.deinit(alloc);
-    if (width == 0) return row;
-
-    try row.appendSlice(alloc, if (row_index == 1)
-        ui_render.selected_completion_style
-    else
-        ui_render.dim_style);
-    switch (row_index) {
-        0 => try row_text.appendClipped(
-            alloc,
-            &row,
-            if (view.api_key_target == .google)
-                "   Paste your Gemini API key"
-            else
-                "   Paste your AI Gateway API key",
-            width,
-        ),
-        1 => {
-            try row_text.appendClipped(alloc, &row, "   ┃ ", width);
-            if (view.api_key_mask_count == 0) {
-                try row.appendSlice(alloc, ui_render.dim_style);
-                try row_text.appendClipped(alloc, &row, "Paste or type a key", width -| 5);
-            } else {
-                for (0..@min(view.api_key_mask_count, width -| 5)) |_| try row.appendSlice(alloc, "•");
-            }
-        },
-        2 => try row_text.appendClipped(alloc, &row, "   enter saves · esc cancels", width),
-        3 => {
-            var label_buf: [128]u8 = undefined;
-            const label = std.mem.print(
-                &label_buf,
-                "   Saves to {s}",
-                .{view.api_key_backend_label},
-            ) catch "   Saves to configured credential store";
-            try row_text.appendClipped(alloc, &row, label, width);
-        },
-        else => {},
-    }
-    try row.appendSlice(alloc, ui_render.reset_style);
-    return row;
+    return .empty;
 }
 
 pub fn activeListPickerReservedRows(terminal_rows: u16, input_extra: u16, banner_rows: u16) u16 {
@@ -3017,41 +2757,6 @@ test "a sign-in address or code drawn as text shows its escapes and starts no se
         try std.testing.expect(std.mem.startsWith(u8, text.items, case.text));
         for (1..201) |col| try std.testing.expectEqual(@as(u32, 0), grid.cellAt(1, @intCast(col)).?.style.hyperlink_id);
     }
-}
-
-test "the Vercel open label links an address only while a terminal grid reads the link" {
-    const alloc = std.testing.allocator;
-    // The buffer holds every label, so only the link's own rule decides.
-    var buf: [vt_emulator.max_string_bytes + 256]u8 = undefined;
-    const head = "https://vercel.com/oauth/device?user_code=";
-    // The engine reads `8;`, the parameters, `;`, and the address as one
-    // payload.
-    const longest = vt_emulator.max_string_bytes - "8;id=fx-vercel-auth;".len;
-    const Case = struct { len: usize, linked: bool };
-    for ([_]Case{ .{ .len = longest, .linked = true }, .{ .len = longest + 1, .linked = false } }) |case| {
-        const url = try testLinkAddress(alloc, head, case.len);
-        defer alloc.free(url);
-        const label = vercelOpenLabel(&buf, url, 200);
-        try std.testing.expectEqual(case.linked, label != null);
-        if (label) |linked| {
-            var grid = try vt_emulator.Grid.init(alloc, 200, 1);
-            defer grid.deinit();
-            try grid.feed(linked);
-            // "   Open   " takes 10 cells, so the link starts at column 11.
-            const link_id = grid.cellAt(1, 11).?.style.hyperlink_id;
-            try std.testing.expect(link_id != 0);
-            try std.testing.expectEqualStrings(url, grid.hyperlinkUrl(link_id).?);
-        }
-    }
-    // An address that can't be a link target gets no label, however short.
-    for ([_][]const u8{ "", head ++ "a b", head ++ "a\x1b\\\x1b]8;;https://evil.example\x1b\\", head ++ "a\x07", head ++ "\xc3\xa9" }) |odd| {
-        try std.testing.expect(vercelOpenLabel(&buf, odd, 200) == null);
-    }
-    // The row must hold the whole label.
-    const short = head ++ "ABCD";
-    const label_width = "   Open   Authorize with Vercel".len;
-    try std.testing.expect(vercelOpenLabel(&buf, short, label_width) != null);
-    try std.testing.expect(vercelOpenLabel(&buf, short, label_width - 1) == null);
 }
 
 fn composeAuthPickerTestGrid(

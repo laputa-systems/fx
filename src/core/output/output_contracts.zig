@@ -91,9 +91,6 @@ fn optU64Null(v: ?u64) OptU64Null {
 fn optU64Omit(v: ?u64) OptU64Omit {
     return .{ .v = v };
 }
-fn optI64Null(v: ?i64) OptI64Null {
-    return .{ .v = v };
-}
 fn nzU64(v: u64) NzU64 {
     return .{ .v = v };
 }
@@ -1255,58 +1252,8 @@ pub const UsageSnapshot = struct {
         };
     }
 
-    pub fn renderText(self: UsageSnapshot, alloc: Allocator) ![]u8 {
-        if (comptime fleet_profile.enabled) return alloc.dupe(u8, "Usage is unavailable in this build profile.\n");
-        const s = self.snapshot;
-        if (s.scope == .codex) return self.renderCodexText(alloc);
-        if (s.scope == .grok) return self.renderGrokText(alloc);
-        if (isGoogleUsage(s)) return self.renderGoogleText(alloc);
-        const v = s.of(self.period);
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-
-        // The period stays in UTC days, the days AI Gateway reports by.
-        try out.writer.print(comptime fleet_profile.neutralizeText("Usage ({s}, UTC) from AI Gateway"), .{v.period.label()});
-        if (v.fetched_at_ms) |ms| try writeLocalClock(&out.writer, ", updated ", ms);
-        try out.writer.writeByte('\n');
-        switch (s.status) {
-            .ready, .fetching => {},
-            .failed => |f| try writeUsageFailure(&out.writer, f, comptime fleet_profile.neutralizeText("AI Gateway")),
-            .unavailable => |u| try out.writer.print("{s}\n", .{switch (u) {
-                .no_gateway_sign_in => comptime fleet_profile.neutralizeText("Usage needs an AI Gateway sign-in: run fx login or set an API key."),
-                .no_team => "Usage needs a team: run fx login and pick one.",
-                .unsupported_provider => comptime fleet_profile.neutralizeText("Usage isn't shown for this provider yet; it reads AI Gateway."),
-                .refresh_needed, .google_refresh_needed => "The sign-in needs a refresh: send a message in fx, then run fx usage again.",
-                .google_api_key => "A Gemini API key has no Google AI Ultra plan allowance. Sign in with Google: fx login google.",
-            }}),
-        }
-        if (v.budget) |b| {
-            try out.writer.print("Budget        ${d:.2} of ${d:.2}{s}\n", .{ b.spent, b.limit, switch (b.period) {
-                .daily => " today",
-                .weekly => " this week",
-                .monthly => " this month",
-                .none => "",
-            } });
-        }
-        const t = v.totals;
-        try out.writer.print("Spend         ${d:.4}\nRequests      {d}\n", .{ t.total_cost, t.request_count });
-        try out.writer.print(
-            "Tokens        {d} (input {d} · output {d} · cache read {d} · cache write {d} · reasoning {d})\n",
-            .{ t.totalTokens(), t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_write_tokens, t.reasoning_tokens },
-        );
-        if (v.models.len > 0) {
-            try out.writer.writeAll("\nBy model\n");
-            for (v.models) |model| {
-                try out.writer.writeAll("- ");
-                try writeTerminalSafe(&out.writer, alloc, model.model);
-                try out.writer.print("  ${d:.4}  {d} requests  {d} tokens\n", .{
-                    model.totals.total_cost,
-                    model.totals.request_count,
-                    model.totals.totalTokens(),
-                });
-            }
-        }
-        return try out.toOwnedSlice();
+    pub fn renderText(_: UsageSnapshot, alloc: Allocator) ![]u8 {
+        return alloc.dupe(u8, "Usage is unavailable in this build profile.\n");
     }
 
     /// A ChatGPT plan through Codex: the plan, credits and each limit window.
@@ -1477,67 +1424,8 @@ pub const UsageSnapshot = struct {
         return s.status == .unavailable and (s.status.unavailable == .google_api_key or s.status.unavailable == .google_refresh_needed);
     }
 
-    pub fn renderJson(self: UsageSnapshot, alloc: Allocator) ![]u8 {
-        if (comptime fleet_profile.enabled) return alloc.dupe(u8, "{\"kind\":\"usage\",\"unavailable\":\"build profile\"}");
-        const s = self.snapshot;
-        const v = s.of(self.period);
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        var j: JsonOut = .{ .w = &out.writer };
-        try j.beginObj();
-        try j.fields(.{
-            .kind = strVal("usage"),
-            .schema_version = u64Val(2),
-            .source = strVal(if (isGoogleUsage(s))
-                "google"
-            else switch (s.scope orelse .member) {
-                .codex => "chatgpt",
-                .grok => comptime fleet_profile.neutralizeText("grok"),
-                .google => "google",
-                .member, .api_key => comptime fleet_profile.neutralizeText("ai_gateway"),
-            }),
-            .period = v.period.label(),
-            .status = fleet_profile.tagName(s.status),
-            .reason = optStr(switch (s.status) {
-                .failed => |f| fleet_profile.tagName(f),
-                .unavailable => |u| switch (u) {
-                    .google_refresh_needed => "refresh_needed",
-                    else => fleet_profile.tagName(u),
-                },
-                .ready, .fetching => null,
-            }),
-            .fetched_at_ms = optI64Null(s.fetchedAtMsFor(self.period)),
-        });
-        try j.key("budget");
-        if (v.budget) |b| {
-            try j.obj(.{
-                .limit = b.limit,
-                .spent = b.spent,
-                .period = fleet_profile.tagName(b.period),
-            });
-        } else {
-            try j.w.writeAll("null");
-        }
-        try j.key("totals");
-        try writeUsageTotalsJson(&j, v.totals);
-        try j.beginArrayField("models");
-        for (v.models, 0..) |model, index| {
-            if (index > 0) try j.w.writeByte(',');
-            try j.beginObj();
-            try j.fields(.{ .model = model.model });
-            try j.key("totals");
-            try writeUsageTotalsJson(&j, model.totals);
-            try j.endObj();
-        }
-        try j.endArray();
-        try j.key("codex");
-        try text_utils.writeJsonCompact(s.codex_usage, j.w);
-        try j.key(comptime fleet_profile.neutralizeText("grok"));
-        try text_utils.writeJsonCompact(s.grok_usage, j.w);
-        try j.key("google");
-        try text_utils.writeJsonCompact(s.google_usage, j.w);
-        try j.endObj();
-        return try out.toOwnedSlice();
+    pub fn renderJson(_: UsageSnapshot, alloc: Allocator) ![]u8 {
+        return alloc.dupe(u8, "{\"kind\":\"usage\",\"unavailable\":\"build profile\"}");
     }
 };
 
@@ -1640,19 +1528,6 @@ fn writeUsageFailure(writer: *std.Io.Writer, failure: usage.Failure, service: []
 fn writeOptionalCents(writer: *std.Io.Writer, value: ?i64) !void {
     const cents: u64 = @intCast(@max(value orelse return writer.writeAll("-"), 0));
     try writer.print("${d}.{d:0>2}", .{ cents / 100, cents % 100 });
-}
-
-noinline fn writeUsageTotalsJson(j: *JsonOut, totals: usage.report.Totals) !void {
-    try j.obj(.{
-        .total_tokens = totals.totalTokens(),
-        .input_tokens = totals.input_tokens,
-        .output_tokens = totals.output_tokens,
-        .cache_read_tokens = totals.cache_read_tokens,
-        .cache_write_tokens = totals.cache_write_tokens,
-        .reasoning_tokens = totals.reasoning_tokens,
-        .request_count = totals.request_count,
-        .spend = totals.total_cost,
-    });
 }
 
 pub fn workspaceErrorMessage(err: anyerror) ?[]const u8 {
@@ -2318,55 +2193,6 @@ fn safeText(alloc: Allocator, raw: []const u8) ![]const u8 {
 /// How many entries a panel list holds, or `none`.
 fn countText(alloc: Allocator, count: usize) ![]const u8 {
     return if (count == 0) "none" else alloc.print("{d}", .{count});
-}
-
-fn gatewayProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
-    const source = auth.active_source orelse return auth.gateway_connected;
-    return auth.gateway_connected or (source != .chatgpt_subscription and
-        source != .grok_subscription and
-        source != .gemini_api_key and
-        source != .google_subscription and
-        source != .configured);
-}
-
-fn chatGptProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
-    return auth.chatgpt_connected or auth.active_source == .chatgpt_subscription;
-}
-
-fn grokProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
-    return auth.grok_connected or auth.active_source == .grok_subscription;
-}
-
-fn googleProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
-    return auth.google_connected or auth.active_source == .google_subscription or auth.active_source == .gemini_api_key;
-}
-
-fn writeConnectedProvidersText(writer: *std.Io.Writer, auth: auth_runtime.StatusSnapshot) !void {
-    if (comptime fleet_profile.enabled) {
-        try writer.writeAll(if (auth.active_source == .configured) "configured provider" else "none");
-        return;
-    }
-    var wrote_provider = false;
-    if (gatewayProviderConnected(auth)) {
-        try writer.writeAll(comptime fleet_profile.neutralizeText("Vercel AI Gateway"));
-        wrote_provider = true;
-    }
-    if (chatGptProviderConnected(auth)) {
-        if (wrote_provider) try writer.writeAll(", Codex");
-        if (!wrote_provider) try writer.writeAll("Codex");
-        wrote_provider = true;
-    }
-    if (grokProviderConnected(auth)) {
-        if (wrote_provider) try writer.writeAll(comptime fleet_profile.neutralizeText(", Grok"));
-        if (!wrote_provider) try writer.writeAll(comptime fleet_profile.neutralizeText("Grok"));
-        wrote_provider = true;
-    }
-    if (googleProviderConnected(auth)) {
-        if (wrote_provider) try writer.writeAll(", Google");
-        if (!wrote_provider) try writer.writeAll("Google");
-        wrote_provider = true;
-    }
-    if (!wrote_provider) try writer.writeAll("none");
 }
 
 /// What `fx doctor` found when it checked one configured MCP server.
@@ -3136,10 +2962,6 @@ pub const StatusSnapshot = struct {
             .label = "Step limit",
             .value = if (self.agent_step_limit == 0) "unlimited" else try alloc.print("{d}", .{self.agent_step_limit}),
         });
-        if (comptime !fleet_profile.enabled) {
-            try rows.append(alloc, .{ .label = "Ultrafast", .value = if (self.ultrafast_requested) "requested" else "not requested" });
-            try rows.append(alloc, .{ .label = "Updates", .value = try safeText(alloc, self.update_channel) });
-        }
         try rows.append(alloc, .{
             .label = "Build",
             .value = if (self.build_revision.len > 0)
@@ -3200,22 +3022,12 @@ pub const StatusSnapshot = struct {
             .workspace = safeStr(self.workspace_root),
         });
         try writeHooksText(w, self.hooks);
-        if (comptime fleet_profile.enabled) {
-            try writeKv(w, alloc, "[status] ", "=", .{
-                .fx_home = omitSafeStr(self.fx_home),
-                .history_turns = self.history_turns,
-                .session_permission_grants = self.session_permission_grants,
-                .agent_step_limit = self.agent_step_limit,
-            });
-        } else {
-            try writeKv(w, alloc, "[status] ", "=", .{
-                .fx_home = omitSafeStr(self.fx_home),
-                .history_turns = self.history_turns,
-                .session_permission_grants = self.session_permission_grants,
-                .agent_step_limit = self.agent_step_limit,
-                .ultrafast_requested = self.ultrafast_requested,
-            });
-        }
+        try writeKv(w, alloc, "[status] ", "=", .{
+            .fx_home = omitSafeStr(self.fx_home),
+            .history_turns = self.history_turns,
+            .session_permission_grants = self.session_permission_grants,
+            .agent_step_limit = self.agent_step_limit,
+        });
         if (self.mcp) |mcp| try mcp.writeText(w, alloc, "status");
         return try out.toOwnedSlice();
     }
@@ -3229,23 +3041,12 @@ pub const StatusSnapshot = struct {
     }
 
     fn writeConnections(self: StatusSnapshot, writer: *std.Io.Writer) !void {
-        if (comptime fleet_profile.enabled) {
-            if (self.provider == .configured and self.auth.active_source == .configured) {
-                try writer.writeAll(self.provider.label());
-            } else {
-                try writer.writeAll("none");
-            }
-            return;
-        }
         if (self.provider == .configured and self.auth.active_source == .configured) {
             try writer.writeAll(self.provider.label());
-            if (!gatewayProviderConnected(self.auth) and
-                !chatGptProviderConnected(self.auth) and
-                !grokProviderConnected(self.auth) and
-                !googleProviderConnected(self.auth)) return;
-            try writer.writeAll(", ");
+        } else {
+            try writer.writeAll("none");
         }
-        try writeConnectedProvidersText(writer, self.auth);
+        return;
     }
 
     pub fn writeJson(self: StatusSnapshot, writer: *std.Io.Writer) !void {
@@ -3282,15 +3083,7 @@ pub const StatusSnapshot = struct {
                     wrote.* = true;
                 }
             }.put;
-            if (comptime fleet_profile.enabled) {
-                if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
-            } else {
-                if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
-                if (gatewayProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, comptime fleet_profile.neutralizeText("vercel-ai-gateway"));
-                if (chatGptProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "codex");
-                if (grokProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, comptime fleet_profile.neutralizeText("grok"));
-                if (googleProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "google");
-            }
+            if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
             try j.endArray();
         }
         try j.fields(.{
@@ -3746,35 +3539,13 @@ pub const ModelListSnapshot = struct {
     }
 
     fn emptyCatalogProviderName(self: ModelListSnapshot) []const u8 {
-        if (comptime fleet_profile.enabled) return if (self.provider == .configured) "configured provider" else "provider";
-        return switch (self.provider) {
-            .gateway => comptime fleet_profile.neutralizeText("gateway"),
-            .codex => provider_catalog.label(.codex),
-            .grok => provider_catalog.label(.grok),
-            .google => provider_catalog.label(.google),
-            .configured => "configured provider",
-        };
+        return if (self.provider == .configured) "configured provider" else "provider";
     }
 
     fn catalogExplanation(self: ModelListSnapshot) ?[]const u8 {
-        if (comptime fleet_profile.enabled) {
-            if (self.provider == .configured) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
-            if (!self.private_models_hidden) return null;
-            return "Using the public model catalog.";
-        }
         if (self.provider == .configured) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
         if (!self.private_models_hidden) return null;
-        const reason = self.public_only_reason orelse return "Using the public model catalog.";
-        return switch (reason) {
-            .no_credential => comptime fleet_profile.neutralizeText("Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."),
-            .fx_login_team_required => "Choose a Vercel team to load its private models.",
-            .fx_login_refresh_required => "Vercel sign-in must refresh before team-private models can load.",
-            .credential_refresh_required => "The selected sign-in must refresh before authenticated models can load.",
-            .credential_refresh_failed => "Vercel sign-in refresh failed; using the public model catalog.",
-            .authenticated_credential_rejected => comptime fleet_profile.neutralizeText("Your Gateway credential was rejected; using the public model catalog."),
-            .chatgpt_subscription => "Codex models require an authenticated Codex catalog.",
-            .grok_subscription => comptime fleet_profile.neutralizeText("Grok models require an authenticated Grok catalog."),
-        };
+        return "Using the public model catalog.";
     }
 };
 

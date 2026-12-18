@@ -66,7 +66,6 @@ proc build_target(root: Path, out: Path, work: Path, target: Target, version: St
   tmp.mkdir(parents: true)?
   let flags = [
     f"-Doptimize={OPTIMIZE}",
-    f"-Dprofile={PROFILE}",
     f"-Dtarget={target.zig_target}",
     f"-Dcpu={target.cpu}",
   ]

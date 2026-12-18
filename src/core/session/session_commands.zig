@@ -2031,13 +2031,8 @@ pub fn Commands(comptime App: type) type {
                 (fastModeOf(app, agent) and capabilities.supports_fast_mode);
         }
 
-        fn warnTokenPassFast(app: *App) !void {
-            if (comptime fleet_profile.enabled) return;
-            try app.writeDomainNotice(.{
-                .topic = "",
-                .tone = .warning,
-                .body = "Fast mode bills AI Gateway credits, not Token Pass. Run /fast off to use Token Pass credit.",
-            }, true);
+        fn warnTokenPassFast(_: *App) !void {
+            return;
         }
 
         /// The model `/model <query>` switches to: the one the Models menu

@@ -2102,11 +2102,7 @@ fn reviewSignInNotForProvider(
 
 /// The trace names only the sign-in's kind, never the credential.
 fn refuseSignIn(source: ?types.CredentialSource) ParseOutcome {
-    if (comptime fleet_profile.enabled) {
-        debug_trace.logf("permission", "event=auto_review_refused reason=sign_in_not_for_provider source={s}", .{if (source) |value| types.credentialSourceTag(value) else "none"});
-    } else {
-        debug_trace.logf("permission", "event=auto_review_refused reason=sign_in_not_for_provider source={?t}", .{source});
-    }
+    debug_trace.logf("permission", "event=auto_review_refused reason=sign_in_not_for_provider source={s}", .{if (source) |value| types.credentialSourceTag(value) else "none"});
     return .{ .invalid = .provider_context_missing };
 }
 
@@ -7276,7 +7272,6 @@ test "command environment evidence keeps its lines on fuzzed shells" {
 
 
 test "fleet profile refuses every built-in reviewer owner and admits a configured owner" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.gateway, .ai_gateway_api_key).?);
     try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.codex, .chatgpt_subscription).?);
     try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.grok, .grok_subscription).?);
