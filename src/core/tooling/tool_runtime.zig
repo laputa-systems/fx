@@ -8304,10 +8304,7 @@ test "a tool call reads the turn's settings its request brings, not the context'
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const lines = try alloc.alloc(u8, 17 * 1024);
-    defer alloc.free(lines);
-    for (lines, 0..) |*byte, index| byte.* = if (index % 17 == 16) '\n' else 'a';
-    try writeTestFile(tmp.dir, "workspace/big.txt", lines);
+    try writeTestFile(tmp.dir, "workspace/sample.txt", "one\ntwo\nthree\n");
     const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(root);
 
@@ -8317,8 +8314,21 @@ test "a tool call reads the turn's settings its request brings, not the context'
     try std.testing.expectEqual(@as(usize, 64 * 1024), ctx.agent_settings.max_tool_result_bytes);
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
-    const call: ToolCall = .{ .id = "read", .name = "read_file", .arguments_json = "{\"path\":\"big.txt\"}" };
-    const wide = try executeToolCall(ctx, arena_state.allocator(), call);
+    const call: ToolCall = .{
+        .id = "read",
+        .name = "read_file",
+        .arguments_json = "{\"path\":\"sample.txt\",\"start_line\":1,\"line_count\":2,\"for_edit\":true}",
+    };
+    const wide = try executeToolCallAuthorized(ctx, .{
+        .call_allocator = arena_state.allocator(),
+        .result_allocator = arena_state.allocator(),
+        .call = call,
+        .authority = .ordinary,
+        .session_grants = &.{},
+        .advertised_dynamic_tool_names = &.{},
+        .agent_settings = ctx.agent_settings,
+    });
+    try std.testing.expect(std.mem.find(u8, wide.model_output, "<edit_range>") != null);
     const narrow = try executeToolCallAuthorized(ctx, .{
         .call_allocator = arena_state.allocator(),
         .result_allocator = arena_state.allocator(),
@@ -8326,10 +8336,9 @@ test "a tool call reads the turn's settings its request brings, not the context'
         .authority = .ordinary,
         .session_grants = &.{},
         .advertised_dynamic_tool_names = &.{},
-        .agent_settings = .{ .max_tool_result_bytes = 2048 },
+        .agent_settings = .{ .max_tool_result_bytes = 80 },
     });
-    try std.testing.expect(narrow.model_output.len < wide.model_output.len);
-    try std.testing.expect(narrow.model_output.len <= 4096);
+    try std.testing.expect(std.mem.find(u8, narrow.model_output, "<edit_range>") == null);
 }
 
 test "a cancel that lands during a call still cancels a command, and keeps an MCP call" {
