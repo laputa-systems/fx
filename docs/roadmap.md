@@ -80,7 +80,7 @@ Finalize the charter, `AGENTS.md` (drop upstream-merge guidance and removed path
 
 Hard acceptance: removed surfaces physically absent; one build; the three Chat Completions connections and the Gateway pass deterministic contract tests; no unauthorized route, credential fallback or permission bypass; usr installer, interactive, Code Mode, ACP and resume contracts pass; qwen4 headless, interactive, local-only, delegation, worktree and concurrency behavior works; replay, accounting and session tests pass; Linux static artifacts build; no material performance regression.
 
-The immediate status line (fork PR #1) and Ctrl+G editor (#2) rebase onto the trimmed tree after D3a and D1; their full-session replay captures use OpenRouter while the OpenCode Go quota is exhausted.
+The immediate status line (fork PR #1) and Ctrl+G editor (#2) are merged here. The footer is on by default and shows total input rather than Pi's uncached input. Still open for the footer: a matched comparison with Pi, and full-session replay captures, which use OpenRouter while the OpenCode Go quota is exhausted.
 
 ## Immediate — Pi-equivalent interactive status line
 
