@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "./e2e-part";
 import { pidWrittenTo, processAlive as isProcessAlive, signalProcess } from "./process-alive";
 import {
   existsSync,

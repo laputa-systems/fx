@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "./e2e-part";
 import { processAlive } from "./process-alive";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
