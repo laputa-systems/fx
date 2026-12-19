@@ -4798,6 +4798,8 @@ fn pushSessionNotice(raw_ctx: *anyopaque, _: []const u8, text: []const u8) !void
 }
 
 fn pushContextNotice(raw_ctx: *anyopaque, text: []const u8) !void {
+    // Skill discovery already records skipped entries in its trace.
+    if (skill_runtime.isDiagnosticSummary(text)) return;
     return pushInfoNotice(raw_ctx, text);
 }
 

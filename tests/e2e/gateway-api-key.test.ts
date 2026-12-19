@@ -27,7 +27,10 @@ afterEach(() => {
   }
 });
 
-function setUp(settings: (baseUrl: string) => Record<string, unknown>): Fixture {
+function setUp(
+  settings: (baseUrl: string) => Record<string, unknown>,
+  chatResponse = () => fakeGatewayFinalText(ANSWER),
+): Fixture {
   const seen: Seen[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -37,7 +40,7 @@ function setUp(settings: (baseUrl: string) => Record<string, unknown>): Fixture 
       const route = `${req.method} ${new URL(req.url).pathname}`;
       seen.push({ route, authorization: req.headers.get("authorization"), body: await req.text() });
       if (route === MODELS) return Response.json({ data: [{ id: MODEL, type: "language", tags: ["tool-use"] }] });
-      if (route === CHAT) return fakeGatewayFinalText(ANSWER);
+      if (route === CHAT) return chatResponse();
       return new Response("unplanned request", { status: 418 });
     },
   });
@@ -117,6 +120,38 @@ describe("AI Gateway API key", () => {
     expect(ask.stdout).toContain(ANSWER);
     for (const request of fixture.seen) expect(request.authorization).toBe(`Bearer ${FILE_KEY}`);
   }, TIMEOUT);
+
+  const tokenPassRefusals = [
+    {
+      status: 403,
+      type: "no_providers_available",
+      message: "Your Vercel Token Pass credits are used up until your next billing cycle.",
+    },
+    {
+      status: 429,
+      type: "rate_limit_exceeded",
+      message: "Your Vercel Token Pass 5-hour limit is used up. It resets in 1m.",
+    },
+  ] as const;
+
+  for (const { status, type, message } of tokenPassRefusals) {
+    test(`an explicit Gateway ask surfaces a Token Pass-shaped ${status}`, async () => {
+      const fixture = setUp(gatewaySettings, () =>
+        Response.json({ error: { type, message } }, { status, headers: { "retry-after": "10" } }));
+      // Bound normal rate-limit recovery without claiming the client knows the key's scope.
+      const ask = await fx(fixture, ["ask", "--auto", "--no-save", "Say the answer."], {
+        FX_TEST_RECOVERY_RETRY_BUDGET_MS: "100",
+      });
+      expect(ask.code).toBe(1);
+      expect(ask.stdout + ask.stderr).toContain(message);
+      expect(ask.stdout + ask.stderr).not.toContain(ENV_KEY);
+      expect(fixture.seen.filter((request) => request.route === CHAT)).toHaveLength(1);
+      for (const request of fixture.seen) {
+        expect([MODELS, CHAT]).toContain(request.route);
+        expect(request.authorization).toBe(`Bearer ${ENV_KEY}`);
+      }
+    }, TIMEOUT);
+  }
 
   test("fx provider selects gateway and still refuses a retired provider", async () => {
     const fixture = setUp(() => ({ models: { gateway: MODEL } }));
