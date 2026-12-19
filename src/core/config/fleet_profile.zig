@@ -1,7 +1,4 @@
 const std = @import("std");
-const build_options = @import("build_options");
-
-pub const enabled: bool = build_options.profile == .fleet;
 
 pub const Connection = struct {
     id: []const u8,
@@ -47,14 +44,34 @@ pub const AdmissionError = error{
 } || ConnectionError;
 
 pub fn approvedConnection(id: []const u8, protocol: []const u8, base_url: []const u8) ConnectionError!void {
-    if (!enabled) return;
     for (approved_connections) |connection| {
         if (!std.mem.eql(u8, id, connection.id)) continue;
         if (!std.mem.eql(u8, protocol, connection.protocol)) return error.FleetProtocolNotApproved;
+        if (isOmlx(id)) {
+            if (!omlxLoopbackEndpoint(base_url)) return error.FleetEndpointNotApproved;
+            return;
+        }
         if (!std.mem.eql(u8, base_url, connection.base_url)) return error.FleetEndpointNotApproved;
         return;
     }
     return error.FleetConnectionNotApproved;
+}
+
+/// The omlx connection is a local server on any TCP port: exactly
+/// `http://127.0.0.1:<port>/v1` with a canonical decimal port in 1..65535.
+fn omlxLoopbackEndpoint(base_url: []const u8) bool {
+    const prefix = "http://127.0.0.1:";
+    const suffix = "/v1";
+    if (!std.mem.startsWith(u8, base_url, prefix) or !std.mem.endsWith(u8, base_url, suffix)) return false;
+    if (base_url.len < prefix.len + suffix.len) return false;
+    const digits = base_url[prefix.len .. base_url.len - suffix.len];
+    if (digits.len == 0 or digits.len > 5 or digits[0] == '0') return false;
+    var port: u32 = 0;
+    for (digits) |byte| {
+        if (byte < '0' or byte > '9') return false;
+        port = port * 10 + (byte - '0');
+    }
+    return port <= 65535;
 }
 
 pub fn approvedConfiguredId(id: []const u8) bool {
@@ -85,11 +102,9 @@ const HardTermReplacement = struct { from: []const u8, to: []const u8 };
 /// the fleet binary carries no hard-gate identifiers. Generic vendor words in
 /// retained shared code stay as they are.
 pub fn neutralizeHardGate(comptime text: []const u8) []const u8 {
-    if (comptime !enabled) return text;
     return comptime blk: {
         @setEvalBranchQuota(1_000_000);
         const replacements = [_]HardTermReplacement{
-            .{ .from = "gateway", .to = "provider" },
             .{ .from = "grok", .to = "secondary" },
             .{ .from = "spark", .to = "local" },
         };
@@ -130,7 +145,6 @@ pub fn neutralizeText(comptime text: []const u8) []const u8 {
 }
 
 pub inline fn matchesRetiredCode(comptime original: []const u8, text: []const u8) bool {
-    if (comptime !enabled) return std.mem.eql(u8, original, text);
     return textHash(text) == comptime textHash(original);
 }
 
@@ -139,18 +153,17 @@ pub inline fn tagName(value: anytype) []const u8 {
     const T = @TypeOf(value);
     const tag = if (@typeInfo(T) == .@"union") std.meta.activeTag(value) else value;
     const Tag = @TypeOf(tag);
-    if (comptime enabled) {
-        if (comptime std.mem.endsWith(u8, @typeName(Tag), "CredentialSource")) {
-            return switch (tag) {
-                .stored_key => "stored_key",
-                .configured => "configured",
-                .host_managed => "host_managed",
-                else => "other",
-            };
-        }
+    if (comptime std.mem.endsWith(u8, @typeName(Tag), "CredentialSource")) {
+        return switch (tag) {
+            .ai_gateway_api_key => "ai_gateway_api_key",
+            .stored_key => "stored_key",
+            .configured => "configured",
+            .host_managed => "host_managed",
+            else => "other",
+        };
     }
     inline for (@typeInfo(Tag).@"enum".field_names) |field_name| {
-        if (tag == @field(Tag, field_name)) return if (comptime enabled) comptime neutralizeHardGate(field_name) else field_name;
+        if (tag == @field(Tag, field_name)) return comptime neutralizeHardGate(field_name);
     }
     unreachable;
 }
@@ -166,21 +179,16 @@ fn textHash(text: []const u8) u64 {
 
 pub inline fn stringToEnum(comptime T: type, text: []const u8) ?T {
     inline for (@typeInfo(T).@"enum".field_names) |field_name| {
-        if (comptime enabled) {
-            const neutral_name = comptime neutralizeHardGate(field_name);
-            if (std.mem.eql(u8, text, neutral_name)) return @field(T, field_name);
-            if (comptime !std.mem.eql(u8, field_name, neutral_name)) {
-                if (textHash(text) == comptime textHash(field_name)) return @field(T, field_name);
-            }
-        } else {
-            if (std.mem.eql(u8, text, field_name)) return @field(T, field_name);
+        const neutral_name = comptime neutralizeHardGate(field_name);
+        if (std.mem.eql(u8, text, neutral_name)) return @field(T, field_name);
+        if (comptime !std.mem.eql(u8, field_name, neutral_name)) {
+            if (textHash(text) == comptime textHash(field_name)) return @field(T, field_name);
         }
     }
     return null;
 }
 
 test "fleet profile admits only the approved connections" {
-    if (comptime !enabled) return error.SkipZigTest;
     try approvedConnection("opencode-go", "openai-chat-completions", "https://opencode.ai/inference/go/openai/v1");
     try approvedConnection("openrouter", "openai-chat-completions", "https://openrouter.ai/api/v1");
     try approvedConnection("omlx", "openai-chat-completions", "http://127.0.0.1:8000/v1");
@@ -197,8 +205,51 @@ test "fleet profile admits only the approved connections" {
     try std.testing.expect(!approvedConfiguredId("gateway"));
 }
 
+test "fleet profile admits the omlx connection on any loopback port and nothing else" {
+    const chat = "openai-chat-completions";
+    for ([_][]const u8{ "http://127.0.0.1:8000/v1", "http://127.0.0.1:1/v1", "http://127.0.0.1:65535/v1", "http://127.0.0.1:41873/v1" }) |url| {
+        try approvedConnection("omlx", chat, url);
+    }
+    for ([_][]const u8{
+        "http://127.0.0.1:0/v1",
+        "http://127.0.0.1:65536/v1",
+        "http://127.0.0.1:99999/v1",
+        "http://127.0.0.1:123456/v1",
+        "http://127.0.0.1:08000/v1",
+        "http://127.0.0.1:/v1",
+        "http://127.0.0.1/v1",
+        "http://127.0.0.1:80a0/v1",
+        "http://127.0.0.1:+800/v1",
+        "http://127.0.0.1:-80/v1",
+        "http://127.0.0.1: 80/v1",
+        "http://127.0.0.1:8000/v1/",
+        "http://127.0.0.1:8000/v2",
+        "http://127.0.0.1:8000/",
+        "http://127.0.0.1:8000",
+        "http://127.0.0.1:8000/v1?x=1",
+        "http://127.0.0.1:8000/v1#x",
+        "http://127.0.0.1:8000/x/v1",
+        "https://127.0.0.1:8000/v1",
+        "HTTP://127.0.0.1:8000/v1",
+        "http://user@127.0.0.1:8000/v1",
+        "http://user:pw@127.0.0.1:8000/v1",
+        "http://localhost:8000/v1",
+        "http://0.0.0.0:8000/v1",
+        "http://[::1]:8000/v1",
+        "http://127.0.0.2:8000/v1",
+        "http://127.0.0.1.example.com:8000/v1",
+        "http://100.64.0.1:8000/v1",
+        "http://127.0.0.1:8000:9000/v1",
+        "/v1",
+        "",
+    }) |url| {
+        try std.testing.expectError(error.FleetEndpointNotApproved, approvedConnection("omlx", chat, url));
+    }
+    try std.testing.expectError(error.FleetEndpointNotApproved, approvedConnection("openrouter", chat, "http://127.0.0.1:8000/v1"));
+    try std.testing.expectError(error.FleetEndpointNotApproved, approvedConnection("opencode-go", chat, "http://127.0.0.1:8000/v1"));
+}
+
 test "fleet profile admits only the five OpenRouter routing constraints" {
-    if (comptime !enabled) return error.SkipZigTest;
     for (openrouter_constraint_fields) |field| try std.testing.expect(approvedOpenRouterConstraint(field));
     try std.testing.expect(!approvedOpenRouterConstraint("order"));
     try std.testing.expect(!approvedOpenRouterConstraint("only"));

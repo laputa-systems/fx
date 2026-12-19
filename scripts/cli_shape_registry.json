@@ -14,11 +14,6 @@
       "stability": "stable",
       "reader": "src/core/config/config_runtime.zig"
     },
-    "FX_AUTO_UPGRADE": {
-      "job": "setting-override",
-      "stability": "stable",
-      "reader": "src/core/config/env_settings.zig"
-    },
     "FX_BENCH": {
       "job": "diagnostics",
       "stability": "internal"
@@ -508,18 +503,6 @@
       "job": "test",
       "stability": "internal"
     },
-    "FX_TEST_UPGRADE_BASE_URL": {
-      "job": "test",
-      "stability": "internal"
-    },
-    "FX_TEST_UPGRADE_CHECK_INTERVAL_MS": {
-      "job": "test",
-      "stability": "internal"
-    },
-    "FX_TEST_UPGRADE_IDLE_QUIET_MS": {
-      "job": "test",
-      "stability": "internal"
-    },
     "FX_TEST_USAGE_CLOCK_FILE": {
       "job": "test",
       "stability": "internal"
@@ -670,7 +653,6 @@
     "--resume=": "The fixed resume grammar: --resume with its operand inline.",
     "--resume-last": "Removed resume spelling, matched only to name its replacement.",
     "--resume-": "Removed --resume-<id> spellings, matched only to name the replacement.",
-    "--upgrade-relaunch": "The internal word fx upgrade passes when it restarts fx into the new version.",
     "--control-key-fd": "Detected before any parser runs, as the first step of main, so fx turns non-dumpable before it reads the key; the launch parser reads its value.",
     "--control-key-fd=": "Inline form of --control-key-fd, detected the same way.",
     "--id": "Removed fx session resume --id spelling, matched only to name its replacement.",

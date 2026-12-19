@@ -1,5 +1,4 @@
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 
 pub const Profile = struct {
     durable_sessions: bool,
@@ -10,7 +9,6 @@ pub const Profile = struct {
     hooks: bool,
     mods: bool,
     subagents: bool,
-    auto_upgrade: bool,
     skills: bool,
     clipboard: bool,
     url_opening: bool,
@@ -34,7 +32,6 @@ pub const native = Profile{
     .hooks = true,
     .mods = true,
     .subagents = true,
-    .auto_upgrade = !fleet_profile.enabled,
     .skills = true,
     .clipboard = true,
     .url_opening = true,
@@ -61,7 +58,6 @@ test "host profile capabilities are selected by field" {
             .hooks = true,
             .mods = true,
             .subagents = true,
-            .auto_upgrade = true,
             .skills = true,
             .clipboard = true,
             .url_opening = true,

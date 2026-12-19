@@ -22,6 +22,7 @@ const session_child_store = @import("../../../session/session_child_store.zig");
 const lifecycle_hooks = @import("../../../hooks/hooks.zig");
 const model_capabilities = @import("../../../config/model_capabilities.zig");
 const model_catalog = @import("../../../gateway/model_catalog.zig");
+const test_providers = @import("../../../shared/test_providers.zig");
 const file_mutation = @import("../../../tooling/file_mutation.zig");
 const file_mutation_contract = @import("../../../tooling/file_mutation_contract.zig");
 const context_contract = @import("../../../workspace/context_contract.zig");
@@ -904,8 +905,6 @@ pub const FakeAgentRuntimeDeps = struct {
     /// tool the turn executes, in order in `capture_log`.
     record_workspace_capture: bool = false,
     capture_log: std.ArrayList([]u8) = .empty,
-    /// How many `capture:settle` lines `capture_log` held when the turn was marked.
-    settles_when_marked: ?usize = null,
     /// Keeps the recovery module's record, as a host that resumes requests
     /// does.
     enable_recovery_record: bool = false,
@@ -949,30 +948,10 @@ pub const FakeAgentRuntimeDeps = struct {
     /// Returned by `save_prompt_images` after it counts the save, as a host
     /// whose save fails returns it; null saves.
     prompt_image_save_error: ?anyerror = null,
-    /// How many times the turn was marked as yielded (`mark_turn_yielded`).
-    turn_yielded_marks: usize = 0,
-    /// The host marks a yielded turn; false is a host that saves no session.
-    enable_turn_yield_marks: bool = true,
-    /// Returned by `mark_turn_yielded` instead of marking.
-    turn_yield_mark_error: ?anyerror = null,
-    /// What `hold_for_restart` returns; null is a host with no hold.
-    restart_hold_end: ?AgentRuntimeDeps.RestartHoldEnd = null,
-    /// How many times a turn held for a restart.
-    restart_holds: usize = 0,
-    /// The stop request a `go_on` or `cancelled` hold clears, as a cancelled
-    /// restart does (`RestartPhase.takeBack`). A prompt sent while the
-    /// restart waits cancels it and then the turn, so a turn can see either.
-    restart_yield_flag: ?*std.atomic.Value(bool) = null,
-    /// `recovery_record_writes` when the turn held, so a test can see the
-    /// writes after it.
-    recovery_record_writes_at_hold: usize = 0,
     /// Each record save in order: `S` for one the module made, `P` for one a
-    /// turn piece carried (`appendSessionLogPiece`). `record_saves_at_hold`
-    /// and `checkpoints_at_hold` count them when the turn held.
+    /// turn piece carried (`appendSessionLogPiece`).
     record_saves: [64]u8 = @splat(0),
     record_save_count: usize = 0,
-    record_saves_at_hold: usize = 0,
-    checkpoints_at_hold: usize = 0,
     /// Returned by every session writer check; null confirms the writer.
     session_writer_error: ?anyerror = null,
     session_writer_checks: usize = 0,
@@ -1259,8 +1238,6 @@ pub const FakeAgentRuntimeDeps = struct {
             .session_log_turns = self.enable_session_log,
             .sync_session_log = if (self.enable_session_sync) syncSessionLog else null,
             .save_prompt_images = if (self.enable_prompt_image_save) savePromptImages else null,
-            .mark_turn_yielded = if (self.enable_turn_yield_marks) markTurnYielded else null,
-            .hold_for_restart = if (self.restart_hold_end != null) holdForRestart else null,
             .available_model_capabilities = availableModelCapabilities,
             .resolve_model_capabilities = resolveModelCapabilities,
             .read_capabilities_for_launch_effort = if (self.launch_effort_catalog_read != null) readCapabilitiesForLaunchEffort else null,
@@ -1608,33 +1585,11 @@ pub const FakeAgentRuntimeDeps = struct {
         return true;
     }
 
-    fn markTurnYielded(raw: *anyopaque) !void {
-        const self: *FakeAgentRuntimeDeps = @ptrCast(@alignCast(raw));
-        if (self.turn_yield_mark_error) |err| return err;
-        self.turn_yielded_marks += 1;
-        var settles: usize = 0;
-        for (self.capture_log.items) |line| {
-            if (std.mem.eql(u8, line, "capture:settle")) settles += 1;
-        }
-        self.settles_when_marked = settles;
-    }
-
-    fn holdForRestart(raw: *anyopaque) AgentRuntimeDeps.RestartHoldEnd {
-        const self: *FakeAgentRuntimeDeps = @ptrCast(@alignCast(raw));
-        self.restart_holds += 1;
-        self.recovery_record_writes_at_hold = self.recovery_record_writes;
-        self.record_saves_at_hold = self.record_save_count;
-        self.checkpoints_at_hold = self.recovery_checkpoints.items.len;
-        const end = self.restart_hold_end.?;
-        if (end != .stop) if (self.restart_yield_flag) |flag| flag.store(false, .seq_cst);
-        return end;
-    }
-
     fn continueSelection(raw: *anyopaque, alloc: Allocator) !?runtime_deps.CurrentSelection {
         const self: *FakeAgentRuntimeDeps = @ptrCast(@alignCast(raw));
         const model = self.continue_model orelse return null;
         self.continue_model = null;
-        return .{ .provider = .gateway, .model = try alloc.dupe(u8, model) };
+        return .{ .provider = test_providers.omlx, .model = try alloc.dupe(u8, model) };
     }
 
     fn askOutOfCredits(raw: *anyopaque) !runtime_deps.OutOfCreditsChoice {
@@ -2642,8 +2597,9 @@ pub const PromptFixture = struct {
             .prompt = @constCast("user prompt"),
             .images = self.images[0..],
             .model = @constCast("anthropic/claude-opus-4.6"),
+            .provider = test_providers.omlx,
             .api_key = @constCast("key"),
-            .credential_source = .ai_gateway_api_key,
+            .credential_source = .configured,
             .permission_mode = .ask,
             .history = self.history[0..],
             .grants = self.grants[0..],

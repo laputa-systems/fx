@@ -1,17 +1,17 @@
 const std = @import("std");
 const test_env = @import("build_test_env.zig");
-const build_profile = @import("src/core/config/build_profile.zig");
-
-const UpdateChannel = enum { stable, dev };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const profile = b.option(
-        build_profile.Profile,
+        []const u8,
         "profile",
-        "Build profile: upstream (all upstream providers and surfaces) or fleet (OpenCode Go, OpenRouter, and local oMLX only)",
-    ) orelse .upstream;
+        "Temporary alias: only fleet is accepted, and it changes nothing because FX has one build",
+    ) orelse "fleet";
+    if (!std.mem.eql(u8, profile, "fleet")) {
+        std.process.fatal("-Dprofile={s} is not supported: FX has one build; omit -Dprofile or pass -Dprofile=fleet", .{profile});
+    }
 
     const sanitize_thread = b.option(
         bool,
@@ -27,24 +27,11 @@ pub fn build(b: *std.Build) void {
     ) orelse (optimize != .debug and !sanitize_thread);
 
     const git_commit = readGitCommit(b);
-    const build_number = readBuildNumber(b);
     const app_version = @import("src/version.zig").version;
-    const update_channel = b.option(UpdateChannel, "update-channel", "Build update channel (stable or dev)") orelse .stable;
 
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "git_commit", git_commit);
-    build_options.addOption(u32, "build_number", build_number);
     build_options.addOption([]const u8, "app_version", app_version);
-    build_options.addOption([]const u8, "update_channel", @tagName(update_channel));
-    // src/gateway/configured_transport.zig and src/core/auth/oauth_session.zig read these and are owned by other lanes; both stay false.
-    build_options.addOption(bool, "libfx", false);
-    build_options.addOption(bool, "libfx_kernel", false);
-    build_options.addOption(build_profile.Profile, "profile", profile);
-    build_options.addOption(
-        []const u8,
-        "google_oauth_client_secret",
-        if (profile == .fleet) "" else readGoogleOAuthClientSecret(b),
-    );
 
     const fuzz_target = b.option(
         []const u8,
@@ -480,29 +467,6 @@ fn readGitCommit(b: *std.Build) []const u8 {
     return b.allocator.dupe(u8, trimmed) catch "unknown";
 }
 
-/// The build's number: how many commits main's first-parent history holds up
-/// to HEAD, so a later commit on main always has a higher number. The dev
-/// channel installs only a higher one (`update_target.Target.shouldInstall`).
-/// 0 when unknown, such as in a shallow checkout, where the count is wrong.
-fn readBuildNumber(b: *std.Build) u32 {
-    const shallow = switch (b.runFallible(
-        &.{ "git", "rev-parse", "--is-shallow-repository" },
-        .{ .stderr_behavior = .ignore },
-    )) {
-        .success => |stdout| stdout,
-        .spawn_failed, .bad_exit_code, .crashed => return 0,
-    };
-    if (!std.mem.eql(u8, std.mem.trim(u8, shallow, " \t\r\n"), "false")) return 0;
-    const out = switch (b.runFallible(
-        &.{ "git", "rev-list", "--count", "--first-parent", "HEAD" },
-        .{ .stderr_behavior = .ignore },
-    )) {
-        .success => |stdout| stdout,
-        .spawn_failed, .bad_exit_code, .crashed => return 0,
-    };
-    return std.fmt.parseInt(u32, std.mem.trim(u8, out, " \t\r\n"), 10) catch 0;
-}
-
 /// The session manager as its own module, rooted at its API. It imports
 /// nothing but its own options, and a file cannot belong to two modules, so
 /// fx reaches it only through `@import("session_manager")`. Its fuzz targets'
@@ -547,28 +511,6 @@ fn sessionManagerModule(
     });
     module.addImport("build_options", options.createModule());
     return module;
-}
-
-/// fx's Google Desktop OAuth client secret, which stays out of the source:
-/// the `google-oauth-client-secret` option, else FX_GOOGLE_OAUTH_CLIENT_SECRET
-/// (release workflows set it), else the git-ignored
-/// `.google-oauth-client-secret` file for hand builds. Empty when none is
-/// set; plan sign-in then says the build has no Google client secret.
-fn readGoogleOAuthClientSecret(b: *std.Build) []const u8 {
-    const value = b.option(
-        []const u8,
-        "google-oauth-client-secret",
-        "fx's Google Desktop OAuth client secret, for Google AI Ultra plan sign-in",
-    ) orelse b.graph.environ_map.get("FX_GOOGLE_OAUTH_CLIENT_SECRET") orelse readGoogleOAuthClientSecretFile(b);
-    return std.mem.trim(u8, value, " \t\r\n");
-}
-
-fn readGoogleOAuthClientSecretFile(b: *std.Build) []const u8 {
-    const path = b.pathJoin(&.{ b.root.sub_path, ".google-oauth-client-secret" });
-    return b.root.root_dir.handle.readFileAlloc(b.graph.io, path, b.allocator, .limited(4096)) catch |err| switch (err) {
-        error.FileNotFound => "",
-        else => std.debug.panic("could not read .google-oauth-client-secret: {t}", .{err}),
-    };
 }
 
 const fuzz_registry_path = "tests/fuzz/targets.json";

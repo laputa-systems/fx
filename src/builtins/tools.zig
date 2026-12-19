@@ -1,5 +1,4 @@
 const std = @import("std");
-const fleet_profile = @import("../core/config/fleet_profile.zig");
 const builtin = @import("builtin");
 const builtin_gateway = @import("gateway.zig");
 const model_tool_schema = @import("../core/tooling/model_tool_schema.zig");
@@ -495,7 +494,6 @@ fn writeWebSearchGatewayAdvertisement(
     alloc: Allocator,
     writer: *std.Io.Writer,
 ) tool_dispatch.ProviderAdvertisementError!void {
-    if (comptime fleet_profile.enabled) return;
     const policy = builtin_gateway.default_web_search_policy;
     const provider_tools = try builtin_gateway.providerToolsJson(alloc, .{
         .backend = try builtin_gateway.selectedWebSearchBackend(),
@@ -1343,12 +1341,9 @@ test "built-in web_search owns its Gateway provider advertisement" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     try write_advertisement(std.testing.allocator, &out.writer);
-    const json = try out.toOwnedSlice();
-    defer std.testing.allocator.free(json);
-
     try std.testing.expectEqualStrings(
         "{\"type\":\"provider\",\"id\":\"gateway.exa_search\",\"name\":\"exa_search\",\"args\":{\"numResults\":10,\"contents\":{\"highlights\":true}}}",
-        json,
+        out.written(),
     );
 }
 

@@ -21895,14 +21895,21 @@ describe("acp: model-independent", () => {
     TIMEOUT,
   );
 
-  test(
-    "ACP keeps valid skills when a malformed neighbor is diagnosed",
+  for (const notices of [false, true]) test(
+    `ACP keeps skill discovery warnings out of chat ${notices ? "with" : "without"} client notices`,
     async () => {
-      const root = createIsolatedRoot("fx-acp-skill-diagnostics-");
-      const tracePath = join(root.root, "trace.log");
-      const validDirectory = join(root.workspace, ".agents", "skills", "acp-valid-skill");
+      const reply = "ACP skill diagnostic probe complete";
+      const fixture = createConfiguredProviderFixture(body => configuredCompletion(body.model, reply));
+      Object.assign(fixture.settings, {
+        provider: "omlx",
+        providers: { omlx: fixture.settings.providers.local },
+        models: { omlx: "local-model" },
+        session_titles: false,
+      });
+      const tracePath = join(fixture.home, "trace.log");
+      const validDirectory = join(fixture.workspace, ".agents", "skills", "acp-valid-skill");
       const malformedDirectory = join(
-        root.workspace,
+        fixture.workspace,
         ".agents",
         "skills",
         "acp-malformed-neighbor",
@@ -21919,74 +21926,53 @@ describe("acp: model-independent", () => {
         join(malformedDirectory, "SKILL.md"),
         `---\nname: acp-malformed-neighbor\nname: duplicate-acp-name\n---\n\n${malformedBody}\n`,
       );
-      const gateway = startFakeGateway([
-        finalText("ACP skill diagnostic probe complete"),
-      ]);
       try {
+        fixture.save();
         client = await AcpClient.create({
-          cwd: root.workspace,
+          cwd: fixture.workspace,
           env: {
-            ...fakeGatewayEnv(root, gateway),
+            ...fixture.env,
+            AI_GATEWAY_API_KEY: undefined,
+            FX_GATEWAY_CHAT_URL: undefined,
+            FX_GATEWAY_BASE_URL: undefined,
             FX_TRACE_LOG: tracePath,
             FX_TRACE_SCOPES: "skill,skills,acp,config",
           },
         });
-        await startAutoSession(client);
-        const result = await runPrompt(
-          client,
-          "Run the ACP skill discovery diagnostic probe.",
-          TIMEOUT,
-        );
-
-        expect(result.promptResult.error).toBeUndefined();
-        expect(result.promptResult.result.stopReason).toBe("end_turn");
-        expect(gateway.requests).toHaveLength(1);
-        const request = acpGatewayRequest(gateway.requests[0]!.body);
-        const available = acpTaggedBlock(
-          gateway.requests[0]!.body,
-          "toolbox",
-        );
-        const promptText = request.prompt
-          .map((message) => acpContentText(message.content))
+        await startNoticeSession(client, fixture.workspace, notices ? { session: { notices: {} } } : {});
+        const turn = await noticeTurn(client, "Run the ACP skill discovery diagnostic probe.");
+        expect(turn.stopReason).toBe("end_turn");
+        expect(fixture.requests.map(request => request.path)).toEqual(["/v1/chat/completions"]);
+        const request = fixture.requests[0]!.body;
+        const promptText = request.messages
+          .map((message: { content: unknown }) => acpContentText(message.content))
           .join("\n");
+        const available = /<toolbox>[\s\S]*?<\/toolbox>/.exec(promptText)?.[0];
+        expect(available).toBeDefined();
         expect(promptText).toContain(
           '<skill_discovery_warning skipped_candidate_count="1" incomplete_root_count="0" missing_from_incomplete_roots="0" />',
         );
-        expect(acpSkillOpenKeys(gateway.requests[0]!.body, "acp-valid-skill")).toEqual(["acp-valid-skill"]);
+        expect(available).toMatch(/^- acp-valid-skill(?:: |$)/m);
         expect(available).not.toContain("acp-malformed-neighbor");
         expect(available).not.toContain(malformedBody);
 
-        expect(request.tools.find((tool) => tool.name === "skill")).toBeUndefined();
-        const toolboxSchema = request.tools.find((tool) => tool.name === "toolbox");
-        expect(toolboxSchema?.inputSchema.type).toBe("object");
-        expect(toolboxSchema?.inputSchema.properties.open.type).toBe("string");
-        expect(toolboxSchema?.inputSchema.properties.resource.type).toBe("string");
-
-        const diagnosticNotices = result.messages.filter((message: any) =>
-          message.method === "session/update" &&
-          message.params?.update?.sessionUpdate === "agent_message_chunk" &&
-          message.params.update.content?.text?.includes("skill discovery warning:")
-        );
-        expect(diagnosticNotices).toHaveLength(1);
-        expect(diagnosticNotices[0].params.update.content.text).toContain(
-          malformedDirectory,
-        );
-        expect(diagnosticNotices[0].params.update.content.text).toContain(
-          "metadata is invalid (duplicate_recognized_key)",
-        );
-        expect(diagnosticNotices[0].params.update.content.text).not.toContain(
-          malformedBody,
-        );
+        const tools: Array<{ function: { name: string; parameters?: { type: string; properties: Record<string, { type: string }> } } }> = request.tools;
+        expect(tools.find(tool => tool.function.name === "skill")).toBeUndefined();
+        const toolboxSchema = tools.find(tool => tool.function.name === "toolbox")?.function.parameters;
+        expect(toolboxSchema?.type).toBe("object");
+        expect(toolboxSchema?.properties.open.type).toBe("string");
+        expect(toolboxSchema?.properties.resource.type).toBe("string");
 
         const trace = readFileSync(tracePath, "utf8");
         expect(trace).toContain(malformedDirectory);
         expect(trace).toContain("cause=duplicate_recognized_key");
         expect(trace).not.toContain(malformedBody);
+        expect(turn.messages.map(message => message.text).join("")).toBe(reply);
+        expect(turn.notices).toEqual([]);
         expect(client.stderr).toBe("");
       } finally {
         await client?.close();
-        gateway.stop();
-        rmSync(root.root, { recursive: true, force: true });
+        fixture.close();
       }
     },
     TIMEOUT,

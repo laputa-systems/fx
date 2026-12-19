@@ -591,7 +591,7 @@ test "the trace names the provider of a finished and a failed call" {
     try std.testing.expectEqual(@as(usize, 2), network_metrics.snapshot(&calls));
     for (calls) |call| {
         try std.testing.expectEqualStrings("google", call.providerName());
-        try std.testing.expectEqual(network_metrics.NetworkCallKind.gateway, call.kind);
+        try std.testing.expectEqual(network_metrics.NetworkCallKind.provider, call.kind);
     }
     try std.testing.expect(calls[1].isError());
     // A call that ended in an error got no reply, so it reported no usage.

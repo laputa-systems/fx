@@ -538,11 +538,6 @@ pub fn Bindings(comptime App: type) type {
                     if (agent.session_persistence.v2 != null) agentMarkTurnYielded else null
                 else
                     null,
-                // Only a host that upgrades itself restarts, so only it holds a turn.
-                .hold_for_restart = if (comptime agents.hasAgentField(App, "session_persistence") and runtime_profile.allows(App, .auto_upgrade))
-                    if (agent.session_persistence.v2 != null) agentHoldForRestart else null
-                else
-                    null,
                 .propagate_grant = agentPropagateGrant,
                 .push_event = agentPushEvent,
                 .push_text = agentPushText,
@@ -599,6 +594,7 @@ pub fn Bindings(comptime App: type) type {
                 .record_tool_call_failed = agentRecordToolCallFailed,
                 .note_steering_replaced_request = agentNoteSteeringReplacedRequest,
                 .report_usage = agentReportUsage,
+                .report_latest_model_usage = agentReportLatestModelUsage,
                 .report_inner_tool_usage = agentReportInnerToolUsage,
                 .diff_marker_styles = .{
                     .added = ui_render.diff_added_marker_style,
@@ -1518,11 +1514,6 @@ pub fn Bindings(comptime App: type) type {
             try app_session_runtime.Runtime(App).markTurnYielded(agent);
         }
 
-        fn agentHoldForRestart(ctx: *anyopaque) agent_runtime.AgentRuntimeDeps.RestartHoldEnd {
-            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
-            return agent.worker.holdForRestart();
-        }
-
         fn agentStartWorkspaceCapture(ctx: *anyopaque, fresh: bool, step: agent_runtime.AgentRuntimeDeps.WorkspaceCaptureStep) void {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             app_session_runtime.Runtime(App).startWorkspaceCapture(appOf(agent), agent, fresh, step);
@@ -1846,6 +1837,14 @@ pub fn Bindings(comptime App: type) type {
             if (usage.output_tokens) |output| agents.storeTotal(&agent.total_output_tokens, output);
         }
 
+        fn agentReportLatestModelUsage(ctx: *anyopaque, usage: types.Usage) void {
+            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
+            if (comptime agents.hasAgentField(App, "latest_cache_hit_encoded")) {
+                const encoded: u64 = if (usage.cacheHitTenths()) |hit| @as(u64, hit) + 1 else 0;
+                agents.storeTotal(&agent.latest_cache_hit_encoded, encoded);
+            }
+        }
+
         fn agentReportInnerToolUsage(ctx: *anyopaque, tool_name: []const u8, usage: types.ToolUsage) void {
             if (!std.mem.eql(u8, tool_name, "web_search") and
                 !tool_presentation.isProviderSearchAlias(tool_name)) return;
@@ -2111,6 +2110,8 @@ pub fn Bindings(comptime App: type) type {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
             try app_session_runtime.Runtime(App).commitContextCompaction(app, agent, value.summary, value.active_prefix, value.retained_from);
+            // A pre-compaction prompt size is no longer current context.
+            agents.storeTotal(&agent.total_input_tokens, 0);
         }
 
         fn workerBridgeAppendHistoryTurn(ctx: *anyopaque, finished: types.FinishedPrompt) !app_worker_runtime.HistoryDelivery {
@@ -2484,19 +2485,19 @@ fn configuredRepairNote(alloc: std.mem.Allocator, definition: ?*const configured
 
 test "a custom connection's auth-failure label names its mod, or settings.json, by where the connection came from" {
     const alloc = std.testing.allocator;
-    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"vault\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
+    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
     defer mod_parsed.deinit();
     var mod_registry = try configured_provider.Registry.parse_located_for_mod(alloc, mod_parsed.value, null, .{ .name = "demo-kit", .dir = "/Users/example/mods/demo-kit" });
     defer mod_registry.deinit(alloc);
-    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"vault\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
+    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
     defer settings_parsed.deinit();
     var settings_registry = try configured_provider.Registry.parse_located(alloc, settings_parsed.value, null);
     defer settings_registry.deinit(alloc);
 
-    const from_mod = try configuredRepairNote(alloc, mod_registry.get("vault"));
+    const from_mod = try configuredRepairNote(alloc, mod_registry.get("omlx"));
     defer alloc.free(from_mod);
     try std.testing.expectEqualStrings("Check the connection's auth in mod demo-kit.", from_mod);
-    const from_settings = try configuredRepairNote(alloc, settings_registry.get("vault"));
+    const from_settings = try configuredRepairNote(alloc, settings_registry.get("omlx"));
     defer alloc.free(from_settings);
     try std.testing.expectEqualStrings("Check the connection's auth in ~/.fx/settings.json.", from_settings);
     const unknown = try configuredRepairNote(alloc, null);
@@ -3817,32 +3818,6 @@ test "worker bridge model picker callback stays out of a card's model picker" {
     // The open picker keeps its query, and the draft it set aside stays.
     try std.testing.expectEqualStrings("/model pro", app.input_runtime.edit_state.input.items);
     try std.testing.expectEqualStrings("typed draft", app.input_runtime.model_picker_draft.?.draft.edit.input.items);
-}
-
-test "B1829 T5: workerBridgeOpenModelPicker closes /usage, clears query, and restores usage_draft into model_picker_draft" {
-    const current_model = "anthropic/claude-opus-4.8";
-    const completions = [_][]const u8{
-        "provider/model-0",
-        current_model,
-    };
-    var app = FakeApp.init(std.testing.allocator);
-    defer app.deinit();
-    app.model_completion_values = &completions;
-    try app.selected_model.appendSlice(app.alloc, current_model);
-
-    try app.input_runtime.textReplacementState().replace(app.alloc, "keep my draft");
-    app.input_runtime.stashUsageDraft();
-    app.input_runtime.usage_menu.active = true;
-    try app.input_runtime.textReplacementState().replace(app.alloc, "op");
-    const deps = Bindings(FakeApp).workerEventHandlers((&app).agent());
-
-    try deps.open_model_picker(deps.ctx);
-
-    try std.testing.expect(!app.input_runtime.usage_menu.active);
-    try std.testing.expect(app.input_runtime.usage_draft == null);
-    try std.testing.expect(app.input_runtime.modelPickerHoldingDraft() == .agent_choice);
-    try std.testing.expectEqualStrings("keep my draft", app.input_runtime.model_picker_draft.?.draft.edit.input.items);
-    try std.testing.expectEqualStrings("/model ", app.input_runtime.edit_state.input.items);
 }
 
 test "workerBridgeAppendText enqueues text without producer-owned gap mutation" {

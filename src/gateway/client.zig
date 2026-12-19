@@ -435,50 +435,16 @@ pub fn fetchUsageGetThroughHost(
 
 /// The headers a usage GET sends besides `authorization`: the AI Gateway
 /// team, or the provider account. Borrows from the arguments.
-fn usageExtraHeaders(buf: *[4]std.http.Header, gateway_team: ?[]const u8, account: UsageAccount) []const std.http.Header {
-    if (comptime fleet_profile.enabled) return buf[0..0];
-    var count = gatewayModelCatalogExtraHeaders(buf, gateway_team).len;
-    switch (account) {
-        .none => {},
-        .chatgpt => |id| {
-            buf[count] = .{ .name = "chatgpt-account-id", .value = id };
-            buf[count + 1] = .{ .name = "originator", .value = "fx" };
-            count += 2;
-        },
-        // The proxy reads a subscription token only with the Grok CLI's
-        // token-auth marker, the same one fx's Grok requests send.
-        .grok => |id| {
-            buf[count] = .{ .name = "X-XAI-Token-Auth", .value = comptime fleet_profile.neutralizeText("xai-grok-cli") };
-            buf[count + 1] = .{ .name = "x-userid", .value = id };
-            buf[count + 2] = .{ .name = comptime fleet_profile.neutralizeText("x-grok-client-identifier"), .value = "fx" };
-            count += 3;
-        },
-    }
-    return buf[0..count];
+fn usageExtraHeaders(buf: *[4]std.http.Header, gateway_team: ?[]const u8, _: UsageAccount) []const std.http.Header {
+    return gatewayModelCatalogExtraHeaders(buf, gateway_team);
 }
 
-test "usage GETs send the team or provider account headers, whichever transport carries them" {
+test "usage GETs send the selected AI Gateway team" {
     var buf: [4]std.http.Header = undefined;
     try std.testing.expectEqual(@as(usize, 0), usageExtraHeaders(&buf, null, .none).len);
-    try std.testing.expectEqual(@as(usize, 0), usageExtraHeaders(&buf, "", .none).len);
-
-    const team = usageExtraHeaders(&buf, "team_example", .none);
-    try std.testing.expectEqual(@as(usize, 1), team.len);
-    try std.testing.expectEqualStrings(vercel_ai_gateway_team_header, team[0].name);
-    try std.testing.expectEqualStrings("team_example", team[0].value);
-
-    const chatgpt = usageExtraHeaders(&buf, null, .{ .chatgpt = "account-example" });
-    try std.testing.expectEqual(@as(usize, 2), chatgpt.len);
-    try std.testing.expectEqualStrings("chatgpt-account-id", chatgpt[0].name);
-    try std.testing.expectEqualStrings("account-example", chatgpt[0].value);
-    try std.testing.expectEqualStrings("originator", chatgpt[1].name);
-
-    const grok = usageExtraHeaders(&buf, null, .{ .grok = "user-example" });
-    try std.testing.expectEqual(@as(usize, 3), grok.len);
-    try std.testing.expectEqualStrings("X-XAI-Token-Auth", grok[0].name);
-    try std.testing.expectEqualStrings("x-userid", grok[1].name);
-    try std.testing.expectEqualStrings("user-example", grok[1].value);
-    try std.testing.expectEqualStrings("x-grok-client-identifier", grok[2].name);
+    const headers = usageExtraHeaders(&buf, "team_1", .none);
+    try std.testing.expectEqual(@as(usize, 1), headers.len);
+    try std.testing.expectEqualStrings("team_1", headerValue(headers, vercel_ai_gateway_team_header).?);
 }
 
 const UsageGetOperation = struct {
@@ -2793,7 +2759,6 @@ pub fn agentTraceHeaders(
 }
 
 fn gatewayModelCatalogExtraHeaders(buf: []std.http.Header, team: ?[]const u8) []const std.http.Header {
-    if (comptime fleet_profile.enabled) return buf[0..0];
     std.debug.assert(buf.len >= 1);
     var len: usize = 0;
     if (team) |gateway_team| {
@@ -5062,12 +5027,12 @@ const transient_provider_error_codes = [_][]const u8{
     "provider_unavailable",
     "no_available_providers",
     "service_unavailable",
-    if (fleet_profile.enabled) "bad_route" else "bad_gateway",
+    "bad_gateway",
     "overloaded",
     "overloaded_error",
     "timeout_error",
-    if (fleet_profile.enabled) "route_timeout" else "gateway_timeout",
-    if (fleet_profile.enabled) "route_stream_terminated" else "gateway_stream_terminated",
+    "gateway_timeout",
+    "gateway_stream_terminated",
 };
 
 const rate_limit_error_codes = [_][]const u8{

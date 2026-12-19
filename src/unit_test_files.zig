@@ -32,7 +32,6 @@ test {
     _ = @import("builtins/hooks/notifications.zig");
     _ = @import("builtins/mcp.zig");
     _ = @import("builtins/modes.zig");
-    _ = @import("builtins/providers.zig");
     _ = @import("builtins/shell_projection.zig");
     _ = @import("builtins/skills.zig");
     _ = @import("builtins/tools.zig");
@@ -54,7 +53,6 @@ test {
     _ = @import("core/agent/runtime/closer.zig");
     _ = @import("core/agent/runtime/compaction_note.zig");
     _ = @import("core/agent/runtime/config.zig");
-    _ = @import("core/agent/runtime/credential_renewal.zig");
     _ = @import("core/agent/runtime/deps.zig");
     _ = @import("core/agent/runtime/effort_anchor.zig");
     _ = @import("core/agent/runtime/execution_memory.zig");
@@ -130,7 +128,6 @@ test {
     _ = @import("core/app/app_theme_preview_runtime.zig");
     _ = @import("core/app/app_theme_runtime.zig");
     _ = @import("core/app/app_trace_job_runtime.zig");
-    _ = @import("core/app/app_upgrade_runtime.zig");
     _ = @import("core/app/app_worker_runtime.zig");
     _ = @import("core/app/app_workspace_runtime.zig");
     _ = @import("core/app/authoritative_start_test_controls.zig");
@@ -151,7 +148,6 @@ test {
     _ = @import("core/app/provider_picker_runtime.zig");
     _ = @import("core/app/provider_runtime.zig");
     _ = @import("core/app/terminal_clipboard_runtime.zig");
-    _ = @import("core/app/token_pass_runtime.zig");
     _ = @import("core/app/trace_report.zig");
     _ = @import("core/app/usage_host.zig");
     _ = @import("core/auth/api_key_validator.zig");
@@ -188,7 +184,6 @@ test {
     _ = @import("core/auth/secret.zig");
     _ = @import("core/auth/session_presence.zig");
     _ = @import("core/auth/sign_in_trace.zig");
-    _ = @import("core/auth/startup_credential_read.zig");
     _ = @import("core/auth/store.zig");
     _ = @import("core/auth/subscription_logout.zig");
     _ = @import("core/auth/subscription_session.zig");
@@ -298,6 +293,7 @@ test {
     _ = @import("core/hooks_host/trust.zig");
     _ = @import("core/hosts/host.zig");
     _ = @import("core/hosts/native.zig");
+    _ = @import("core/hosts/native_external_editor.zig");
     _ = @import("core/hosts/native_keychain.zig");
     _ = @import("core/hosts/native_keychain_reply_tests.zig");
     _ = @import("core/hosts/native_secret_store.zig");
@@ -604,6 +600,7 @@ test {
     _ = @import("core/shared/sort_utils.zig");
     _ = @import("core/shared/terminal_env.zig");
     _ = @import("core/shared/terminal_hangup.zig");
+    _ = @import("core/shared/test_providers.zig");
     _ = @import("core/shared/test_pty.zig");
     _ = @import("core/shared/testing_allocator.zig");
     _ = @import("core/shared/testing_close_hold.zig");
@@ -719,11 +716,6 @@ test {
     _ = @import("core/tooling/web_search_contract.zig");
     _ = @import("core/tooling/web_search_policy.zig");
     _ = @import("core/tooling/web_search_runtime.zig");
-    _ = @import("core/upgrade/auto_upgrade.zig");
-    _ = @import("core/upgrade/update_notes.zig");
-    _ = @import("core/upgrade/update_target.zig");
-    _ = @import("core/upgrade/upgrade_helpers.zig");
-    _ = @import("core/upgrade/upgrade_runtime.zig");
     _ = @import("core/wait/wait.zig");
     _ = @import("core/workspace/auto_review_metrics.zig");
     _ = @import("core/workspace/capture_retention.zig");
@@ -962,7 +954,6 @@ test {
     _ = @import("ui/transcript/transcript_window_runtime_tests.zig");
     _ = @import("ui/transcript/transcript_window_shell.zig");
     _ = @import("ui/transcript/viewport_runtime.zig");
-    _ = @import("usage/accounts.zig");
     _ = @import("usage/cache.zig");
     _ = @import("usage/codex.zig");
     _ = @import("usage/google.zig");

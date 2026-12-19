@@ -40,7 +40,6 @@
 //! ## Records
 //!
 //! - `fx_trace`: `format_version` (1), `fx_version`, `git_commit`,
-//!   `update_channel` (`stable` or `dev`, the build's update channel),
 //!   `written_at`, and `notice`, the privacy warning.
 //! - `fatal_error`: only in a crash report, right after the header: `error`,
 //!   the error's name, `message`, the same plain words fx shows, and `at`, the
@@ -55,7 +54,7 @@
 //! - `current_state`: `session_id`, `session_dir`, `agent_step_limit`,
 //!   `effort`, `input_tokens`, `output_tokens`, `web_search_requests`,
 //!   `instances` (the number of open instances, each a chat); `auth`
-//!   {`source`, `refreshable`, `gateway_team`}; `process` {`pid`, `open_fds`,
+//!   {`source`}; `process` {`pid`, `open_fds`,
 //!   and `memory` {`pid`, `ppid`, `rss_kib`, `vsz_kib`, `elapsed`, `stat`}, or
 //!   `memory_lines` with the `ps` output when it has another shape; `ps` gets
 //!   2 seconds. A crash report writes `memory` as {`status`: `unavailable`}
@@ -91,8 +90,7 @@
 //!   `name`, `variable`, `error` (masked), `reason`, for `needs_login` only:
 //!   the newest reason in the `mcp_sign_in_event` records, left out when none
 //!   is kept}; `model_catalog` {`event`,
-//!   `detail`}, for the newest 3 failures; `sign_in` {`at`, `event`,
-//!   `detail`}, for the newest 3 failed `sign_in_event` records;
+//!   `detail`}, for the newest 3 failures;
 //!   `worker_unavailable` {`reason`: `lock_busy`}, in place of `active_turn`
 //!   while another thread held the worker lock.
 //! - `in_flight_calls`: `count`, the model requests and tool calls that have
@@ -244,49 +242,6 @@
 //!   session. Then a `failed_model_catalog_event` per kept failure, oldest
 //!   first, with the `model_catalog_event` fields and the same `sequence`;
 //!   the `model_catalog` problems come from these.
-//! - `sign_in`: `events`, the events the bounded ring holds, at most 32;
-//!   `session_events`, every event this session; `kept_failures`, the failed
-//!   events kept apart from the ring, at most 32, which later successful
-//!   events never push out (a newer failure replaces the oldest);
-//!   `session_failures`, every failed event this session. Then a
-//!   `sign_in_event` per retained event, oldest first: `at`, `sequence`,
-//!   `event`, `failed`, `detail`, and `truncated`, whether the detail was cut
-//!   when recorded. Then a `failed_sign_in_event` per kept failure, oldest
-//!   first, with the same fields and `sequence`. `event` is `lock_wait`, a
-//!   wait for the fx login's `auth.lock` that every fx process sharing the
-//!   login takes (`outcome` `taken`, `given_up`, or the name of another lock
-//!   error, `waited_ms`, and for a failure `limit_ms`);
-//!   `refresh`, one refresh of the saved fx login (`mode`, then `outcome`
-//!   `rotated` or `saved_login_used` with `saved_expired` and `ms`,
-//!   `failed` with the `step` and `err` where it stopped and `ms`, or
-//!   `no_saved_login` with only the `step`, `lock` or `load`, that found no
-//!   login); `issuer`, its request to the issuer (`outcome` `rotated` with
-//!   `ms`, or `failed` with the `step` and `err` where it stopped, `ms`, and
-//!   `login_deleted`, whether fx deleted the saved login after the request
-//!   failed); `team_list`, a loaded team list (`outcome` `loaded`, `teams`,
-//!   `pages`, and `limited`, the teams it marks limited); `team_check`, a
-//!   team fx cannot use as it is (`team`, its row in the list counted from 1,
-//!   then `outcome` `refused`, `busy`, `needs_sso`, or `needs_sign_in`, with
-//!   `reason`, `http_status`, and `tries`; or `outcome` `time_limit` with
-//!   `limit_ms` and `unchecked`, the teams still unanswered when the checks
-//!   stopped); `team_sso`, a team's own
-//!   sign-in, such as its SAML single sign-on (`outcome` `opened`,
-//!   `signed_in` with the `plan`, `selected`, `revoke_failed`, `cancelled`,
-//!   or `failed` with `err`); `sign_in_start`, a sign-in the person asked
-//!   to open that fx refused (`outcome` `refused`, `provider`, and `reason`:
-//!   `prompt_waits` while a prompt that passed its credential check or is
-//!   queued waits to start, `work_active` while work runs or is queued, or
-//!   `preparation` while a provider's preparation runs); or `prompt`, a prompt that stopped for its
-//!   credential or went on after a sign-in (`outcome`, then `screen` `main` or `subagent`:
-//!   `credential_failed` with `source`, `reason`, `retryable`, `err`, and
-//!   `notice` `shown` or `not_shown`, but no `turn_id`; `waits_for_sign_in`
-//!   with `turn_id`, when fx holds the prompt for a sign-in after a failed
-//!   credential or a failed or cancelled provider or team preparation; or
-//!   `resumed` with `turn_id` and `trigger`: `auth_completion` after a
-//!   sign-in, `submit` when Enter found the credential current, or `retry`
-//!   when Enter started a new refresh). A `detail` holds only these names,
-//!   counts, and durations, never a token or an account. Sign-in events are
-//!   recorded even when `FX_TRACE` is off.
 //! - `tool_calls`: `retained`, `outcomes` {`succeeded`, `rejected`,
 //!   `command_failed`, `tool_failed`, `runtime_failed`}, `total_ms`, `session`
 //!   {`calls`, `outcomes`, `total_ms`}, `complete` (false for a resumed
@@ -517,7 +472,6 @@ const os_error_problems_shown: usize = 3;
 const tool_problems_shown: usize = 5;
 const compaction_problems_shown: usize = 3;
 const model_catalog_problems_shown: usize = 3;
-const sign_in_problems_shown: usize = 3;
 const output_limit_problems_shown: usize = 5;
 const trace_tail_bytes: usize = 6 * 1024;
 const trace_max_lines: usize = 80;
@@ -1166,7 +1120,6 @@ fn takeSnapshot(alloc: std.mem.Allocator, app: anytype, fatal: ?anyerror) !Snaps
     try writeSubagents(r, app, if (fatal == null) .read_when_free else .skip, chat);
     try writeNetwork(r, chat, scope.restored != null);
     try writeModelCatalog(r, app);
-    try writeSignIn(r);
     try writeToolCalls(r, history, shell_view, chat, scope.restored != null);
     try writePermissions(r, permission_grants);
     try writeAutoReviews(r, chat);
@@ -1328,7 +1281,6 @@ fn writeHeader(r: *Records, fx_version: []const u8, now_ms: i64) !void {
         .format_version = u64Val(format_version),
         .fx_version = fx_version,
         .git_commit = textVal(build_options.git_commit),
-        .update_channel = textVal(build_options.update_channel),
         .written_at = timeMs(now_ms),
         .notice = textVal(notice_text),
     });
@@ -1519,19 +1471,7 @@ fn writeAuthState(r: *Records, app: anytype) !void {
     const App = @TypeOf(app.*);
     if (comptime !@hasField(App, "auth")) return;
     const auth_view = app.auth.view();
-    if (comptime fleet_profile.enabled) {
-        try r.writeObject("auth", .{
-            .source = auth_view.activeSourceLabel(),
-            .refreshable = auth_view.refreshable,
-            .provider_team = auth_view.gatewayTeamStatus().label(),
-        });
-    } else {
-        try r.writeObject("auth", .{
-            .source = auth_view.activeSourceLabel(),
-            .refreshable = auth_view.refreshable,
-            .gateway_team = auth_view.gatewayTeamStatus().label(),
-        });
-    }
+    try r.writeObject("auth", .{ .source = auth_view.activeSourceLabel() });
 }
 
 /// Writes the `process` object on its own, for the place a snapshot left in
@@ -1650,7 +1590,6 @@ noinline fn writeProblems(r: *Records, app: anytype, mcp: anytype, chat: u64) !v
     try writeCompactionProblems(p, chat);
     try writeMcpHostProblems(p, app, mcp);
     try writeModelCatalogProblems(p);
-    try writeSignInProblems(p);
     try writeOutputLimitProblems(p, chat);
 
     try r.writeRecord("problems", .{ .count = p.count });
@@ -1852,24 +1791,6 @@ fn writeModelCatalogProblems(p: *Records) !void {
         const event = &events[index];
         reported += 1;
         try p.writeProblem("model_catalog", .{
-            .event = event.name(),
-            .detail = optText(event.detail()),
-        });
-    }
-}
-
-/// The newest failed sign-in events: a refresh, an issuer request, or an
-/// `auth.lock` wait that failed, or a prompt that waits for a sign-in. They
-/// come from the kept failures, so later sign-in events never remove them.
-fn writeSignInProblems(p: *Records) !void {
-    var events: [diagnostics.failed_sign_in_event_capacity]diagnostics.SignInEvent = undefined;
-    const count = diagnostics.snapshotFailedSignInEvents(&events);
-    var index = count;
-    while (index > count -| sign_in_problems_shown) {
-        index -= 1;
-        const event = &events[index];
-        try p.writeProblem("sign_in", .{
-            .at = timeMs(event.timestamp_ms),
             .event = event.name(),
             .detail = optText(event.detail()),
         });
@@ -2539,17 +2460,10 @@ noinline fn writeNetworkCallFields(r: *Records, call: *const diagnostics.Network
         .served_by = optText(call.servedBy()),
         .effort = optText(call.effort()),
     });
-    if (comptime fleet_profile.enabled) {
-        try r.writeFields(.{
-            .provider_error = optMasked(call.gatewayErrorMessage()),
-            .provider_schema = optMasked(call.gatewaySchemaDiagnostic()),
-        });
-    } else {
-        try r.writeFields(.{
-            .gateway_error = optMasked(call.gatewayErrorMessage()),
-            .gateway_schema = optMasked(call.gatewaySchemaDiagnostic()),
-        });
-    }
+    try r.writeFields(.{
+        .provider_error = optMasked(call.gatewayErrorMessage()),
+        .provider_schema = optMasked(call.gatewaySchemaDiagnostic()),
+    });
     try r.writeFields(.{
         .request_shape = optMasked(call.gatewayRequestShape()),
     });
@@ -2735,34 +2649,6 @@ fn writeModelCatalog(r: *Records, app: anytype) !void {
     }
 }
 
-/// The always-on sign-in events and the failed ones kept apart from them, so
-/// a shared trace shows why a prompt waited for a sign-in without FX_TRACE.
-fn writeSignIn(r: *Records) !void {
-    var events: [diagnostics.sign_in_ring_capacity]diagnostics.SignInEvent = undefined;
-    const count = diagnostics.snapshotSignInEvents(&events);
-    const kept = try r.arena.alloc(diagnostics.SignInEvent, diagnostics.failed_sign_in_event_capacity);
-    const kept_count = diagnostics.snapshotFailedSignInEvents(kept);
-
-    try r.writeRecord("sign_in", .{
-        .events = count,
-        // Read after the snapshots, so neither is ever less than what they hold.
-        .session_events = diagnostics.signInEventCount(),
-        .kept_failures = kept_count,
-        .session_failures = diagnostics.signInFailureCount(),
-    });
-
-    for (events[0..count]) |*event| {
-        try r.begin("sign_in_event");
-        try writeSignInEventFields(r, event);
-        try r.end();
-    }
-    for (kept[0..kept_count]) |*event| {
-        try r.begin("failed_sign_in_event");
-        try writeSignInEventFields(r, event);
-        try r.end();
-    }
-}
-
 noinline fn writeTraceEventFields(
     r: *Records,
     timestamp_ms: i64,
@@ -2780,10 +2666,6 @@ noinline fn writeTraceEventFields(
         .detail = optText(detail),
         .truncated = truncated,
     });
-}
-
-fn writeSignInEventFields(r: *Records, event: *const diagnostics.SignInEvent) !void {
-    try writeTraceEventFields(r, event.timestamp_ms, event.sequence, event.name(), event.failed, event.detail(), event.truncated);
 }
 
 fn writeModelCatalogEventFields(r: *Records, event: *const diagnostics.ModelCatalogEvent) !void {
@@ -3377,23 +3259,13 @@ noinline fn writeAutoReviewFields(r: *Records, review: *const diagnostics.AutoRe
     if (attempts.len > 0) {
         try r.beginArray("attempts");
         for (attempts) |*attempt| {
-            if (comptime fleet_profile.enabled) {
-                try r.writeItem(.{
-                    .result = fleet_profile.tagName(attempt.result),
-                    .elapsed_ms = attempt.elapsed_ms,
-                    .@"error" = optText(attempt.errorName()),
-                    .http_status = nzU64(attempt.http_status),
-                    .provider_reason = optMasked(attempt.gatewayReason()),
-                });
-            } else {
-                try r.writeItem(.{
-                    .result = fleet_profile.tagName(attempt.result),
-                    .elapsed_ms = attempt.elapsed_ms,
-                    .@"error" = optText(attempt.errorName()),
-                    .http_status = nzU64(attempt.http_status),
-                    .gateway_reason = optMasked(attempt.gatewayReason()),
-                });
-            }
+            try r.writeItem(.{
+                .result = fleet_profile.tagName(attempt.result),
+                .elapsed_ms = attempt.elapsed_ms,
+                .@"error" = optText(attempt.errorName()),
+                .http_status = nzU64(attempt.http_status),
+                .provider_reason = optMasked(attempt.gatewayReason()),
+            });
         }
         try r.endArray();
     }
@@ -4958,15 +4830,6 @@ test "trace header and end records frame the file" {
     const last = trace.records[trace.records.len - 1];
     try std.testing.expectEqualStrings("end", try testString(last, "type"));
     try std.testing.expectEqual(@as(i64, 2), try testInt(last, "records"));
-}
-
-test "trace header names the build's update channel" {
-    const w = try TestWriter.create();
-    defer w.destroy();
-    try writeHeader(&w.records, "9.9.9", 1_700_000_000_123);
-    var trace = try w.trace();
-    defer trace.deinit();
-    try std.testing.expectEqualStrings(build_options.update_channel, try testString(trace.records[0], "update_channel"));
 }
 
 test "network call record writes the generation, served-by, and effort the request sent" {
@@ -6578,56 +6441,6 @@ test "trace failed compaction details keep whole characters past the ring's boun
     }
 }
 
-test "trace sign-in records each lock wait and refresh, and keeps the failures as problems" {
-    const sign_in_trace = @import("../auth/sign_in_trace.zig");
-    diagnostics.resetForTest();
-    defer diagnostics.resetForTest();
-
-    const empty = try TestWriter.create();
-    defer empty.destroy();
-    try writeSignIn(&empty.records);
-    var empty_trace = try empty.trace();
-    defer empty_trace.deinit();
-    const none = try empty_trace.one("sign_in");
-    try std.testing.expectEqual(@as(i64, 0), try testInt(none, "events"));
-    try std.testing.expectEqual(@as(i64, 0), try testInt(none, "kept_failures"));
-
-    sign_in_trace.record(.lock_wait, false, "outcome=taken waited_ms={d}", .{4_200});
-    sign_in_trace.record(.issuer, true, "outcome=failed step=token err={s} ms={d} login_deleted=false", .{ "Timeout", 15_000 });
-    sign_in_trace.record(.refresh, true, "mode=if_needed outcome=failed step=issuer err={s} ms={d}", .{ "Timeout", 19_200 });
-    sign_in_trace.record(.prompt, true, "outcome=waits_for_sign_in screen=subagent turn_id={d}", .{5});
-    // Later events that succeed never push the failures out.
-    for (0..diagnostics.sign_in_ring_capacity) |_| sign_in_trace.record(.lock_wait, false, "outcome=taken waited_ms={d}", .{0});
-
-    const w = try TestWriter.create();
-    defer w.destroy();
-    try writeSignIn(&w.records);
-    try writeSignInProblems(&w.records);
-    var trace = try w.trace();
-    defer trace.deinit();
-    const summary = try trace.one("sign_in");
-    try std.testing.expectEqual(@as(i64, diagnostics.sign_in_ring_capacity), try testInt(summary, "events"));
-    try std.testing.expectEqual(@as(i64, diagnostics.sign_in_ring_capacity + 4), try testInt(summary, "session_events"));
-    try std.testing.expectEqual(@as(i64, 3), try testInt(summary, "kept_failures"));
-    try std.testing.expectEqual(@as(i64, 3), try testInt(summary, "session_failures"));
-    try std.testing.expectEqual(diagnostics.sign_in_ring_capacity, trace.count("sign_in_event"));
-
-    try std.testing.expectEqual(@as(usize, 3), trace.count("failed_sign_in_event"));
-    const issuer = try trace.nth("failed_sign_in_event", 0);
-    try std.testing.expectEqualStrings("issuer", try testString(issuer, "event"));
-    try std.testing.expect(try testBool(issuer, "failed"));
-    try std.testing.expectEqual(@as(i64, 2), try testInt(issuer, "sequence"));
-    try std.testing.expectEqualStrings("outcome=failed step=token err=Timeout ms=15000 login_deleted=false", try testString(issuer, "detail"));
-
-    // Problems list the newest failure first.
-    try std.testing.expectEqual(@as(usize, sign_in_problems_shown), trace.count("problem"));
-    const newest = try trace.nth("problem", 0);
-    try std.testing.expectEqualStrings("sign_in", try testString(newest, "kind"));
-    try std.testing.expectEqualStrings("prompt", try testString(newest, "event"));
-    try std.testing.expectEqualStrings("outcome=waits_for_sign_in screen=subagent turn_id=5", try testString(newest, "detail"));
-    try std.testing.expectEqualStrings("issuer", try testString(try trace.nth("problem", 2), "event"));
-}
-
 test "trace model catalog records events and its problems" {
     diagnostics.resetForTest();
     defer diagnostics.resetForTest();
@@ -6881,13 +6694,13 @@ test "trace auth state keeps missing and loaded status text" {
     try writeAuthState(&missing.records, &app);
     try missing.records.end();
     try std.testing.expectEqualStrings(
-        "{\"type\":\"current_state\",\"auth\":{\"source\":\"missing\",\"refreshable\":false,\"gateway_team\":\"unknown\"}}\n",
+        "{\"type\":\"current_state\",\"auth\":{\"source\":\"missing\"}}\n",
         missing.out.written(),
     );
 
     var credential = credentials.Credential{
         .token = try alloc.dupe(u8, "token"),
-        .source = .fx_login,
+        .source = .configured,
     };
     defer credential.deinit(alloc);
     _ = app.auth.adoptCredential(alloc, &credential);
@@ -6897,7 +6710,7 @@ test "trace auth state keeps missing and loaded status text" {
     try writeAuthState(&loaded.records, &app);
     try loaded.records.end();
     try std.testing.expectEqualStrings(
-        "{\"type\":\"current_state\",\"auth\":{\"source\":\"fx login\",\"refreshable\":true,\"gateway_team\":\"unset\"}}\n",
+        "{\"type\":\"current_state\",\"auth\":{\"source\":\"configured provider\"}}\n",
         loaded.out.written(),
     );
 }
@@ -7997,7 +7810,7 @@ test "trace network calls keep web search counts, stop reasons, and schema diagn
     try std.testing.expectEqual(@as(i64, 34), try testInt(first, "output_tokens"));
     try expectAbsent(first, "provider_stop_reason");
     const second = try trace.nth("network_call", 1);
-    try std.testing.expectEqualStrings("gateway", try testString(second, "kind"));
+    try std.testing.expectEqualStrings("provider", try testString(second, "kind"));
     try std.testing.expectEqualStrings("other", try testString(second, "stop_reason"));
     try std.testing.expectEqualStrings("UNEXPECTED_TOOL_CALL", try testString(second, "provider_stop_reason"));
     try expectAbsent(second, "web_search_requests");
@@ -8021,8 +7834,8 @@ test "trace network calls keep web search counts, stop reasons, and schema diagn
     try std.testing.expectEqual(@as(i64, 91), try testInt(third, "response_bytes"));
     try expectAbsent(third, "input_tokens");
     try expectAbsent(third, "output_tokens");
-    try std.testing.expectEqualStrings("Invalid input", try testString(third, "gateway_error"));
-    try std.testing.expectEqualStrings("path=prompt.0.content expected=string received=array", try testString(third, "gateway_schema"));
+    try std.testing.expectEqualStrings("Invalid input", try testString(third, "provider_error"));
+    try std.testing.expectEqualStrings("path=prompt.0.content expected=string received=array", try testString(third, "provider_schema"));
     try expectStartsWith(try testString(third, "request_shape"), "bytes=123 prompt_count=1 prompt.0 role=system content=array");
 
     const problem = try trace.one("problem");
@@ -8030,7 +7843,7 @@ test "trace network calls keep web search counts, stop reasons, and schema diagn
     const problem_call = try testObject(problem, "call");
     try std.testing.expectEqual(@as(i64, 400), try testInt(problem_call, "status"));
     try std.testing.expectEqualStrings("zai/glm-5.2-fast", try testString(problem_call, "model"));
-    try std.testing.expectEqualStrings("gateway", try testString(problem_call, "kind"));
+    try std.testing.expectEqualStrings("provider", try testString(problem_call, "kind"));
 }
 
 test "trace network names the OS error behind a call that failed as Unexpected" {
@@ -8071,18 +7884,18 @@ test "trace network names the OS error behind a call that failed as Unexpected" 
     try std.testing.expectEqualStrings("EINVAL", try testString(try trace.nth("problem", 1), "errno_name"));
 }
 
-test "trace network calls name their provider and keep the gateway kind" {
+test "trace network calls name their provider and keep the model call kind" {
     diagnostics.resetForTest();
     defer diagnostics.resetForTest();
 
-    var google: diagnostics.NetworkCall = .{ .started_at_ms = 1_000, .status = 403 };
-    google.setModel("gemini-4-hydrogen");
-    google.setProvider("google");
-    diagnostics.recordNetworkCall(google);
-    var gateway: diagnostics.NetworkCall = .{ .started_at_ms = 2_000, .status = 200 };
-    gateway.setModel("zai/glm-5.2-fast");
-    gateway.setProvider("gateway");
-    diagnostics.recordNetworkCall(gateway);
+    var openrouter: diagnostics.NetworkCall = .{ .started_at_ms = 1_000, .status = 403 };
+    openrouter.setModel("gemini-4-hydrogen");
+    openrouter.setProvider("openrouter");
+    diagnostics.recordNetworkCall(openrouter);
+    var omlx: diagnostics.NetworkCall = .{ .started_at_ms = 2_000, .status = 200 };
+    omlx.setModel("zai/glm-5.2-fast");
+    omlx.setProvider("omlx");
+    diagnostics.recordNetworkCall(omlx);
     var search: diagnostics.NetworkCall = .{ .kind = .web_search, .started_at_ms = 3_000, .status = 200 };
     search.setModel("gateway/native-search-worker");
     diagnostics.recordNetworkCall(search);
@@ -8095,18 +7908,18 @@ test "trace network calls name their provider and keep the gateway kind" {
     defer trace.deinit();
 
     const first = try trace.nth("network_call", 0);
-    try std.testing.expectEqualStrings("gateway", try testString(first, "kind"));
-    try std.testing.expectEqualStrings("google", try testString(first, "provider"));
+    try std.testing.expectEqualStrings("provider", try testString(first, "kind"));
+    try std.testing.expectEqualStrings("openrouter", try testString(first, "provider"));
     const second = try trace.nth("network_call", 1);
-    try std.testing.expectEqualStrings("gateway", try testString(second, "kind"));
-    try std.testing.expectEqualStrings("gateway", try testString(second, "provider"));
+    try std.testing.expectEqualStrings("provider", try testString(second, "kind"));
+    try std.testing.expectEqualStrings("omlx", try testString(second, "provider"));
     const third = try trace.nth("network_call", 2);
     try std.testing.expectEqualStrings("web_search", try testString(third, "kind"));
     try expectAbsent(third, "provider");
     // The kept failure and its problem carry the same field.
-    try std.testing.expectEqualStrings("google", try testString(try trace.one("failed_network_call"), "provider"));
+    try std.testing.expectEqualStrings("openrouter", try testString(try trace.one("failed_network_call"), "provider"));
     const problem_call = try testObject(try trace.one("problem"), "call");
-    try std.testing.expectEqualStrings("google", try testString(problem_call, "provider"));
+    try std.testing.expectEqualStrings("openrouter", try testString(problem_call, "provider"));
 }
 
 test "trace network keeps a failed call after later calls fill the window" {
@@ -8149,7 +7962,7 @@ test "trace network keeps a failed call after later calls fill the window" {
         try std.testing.expectEqual(@as(i64, 503), try testInt(call, "status"));
         try std.testing.expectEqual(@as(i64, 4), try testInt(call, "turn_id"));
         // Gateway text stays masked in the kept copy.
-        try std.testing.expectEqualStrings("upstream unavailable AI_GATEWAY_API_KEY=[redacted]", try testString(call, "gateway_error"));
+        try std.testing.expectEqualStrings("upstream unavailable AI_GATEWAY_API_KEY=[redacted]", try testString(call, "provider_error"));
     }
     try std.testing.expectEqualStrings("network_call", try testString(try trace.one("problem"), "kind"));
     try expectNotIn(w.out.written(), "abcdefghijklmnop");
@@ -9573,7 +9386,7 @@ test "trace auto reviews mark a cut call ID as its tool call row does" {
     ));
 }
 
-test "a review record masks a secret in AI Gateway's reason" {
+test "a review record masks a secret in the provider's reason" {
     diagnostics.resetSession();
     defer diagnostics.resetSession();
     const sends = [_]diagnostics.AutoReviewAttempt{
@@ -9593,7 +9406,7 @@ test "a review record masks a secret in AI Gateway's reason" {
     defer trace.deinit();
 
     const items = (try trace.nth("auto_review", 0)).get("attempts").?.array.items;
-    const reason = try testString(items[0].object, "gateway_reason");
+    const reason = try testString(items[0].object, "provider_reason");
     try std.testing.expect(std.mem.find(u8, reason, "sk-ant-api03-AbCdEf") == null);
     try std.testing.expect(std.mem.find(u8, reason, "[redacted]") != null);
     try std.testing.expect(std.mem.endsWith(u8, reason, "refused (HTTP 401)"));
@@ -9641,11 +9454,11 @@ test "a review record lists each send to the reviewer" {
     try std.testing.expectEqual(@as(i64, 503), try testInt(items[2].object, "http_status"));
     try expectAbsent(items[2].object, "error");
     // AI Gateway's own reason for a send it refused.
-    try std.testing.expectEqualStrings("Provider overloaded. (HTTP 503)", try testString(items[2].object, "gateway_reason"));
+    try std.testing.expectEqualStrings("Provider overloaded. (HTTP 503)", try testString(items[2].object, "provider_reason"));
     try std.testing.expectEqualStrings("answered", try testString(items[3].object, "result"));
     try expectAbsent(items[3].object, "error");
     try expectAbsent(items[3].object, "http_status");
-    try expectAbsent(items[3].object, "gateway_reason");
+    try expectAbsent(items[3].object, "provider_reason");
     try std.testing.expectEqual(@as(i64, 2), try testInt(retried, "attempts_omitted"));
     // A review with no recorded sends writes no list.
     const plain = try trace.nth("auto_review", 1);
@@ -10850,7 +10663,7 @@ test "golden byte-exact JSONL for trace_report record emitters" {
     // 6. writeNetworkCallFields: populated + minimal.
     var nc_full: diagnostics.NetworkCall = .{
         .started_at_ms = 1_700_000_001_000,
-        .kind = .gateway,
+        .kind = .provider,
         .subagent_id = 9,
         .status = 502,
         .duration_ms = 420,
@@ -10886,12 +10699,7 @@ test "golden byte-exact JSONL for trace_report record emitters" {
     try writeNetworkCallFields(r, &nc_min, &.{});
     try r.end();
 
-    // 7. writeSignInEventFields + writeModelCatalogEventFields.
-    var se: diagnostics.SignInEvent = .{ .timestamp_ms = 1_700_000_002_000, .sequence = 11, .failed = false, .kind = .refresh, .truncated = false };
-    try r.begin("sign_in_event");
-    try writeSignInEventFields(r, &se);
-    try r.end();
-
+    // 7. writeModelCatalogEventFields.
     var mce: diagnostics.ModelCatalogEvent = .{ .timestamp_ms = 1_700_000_002_500, .sequence = 12, .failed = true, .kind = .load, .truncated = true };
     @memcpy(mce.detail_buf[0.."offline".len], "offline");
     mce.detail_len = "offline".len;
@@ -11014,15 +10822,14 @@ test "golden byte-exact JSONL for trace_report record emitters" {
     try writeEnd(r);
 
     const expected = try std.testing.allocator.print(
-        "{{\"type\":\"fx_trace\",\"format_version\":1,\"fx_version\":\"9.9.9\",\"git_commit\":\"{s}\",\"update_channel\":\"{s}\",\"written_at\":\"2023-11-14T22:13:20.123Z\",\"written_at_ms\":1700000000123,\"notice\":\"{s}\"}}\n" ++
+        "{{\"type\":\"fx_trace\",\"format_version\":1,\"fx_version\":\"9.9.9\",\"git_commit\":\"{s}\",\"written_at\":\"2023-11-14T22:13:20.123Z\",\"written_at_ms\":1700000000123,\"notice\":\"{s}\"}}\n" ++
             "{{\"type\":\"proc_probe\",\"memory\":{{\"pid\":123,\"ppid\":1,\"rss_kib\":4096,\"vsz_kib\":16384,\"elapsed\":\"01:23\",\"stat\":\"S+\"}}}}\n" ++
             "{{\"type\":\"proc_lines\",\"memory_lines\":[\"unexpected line 1\",\"unexpected line 2\"]}}\n" ++
             "{{\"type\":\"os_error\",\"at\":\"2023-11-14T22:13:20.000Z\",\"at_ms\":1700000000000,\"call\":\"connect\",\"errno\":{d},\"errno_name\":\"ECONNREFUSED\"}}\n" ++
             "{{\"type\":\"compaction_event\",\"at\":\"2023-11-14T22:13:20.500Z\",\"at_ms\":1700000000500,\"sequence\":7,\"event\":\"summary_transport_failed\",\"turn_id\":3,\"step_id\":2,\"subagent_id\":5,\"failed\":true,\"detail\":\"timeout on web\",\"truncated\":false}}\n" ++
             "{{\"type\":\"interrupted_turn\",\"in_flight_tool\":\"shell\",\"in_flight_args\":\"{{\\\"cmd\\\":\\\"echo ok\\\"}}\",\"in_flight_args_bytes\":17,\"completed_tools\":[\"read_file\",\"shell\"]}}\n" ++
-            "{{\"type\":\"network_call\",\"at\":\"2023-11-14T22:13:21.000Z\",\"at_ms\":1700000001000,\"model\":\"openai/gpt-5\",\"kind\":\"gateway\",\"provider\":\"gateway\",\"source\":\"subagent\",\"subagent_id\":9,\"error\":\"HttpError\",\"status\":502,\"duration_ms\":420,\"response_bytes\":2048,\"input_tokens\":1200,\"output_tokens\":300,\"cache_read_tokens\":500,\"cache_write_tokens\":100,\"first_output_ms\":85,\"web_search_requests\":2,\"stop_reason\":\"error\",\"provider_stop_reason\":\"server_error\",\"turn_id\":4,\"step_id\":1,\"generation_id\":\"gen_abc\",\"served_by\":\"edge-1\",\"effort\":\"high\",\"gateway_error\":\"bad gateway\",\"gateway_schema\":\"missing field\",\"request_shape\":\"messages=2\"}}\n" ++
-            "{{\"type\":\"network_call\",\"model\":\"openai/gpt-5\",\"kind\":\"gateway\",\"source\":\"parent\",\"duration_ms\":0,\"response_bytes\":0}}\n" ++
-            "{{\"type\":\"sign_in_event\",\"at\":\"2023-11-14T22:13:22.000Z\",\"at_ms\":1700000002000,\"sequence\":11,\"event\":\"refresh\",\"failed\":false,\"truncated\":false}}\n" ++
+            "{{\"type\":\"network_call\",\"at\":\"2023-11-14T22:13:21.000Z\",\"at_ms\":1700000001000,\"model\":\"openai/gpt-5\",\"kind\":\"provider\",\"provider\":\"gateway\",\"source\":\"subagent\",\"subagent_id\":9,\"error\":\"HttpError\",\"status\":502,\"duration_ms\":420,\"response_bytes\":2048,\"input_tokens\":1200,\"output_tokens\":300,\"cache_read_tokens\":500,\"cache_write_tokens\":100,\"first_output_ms\":85,\"web_search_requests\":2,\"stop_reason\":\"error\",\"provider_stop_reason\":\"server_error\",\"turn_id\":4,\"step_id\":1,\"generation_id\":\"gen_abc\",\"served_by\":\"edge-1\",\"effort\":\"high\",\"provider_error\":\"bad gateway\",\"provider_schema\":\"missing field\",\"request_shape\":\"messages=2\"}}\n" ++
+            "{{\"type\":\"network_call\",\"model\":\"openai/gpt-5\",\"kind\":\"provider\",\"source\":\"parent\",\"duration_ms\":0,\"response_bytes\":0}}\n" ++
             "{{\"type\":\"model_catalog_event\",\"at\":\"2023-11-14T22:13:22.500Z\",\"at_ms\":1700000002500,\"sequence\":12,\"event\":\"load\",\"failed\":true,\"detail\":\"offline\",\"truncated\":true}}\n" ++
             "{{\"type\":\"tool_call\",\"at\":\"2023-11-14T22:13:23.000Z\",\"at_ms\":1700000003000,\"name\":\"read_file\",\"outcome\":\"succeeded\",\"duration_ms\":15,\"source\":\"parent\",\"call_id\":\"call_1\",\"args\":\"{{\\\"path\\\":\\\"a.txt\\\"}}\",\"args_bytes\":16,\"result_preview\":\"hello world\",\"result_bytes\":23,\"outcomes\":{{\"succeeded\":4,\"rejected\":1,\"command_failed\":0,\"tool_failed\":0,\"runtime_failed\":0}}}}\n" ++
             "{{\"type\":\"kept_probe\",\"args\":\"{{\\\"command\\\":\\\"ls\\\"}}\",\"args_bytes\":16,\"redefined\":[{{\"name\":\"ls\",\"kind\":\"alias\",\"alias_of\":\"eza\"}}]}}\n" ++
@@ -11043,8 +10850,8 @@ test "golden byte-exact JSONL for trace_report record emitters" {
             "{{\"type\":\"subagent_turn\",\"session_id\":\"sess-1\",\"source\":\"subagent\",\"subagent_id\":1,\"outcome\":\"done\",\"model\":\"openai/gpt-5\",\"effort\":\"high\",\"started_at\":\"1970-01-01T00:00:01.000Z\",\"started_at_ms\":1000,\"duration_ms\":25}}\n" ++
             "{{\"type\":\"last_shutdown\",\"status\":\"recorded\",\"total_ms\":120,\"recorded_at\":\"2023-11-14T22:13:25.000Z\",\"recorded_at_ms\":1700000005000,\"stages\":[{{\"name\":\"flush\",\"step_ms\":30}}]}}\n" ++
             "{{\"type\":\"last_crash\",\"status\":\"none\"}}\n" ++
-            "{{\"type\":\"end\",\"records\":29}}\n",
-        .{ build_options.git_commit, build_options.update_channel, notice_text, @backingInt(std.posix.E.CONNREFUSED) },
+            "{{\"type\":\"end\",\"records\":28}}\n",
+        .{ build_options.git_commit, notice_text, @backingInt(std.posix.E.CONNREFUSED) },
     );
     defer std.testing.allocator.free(expected);
     try std.testing.expectEqualStrings(expected, w.out.written());

@@ -9,7 +9,6 @@ const activity_status = @import("../output/activity_status.zig");
 const compaction_activity = @import("../output/compaction_activity.zig");
 const turn_clock = @import("../output/turn_clock.zig");
 const app_permission_runtime = @import("app_permission_runtime.zig");
-const token_pass_runtime = @import("token_pass_runtime.zig");
 const app_session_runtime = @import("app_session_runtime.zig");
 const app_agents_runtime = @import("app_agents_runtime.zig");
 const app_commands = @import("app_commands.zig");
@@ -2140,17 +2139,11 @@ pub fn Runtime(comptime App: type) type {
                             drain_owns_current = false;
                             break :events;
                         }
-                        observeTokenPassDenial(app, notice.*);
                         try handlers.semantic_notice(handlers.ctx, notice.*);
                     },
                     .launch_effort_settled => |settled| applySettledLaunchEffort(app, agent, settled.*),
                     .model_call => |record| {
                         if (comptime agents.hasAgentField(App, "routed_model")) agent.routed_model.note(record.*);
-                        if (comptime @hasField(App, "model_cache")) {
-                            if (record.outcome == .completed) {
-                                if (record.served_by) |served_by| token_pass_runtime.Runtime(App).observeServedBy(app, served_by);
-                            }
-                        }
                         // After the text the call wrote. The line shows only
                         // in Ctrl+O, so it waits for text still being paced
                         // out instead of showing that text early, as in
@@ -2354,7 +2347,6 @@ pub fn Runtime(comptime App: type) type {
                         if (comptime @hasField(App, "program_status")) {
                             if (notice.tone == .@"error" and reportsRunResult(app, agent)) app.program_status.noteFailure();
                         }
-                        observeTokenPassDenial(app, notice.*);
                         app.shell.render_requests.request(.footer);
                         try handlers.error_text(handlers.ctx, notice.*);
                     },
@@ -2552,15 +2544,6 @@ pub fn Runtime(comptime App: type) type {
             app.shell.render_requests.request(.footer);
         }
 
-        /// A notice of AI Gateway's 403 for a team without an active Token
-        /// Pass tells the model cache so. Only the typed flag counts, never
-        /// the notice's text, which can quote a profile, hook, or MCP name.
-        fn observeTokenPassDenial(app: *App, notice: types.SemanticNotice) void {
-            if (comptime !@hasField(App, "model_cache")) return;
-            if (!notice.gateway_no_active_token_pass) return;
-            token_pass_runtime.Runtime(App).observeNoActivePass(app);
-        }
-
         fn resetStream(app: *App, agent: *AppAgent, clear_route_recovery: bool) void {
             agent.stream = .{};
             if (clear_route_recovery) {
@@ -2647,34 +2630,6 @@ fn formatWebFetchProgress(alloc: std.mem.Allocator, progress: types.WebFetchProg
             .{ shared_theme.current().tool_stdout_style, text_utils.clippedLabel(&url_buf, url, 120) },
         ),
     };
-}
-
-test "core.app_worker_runtime the Token Pass answer comes only from AI Gateway's typed denial, never a notice's text" {
-    const token_pass = @import("../gateway/token_pass.zig");
-    const TokenPassApp = struct {
-        model_cache: struct {
-            answers: usize = 0,
-            last: ?token_pass.Answer = null,
-
-            pub fn observeTokenPassAnswer(self: *@This(), answer: token_pass.Answer, _: []const u8) void {
-                self.answers += 1;
-                self.last = answer;
-            }
-        } = .{},
-    };
-    var app: TokenPassApp = .{};
-    const quoted = "Profile worker lists requires an active Vercel Token Pass, which is not a tool fx has, so fx ignores it.";
-    // A local warning or error that quotes AI Gateway's words records nothing.
-    for ([_]types.NoticeTone{ .warning, .@"error" }) |tone| {
-        Runtime(TokenPassApp).observeTokenPassDenial(&app, .{ .topic = "profile", .tone = tone, .body = quoted });
-    }
-    try std.testing.expectEqual(@as(usize, 0), app.model_cache.answers);
-
-    // AI Gateway's own 403, which the request's code marks, records that the
-    // team has no active pass, whatever the body says.
-    Runtime(TokenPassApp).observeTokenPassDenial(&app, .{ .topic = "", .tone = .warning, .body = "API access denied", .gateway_no_active_token_pass = true });
-    try std.testing.expectEqual(@as(usize, 1), app.model_cache.answers);
-    try std.testing.expectEqual(token_pass.Answer.no_pass, app.model_cache.last.?);
 }
 
 // FXC-4463: the query's 160-byte label buffer holds fewer than 117 columns of
@@ -9067,109 +9022,4 @@ test "deferred presentation failure traces once, clears deferred_presentation, a
     const trace = try io_mod.readFileToEnd(alloc, &file, 1024 * 1024);
     defer alloc.free(trace);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, "deferred finish presentation failed"));
-}
-
-test "B1828 U3: restore_failed_prompt closes /usage with empty search and restores prompt" {
-    const alloc = std.testing.allocator;
-    var app = FakeApp.init(alloc);
-    defer app.deinit();
-
-    app.input_runtime.usage_menu.active = true;
-    try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-
-    try app.agent().worker.pushEvent(std.heap.c_allocator, .{ .restore_failed_prompt = @constCast("fix the bug") });
-    try tickNoop(&app);
-
-    try std.testing.expect(!app.input_runtime.usage_menu.active);
-    try std.testing.expectEqualStrings("fix the bug", app.input_runtime.edit_state.input.items);
-}
-
-test "B1828 U4: restore_failed_prompt closes /usage with typed search and restores prompt" {
-    const alloc = std.testing.allocator;
-    var app = FakeApp.init(alloc);
-    defer app.deinit();
-
-    app.input_runtime.usage_menu.active = true;
-    try app.input_runtime.textReplacementState().replace(alloc, "op");
-
-    try app.agent().worker.pushEvent(std.heap.c_allocator, .{ .restore_failed_prompt = @constCast("fix the bug") });
-    try tickNoop(&app);
-
-    try std.testing.expect(!app.input_runtime.usage_menu.active);
-    try std.testing.expectEqualStrings("fix the bug", app.input_runtime.edit_state.input.items);
-}
-
-test "B1828 U5: restore_failed_prompt restores stashed draft over /usage and traces composer_occupied" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "restore-trace.log" });
-    defer alloc.free(trace_path);
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "worker,input");
-
-    var app = FakeApp.init(alloc);
-    defer app.deinit();
-
-    try app.input_runtime.textReplacementState().replace(alloc, "keep draft");
-    app.input_runtime.stashUsageDraft();
-    app.input_runtime.usage_menu.active = true;
-    try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-
-    try app.agent().worker.pushEvent(std.heap.c_allocator, .{ .restore_failed_prompt = @constCast("fix the bug") });
-    try tickNoop(&app);
-
-    try std.testing.expect(!app.input_runtime.usage_menu.active);
-    try std.testing.expectEqualStrings("keep draft", app.input_runtime.edit_state.input.items);
-
-    debug_trace.shutdown();
-    var file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), trace_path, .{});
-    defer file.close(io_mod.getIo());
-    const trace = try io_mod.readFileToEnd(alloc, &file, 1024 * 1024);
-    defer alloc.free(trace);
-    try std.testing.expect(std.mem.find(u8, trace, "event=restore_failed_prompt_skipped reason=composer_occupied") != null);
-}
-
-test "restore_failed_prompt over /usage keeps a draft history browsing set aside behind the empty composer" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "restore-trace.log" });
-    defer alloc.free(trace_path);
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "worker");
-
-    var app = FakeApp.init(alloc);
-    defer app.deinit();
-
-    // Up recalled an entry over a typed draft, and the entry was cleared.
-    try app.input_runtime.composer_history.installTextEntries(alloc, &.{"history entry"});
-    app.input_runtime.composer_history.index = 0;
-    app.input_runtime.composer_history.draft = .{};
-    try app.input_runtime.composer_history.draft.?.text.appendSlice(alloc, "kept draft");
-    app.input_runtime.stashUsageDraft();
-    app.input_runtime.usage_menu.active = true;
-
-    try app.agent().worker.pushEvent(std.heap.c_allocator, .{ .restore_failed_prompt = @constCast("fix the bug") });
-    try tickNoop(&app);
-
-    try std.testing.expect(!app.input_runtime.usage_menu.active);
-    try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-    const browsed = app.input_runtime.composer_history.draftView();
-    try std.testing.expect(browsed != null);
-    try std.testing.expectEqualStrings("kept draft", browsed.?.text);
-
-    debug_trace.shutdown();
-    var file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), trace_path, .{});
-    defer file.close(io_mod.getIo());
-    const trace = try io_mod.readFileToEnd(alloc, &file, 1024 * 1024);
-    defer alloc.free(trace);
-    try std.testing.expect(std.mem.find(u8, trace, "event=restore_failed_prompt_skipped reason=composer_occupied prompt_bytes=11") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "fix the bug") == null);
 }

@@ -547,6 +547,7 @@ fn writeHistoryResult(w: *std.Io.Writer, page: Page) !void {
 const testing = std.testing;
 const io_mod = @import("../core/shared/io.zig");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
+const test_providers = @import("../core/shared/test_providers.zig");
 
 /// A shell step whose output fx saved as command replay `number`, which a
 /// later read row names.
@@ -596,7 +597,7 @@ fn writeChat(store: *session_adapter.Store, a: Allocator, workspace: []const u8,
     const random = prng.random();
     var model = "m".*;
     const seed_value: session_adapter.Seed = .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .provider = try test_providers.omlxBound(), .model = &model, .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     };
@@ -1034,7 +1035,7 @@ fn storeState(tmp: *testing.TmpDir, a: Allocator, first: std.Io.File) !struct { 
 fn newSession(state: *server.ServerState, workspace: []const u8) !*Session {
     var model = "m".*;
     return Session.create(testing.allocator, &state.sessions_v2.?, workspace, .acp, .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .provider = try test_providers.omlxBound(), .model = &model, .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     });

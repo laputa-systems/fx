@@ -131,8 +131,9 @@ pub const RequestRecovery = struct {
     /// request for the next launch (`cancel`).
     exit_flag: ?*const std.atomic.Value(bool) = null,
     /// Set while the request waits to be sent again, for time or for the
-    /// person, from the step that starts the wait to the one that ends it or
-    /// `deinit` (`Config.resend_wait_flag`). It follows the state, not
+    /// person, from the step that starts the wait to the one that ends it,
+    /// or to the request's end (`endWithError`, `takeEndForSwitch`,
+    /// `deinit`) (`Config.resend_wait_flag`). It follows the state, not
     /// `waitForSend`, since the out-of-credits and daily-limit cards wait
     /// without it.
     resend_wait_flag: ?*std.atomic.Value(bool) = null,
@@ -242,6 +243,13 @@ pub const RequestRecovery = struct {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         self.clearShownLocked();
+        self.endResendWaitLocked();
+    }
+
+    /// The request ends while its state may still wait to be sent again:
+    /// it no longer waits, so an exit from here on stops the turn's captures
+    /// (`resend_wait_flag`).
+    fn endResendWaitLocked(self: *RequestRecovery) void {
         if (self.resend_wait_flag) |flag| flag.store(false, .seq_cst);
     }
 
@@ -626,13 +634,24 @@ pub const RequestRecovery = struct {
     pub fn takeEndForSwitch(self: *RequestRecovery) bool {
         const flag = self.end_flag orelse return false;
         if (!flag.swap(false, .seq_cst)) return false;
-        if (self.waitsForUser()) {
+        if (self.endWaitForUserForSwitch()) {
             debug_trace.eventf("recovery", "wait_ended", self.trace_ctx, "reason=provider_switch", .{});
             self.ended_for_switch = true;
             return true;
         }
         debug_trace.eventf("recovery", "answer_dropped", self.trace_ctx, "event=provider_switch origin=wait reason=not_waiting_for_person", .{});
         return false;
+    }
+
+    /// Ends the wait when the request waits for the person, so the turn ends
+    /// as failed with no wait to resend; true when it did.
+    fn endWaitForUserForSwitch(self: *RequestRecovery) bool {
+        const io = io_mod.getIo();
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (!recovery.waitsForUser(&self.state)) return false;
+        self.endResendWaitLocked();
+        return true;
     }
 
     /// Whether `waitForSend` ended the wait for the person because they
@@ -779,6 +798,10 @@ pub const RequestRecovery = struct {
         const io = io_mod.getIo();
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
+        self.endResendWaitLocked();
+        if (recovery.waitsToResend(&self.state)) {
+            debug_trace.eventf("recovery", "wait_ended", self.trace_ctx, "reason=request_error", .{});
+        }
         if (!self.recovery_shown) return self.clearShownLocked();
         self.recovery_shown = false;
         self.host_showing = false;
@@ -1630,7 +1653,7 @@ test "three server errors in a row with Fast on resend without Fast" {
     try std.testing.expect(send.no_fast);
     try std.testing.expect(request.send.no_fast);
     const retrying = fake.route_recovery_statuses.items[fake.route_recovery_statuses.items.len - 1];
-    try std.testing.expect(std.mem.startsWith(u8, retrying.text.slice(), "Gateway error · retrying without Fast (try 4)"));
+    try std.testing.expect(std.mem.startsWith(u8, retrying.text.slice(), "Provider error · retrying without Fast (try 4)"));
 
     // The rest of the request stays off Fast.
     _ = try request.failed(.{ .kind = .dropped });
@@ -1647,13 +1670,13 @@ test "a server's Retry-After is honored up to the 30 second ceiling" {
 
     _ = try request.start(false, null);
     _ = try request.failed(.{ .kind = .server, .retry_after_ms = 3_000 });
-    try std.testing.expectEqualStrings("Gateway error · retrying in 3s (try 2)", fake.route_recovery_statuses.items[0].text.slice());
+    try std.testing.expectEqualStrings("Provider error · retrying in 3s (try 2)", fake.route_recovery_statuses.items[0].text.slice());
     var started_ms = request.nowMs();
     _ = (try request.waitForSend()).?;
     try std.testing.expectEqual(@as(u64, 3_000), request.nowMs() - started_ms);
 
     _ = try request.failed(.{ .kind = .server, .retry_after_ms = 120_000 });
-    try std.testing.expect(std.mem.startsWith(u8, fake.route_recovery_statuses.items[fake.route_recovery_statuses.items.len - 1].text.slice(), "Gateway error · retrying in 30s (try 3)"));
+    try std.testing.expect(std.mem.startsWith(u8, fake.route_recovery_statuses.items[fake.route_recovery_statuses.items.len - 1].text.slice(), "Provider error · retrying in 30s (try 3)"));
     started_ms = request.nowMs();
     _ = (try request.waitForSend()).?;
     try std.testing.expectEqual(@as(u64, 30_000), request.nowMs() - started_ms);
@@ -1856,11 +1879,11 @@ test "fx's own resend keeps the status row's cause, as it was when the module se
     // The write before the send carries the cause with the try.
     const saved = request.sendRecord().save.own_resend.?;
     try std.testing.expectEqual(@as(u16, 2), saved.try_number);
-    try std.testing.expectEqualStrings("Gateway error", saved.recordCause().?);
+    try std.testing.expectEqualStrings("Provider error", saved.recordCause().?);
     const taken = request.takeOwnResend().?;
     // The next failure names another cause; the taken copy keeps its own.
     try std.testing.expect(try request.failed(.{ .kind = .content_filter }) != null);
-    try std.testing.expectEqualStrings("Gateway error", taken.recordCause().?);
+    try std.testing.expectEqualStrings("Provider error", taken.recordCause().?);
     const blocked = request.takeOwnResend().?;
     try std.testing.expectEqual(@as(u16, 3), blocked.try_number);
     try std.testing.expectEqualStrings("Blocked by the content filter", blocked.recordCause().?);
@@ -2356,6 +2379,49 @@ test "a request's wait to be sent again ends with its resend and with the reques
         try std.testing.expect(waits.load(.seq_cst));
     }
     try std.testing.expect(!waits.load(.seq_cst));
+}
+
+test "a request's wait to be sent again ends when it ends on an error or a provider switch, before deinit" {
+    // The turn runs its StopFailure hooks and its end capture after these
+    // ends and before `deinit`: an exit then must stop the captures
+    // (`WorkerRuntime.requestShutdown`).
+    for ([_]Failure.Kind{ .quota, .daily_limit, .not_sent, .server }) |kind| {
+        var fake = recordingFake();
+        defer fake.deinit();
+        var deps = fake.deps();
+        var cancel_flag = std.atomic.Value(bool).init(false);
+        var waits = std.atomic.Value(bool).init(false);
+        var request = RequestRecovery.init(&deps, &cancel_flag, .{});
+        defer request.deinit();
+        request.resend_wait_flag = &waits;
+        _ = (try request.start(false, null)).?;
+        _ = request.sendRecord();
+        try std.testing.expectEqual(@as(?Send, null), try request.failed(.{ .kind = kind }));
+        try std.testing.expect(waits.load(.seq_cst));
+        request.endWithError();
+        try std.testing.expect(!waits.load(.seq_cst));
+    }
+    for ([_]Failure.Kind{ .quota, .rejected }) |kind| {
+        var fake = recordingFake();
+        defer fake.deinit();
+        var deps = fake.deps();
+        var cancel_flag = std.atomic.Value(bool).init(false);
+        var continue_flag = std.atomic.Value(bool).init(false);
+        var end_flag = std.atomic.Value(bool).init(false);
+        var waits = std.atomic.Value(bool).init(false);
+        var request = RequestRecovery.init(&deps, &cancel_flag, .{});
+        defer request.deinit();
+        request.continue_flag = &continue_flag;
+        request.end_flag = &end_flag;
+        request.resend_wait_flag = &waits;
+        _ = (try request.start(false, null)).?;
+        _ = request.sendRecord();
+        try std.testing.expectEqual(@as(?Send, null), try request.failed(.{ .kind = kind }));
+        try std.testing.expect(waits.load(.seq_cst));
+        end_flag.store(true, .seq_cst);
+        try std.testing.expect(request.takeEndForSwitch());
+        try std.testing.expect(!waits.load(.seq_cst));
+    }
 }
 
 test "a yield saves a clean record that resumes without a death" {

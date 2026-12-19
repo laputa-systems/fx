@@ -317,13 +317,6 @@ test "parse extracts model command payload" {
     }
 }
 
-test "parse extracts an optional logout provider" {
-    switch (parse(testSlashRegistry(), "/logout chatgpt")) {
-        .logout => |provider| try std.testing.expectEqualStrings("chatgpt", provider),
-        else => return error.TestExpectedLogoutCommand,
-    }
-}
-
 test "parse rejects removed plural model command" {
     try std.testing.expectEqual(ParsedCommand.unknown, parse(testSlashRegistry(), "/models"));
 }
@@ -362,13 +355,6 @@ test "parse recognizes interactive resume" {
 test "parse recognizes fork without a payload" {
     try std.testing.expectEqual(ParsedCommand.fork_session, parse(testSlashRegistry(), "/fork"));
     try std.testing.expectEqual(ParsedCommand.unknown, parse(testSlashRegistry(), "/fork 2"));
-}
-
-test "parse recognizes logout" {
-    switch (parse(testSlashRegistry(), "/logout")) {
-        .unknown => return error.TestExpectedLogoutCommand,
-        else => {},
-    }
 }
 
 test "parse rejects removed slash commands" {
@@ -444,11 +430,8 @@ test "parse keeps a blank after a backslash at the end of a payload that is read
 }
 
 test "parse recognizes exact no-payload commands" {
-    try std.testing.expectEqual(ParsedCommand.feedback, parse(testSlashRegistry(), "/feedback"));
     try std.testing.expectEqual(ParsedCommand.trace, parse(testSlashRegistry(), "/trace"));
     try std.testing.expectEqual(ParsedCommand.compact, parse(testSlashRegistry(), "/compact"));
-    try std.testing.expectEqual(ParsedCommand.credits, parse(testSlashRegistry(), "/credits"));
-    try std.testing.expectEqual(ParsedCommand.credits, parse(testSlashRegistry(), "/balance"));
     try std.testing.expectEqual(ParsedCommand.paste, parse(testSlashRegistry(), "/paste"));
     try std.testing.expectEqual(ParsedCommand.version, parse(testSlashRegistry(), "/version"));
 }
@@ -460,17 +443,6 @@ test "parse extracts fast command payload" {
     }
     switch (parse(testSlashRegistry(), "/fast off")) {
         .fast => |rest| try std.testing.expectEqualStrings("off", rest),
-        else => return error.TestExpectedEqual,
-    }
-}
-
-test "parse extracts ultrafast command payload" {
-    switch (parse(testSlashRegistry(), "/ultrafast")) {
-        .ultrafast => |rest| try std.testing.expectEqualStrings("", rest),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(testSlashRegistry(), "/ultrafast status")) {
-        .ultrafast => |rest| try std.testing.expectEqualStrings("status", rest),
         else => return error.TestExpectedEqual,
     }
 }
@@ -708,45 +680,6 @@ test "route passes shell payload" {
 
     try std.testing.expectEqualStrings("shell", ctx.called);
     try std.testing.expectEqualStrings("reload", ctx.payload);
-}
-
-fn recordSandbox(ctx: *anyopaque, value: []const u8) anyerror!void {
-    const test_context = testContext(ctx);
-    test_context.called = "sandbox";
-    test_context.payload = value;
-}
-
-test "route passes sandbox setup payload" {
-    var ctx: TestContext = .{};
-    var handlers = testHandlers(&ctx);
-    handlers.handle_sandbox = recordSandbox;
-
-    try route(testSlashRegistry(), &handlers, "/sandbox setup");
-
-    try std.testing.expectEqualStrings("sandbox", ctx.called);
-    try std.testing.expectEqualStrings("setup", ctx.payload);
-}
-
-test "route passes an empty sandbox payload when no word follows" {
-    var ctx: TestContext = .{};
-    var handlers = testHandlers(&ctx);
-    handlers.handle_sandbox = recordSandbox;
-
-    try route(testSlashRegistry(), &handlers, "/sandbox");
-
-    try std.testing.expectEqualStrings("sandbox", ctx.called);
-    try std.testing.expectEqualStrings("", ctx.payload);
-}
-
-test "route passes an unknown sandbox word to the handler for its usage notice" {
-    var ctx: TestContext = .{};
-    var handlers = testHandlers(&ctx);
-    handlers.handle_sandbox = recordSandbox;
-
-    try route(testSlashRegistry(), &handlers, "/sandbox other");
-
-    try std.testing.expectEqualStrings("sandbox", ctx.called);
-    try std.testing.expectEqualStrings("other", ctx.payload);
 }
 
 test "removed /setup names /provider, and other commands get no removed notice" {

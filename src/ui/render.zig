@@ -4,6 +4,7 @@ const io_mod = @import("../core/shared/io.zig");
 const display_width = @import("../core/shared/display_width.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
 const types = @import("../core/shared/types.zig");
+const session_usage = @import("../core/session_usage/session_usage.zig");
 const assistant_presentation = @import("../core/agent/assistant_presentation.zig");
 const theme_detection = @import("terminal/theme_detection.zig");
 const theme_protocol = @import("terminal/theme_protocol.zig");
@@ -11,7 +12,6 @@ const shared_theme = @import("../core/shared/theme.zig");
 const vt_emulator = @import("../core/terminal/engine.zig");
 const visual_layout = @import("input/visual_layout.zig");
 const output_contracts = @import("../core/output/output_contracts.zig");
-const update_target = @import("../core/upgrade/update_target.zig");
 
 pub const TerminalRgb = user_message_card.Rgb;
 pub const reset_style = "\x1b[0m";
@@ -292,26 +292,9 @@ pub fn buildInputLineForRow(input: []const u8, cursor: usize, line_index: usize,
     };
 }
 
-const build_channel = update_target.Channel.parse(build_options.update_channel) orelse .stable;
 const welcome_build_label_bytes: usize = 96;
-/// Dev builds ship on every merged PR, so the version alone cannot identify the
-/// binary: the header carries the commit and a brighter `[dev]` tag.
-fn writeBuildLabel(
-    out: []u8,
-    channel: update_target.Channel,
-    version_text: []const u8,
-    revision: []const u8,
-) ![]const u8 {
-    if (channel != .dev) return std.mem.print(out, "v{s}", .{version_text});
-    if (update_target.displayRevision(revision)) |display| {
-        return std.mem.print(out, "v{s}-{s} {s}[dev]{s}", .{
-            version_text,
-            display,
-            hint_style,
-            dim_style,
-        });
-    }
-    return std.mem.print(out, "v{s} {s}[dev]{s}", .{ version_text, hint_style, dim_style });
+fn writeBuildLabel(out: []u8, version_text: []const u8) ![]const u8 {
+    return std.mem.print(out, "v{s}", .{version_text});
 }
 
 pub const AskHeader = struct {
@@ -324,12 +307,7 @@ pub const AskHeader = struct {
 /// Caller owns the returned slice.
 pub fn askHeaderMessage(alloc: std.mem.Allocator, header: AskHeader) ![]u8 {
     var label_buf: [output_contracts.plain_build_label_bytes]u8 = undefined;
-    const build_label = try output_contracts.writePlainBuildLabel(
-        &label_buf,
-        build_channel,
-        build_options.app_version,
-        build_options.git_commit,
-    );
+    const build_label = try output_contracts.writePlainBuildLabel(&label_buf, build_options.app_version);
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     // The mark keeps the terminal's own foreground in every theme, as in
@@ -355,12 +333,7 @@ pub fn askHeaderMessage(alloc: std.mem.Allocator, header: AskHeader) ![]u8 {
 
 pub fn welcomeMessage(alloc: std.mem.Allocator) ![]u8 {
     var label_buf: [welcome_build_label_bytes]u8 = undefined;
-    const build_label = try writeBuildLabel(
-        &label_buf,
-        build_channel,
-        build_options.app_version,
-        build_options.git_commit,
-    );
+    const build_label = try writeBuildLabel(&label_buf, build_options.app_version);
     // The mark keeps the terminal's own foreground in every theme.
     return alloc.print(
         "{s}𝒇x{s}{s} {s} · Run /help for commands" ++ reset_style ++ "\n\n",
@@ -374,6 +347,10 @@ pub const StatuslineItems = struct {
     git_branch: ?[]const u8 = null,
     context_used: u64 = 0,
     context_total: ?u32 = null,
+    usage: types.Usage = .{},
+    latest_cache_hit_tenths: ?u16 = null,
+    billing: ?session_usage.FooterBilling = null,
+    auto_compact_percent: ?u8 = null,
     session_title: ?[]const u8 = null,
     routed_model: ?[]const u8 = null,
 };
@@ -447,6 +424,76 @@ fn appendStatusSegment(out: []u8, end: *usize, segment: []const u8) void {
 }
 
 const statusline_separator = " · ";
+
+/// Keep a metric intact or leave it out; a truncated cache percentage
+/// looks like a different value. Existing identity clipping uses the
+/// remaining visible cells.
+fn appendStatusMetric(out: []u8, end: *usize, limit: usize, segment: []const u8) void {
+    const separator_width: usize = if (end.* > 0) display_width.visibleWidth(statusline_separator) else 0;
+    if (display_width.visibleWidthIgnoringAnsi(out[0..end.*]) + separator_width +
+        display_width.visibleWidth(segment) > limit) return;
+    appendStatusSegment(out, end, segment);
+}
+
+fn appendUsageCount(out: []u8, end: *usize, limit: usize, label: []const u8, count: ?u64) void {
+    const n = count orelse return;
+    var buf: [48]u8 = undefined;
+    const segment = if (n < 1000)
+        std.mem.print(&buf, "{s}{d}", .{ label, n })
+    else if (n < 10000)
+        std.mem.print(&buf, "{s}{d}.{d}k", .{ label, n / 1000, (n / 100) % 10 })
+    else if (n < 1000000)
+        std.mem.print(&buf, "{s}{d}k", .{ label, n / 1000 })
+    else
+        std.mem.print(&buf, "{s}{d}.{d}M", .{ label, n / 1000000, (n / 100000) % 10 });
+    appendStatusMetric(out, end, limit, segment catch return);
+}
+
+fn appendCacheHit(out: []u8, end: *usize, limit: usize, items: StatuslineItems) void {
+    if (items.latest_cache_hit_tenths) |hit| {
+        var buf: [24]u8 = undefined;
+        const segment = std.mem.print(&buf, "CH{d}.{d}%", .{ hit / 10, hit % 10 }) catch return;
+        appendStatusMetric(out, end, limit, segment);
+    } else if (items.usage.input_tokens != null) {
+        appendStatusMetric(out, end, limit, "CH?");
+    }
+}
+
+fn appendSessionUsage(out: []u8, end: *usize, limit: usize, items: StatuslineItems) void {
+    // FX input includes cache reads and writes. Label it as total reported
+    // input rather than Pi's disjoint uncached input. Nullable counts are
+    // omitted, not rendered as fabricated zeroes.
+    appendUsageCount(out, end, limit, "in", items.usage.input_tokens);
+    appendUsageCount(out, end, limit, "↓", items.usage.output_tokens);
+    appendUsageCount(out, end, limit, "R", items.usage.cache_read_tokens);
+    appendUsageCount(out, end, limit, "W", items.usage.cache_write_tokens);
+    if (items.billing) |billing| {
+        const status = billing.status();
+        const suffix = switch (status) {
+            .reported => "",
+            .estimated => " est",
+            .partial => " partial",
+            .pending => " pending",
+            .unavailable => " unknown",
+        };
+        var amount_buf: [session_usage.decimal_text_bytes]u8 = undefined;
+        var cost_buf: [96]u8 = undefined;
+        if (billing.tally.usd) |amount| {
+            const cost = std.mem.print(&cost_buf, "${s}{s}", .{ session_usage.formatDecimal(&amount_buf, amount), suffix }) catch "";
+            appendStatusMetric(out, end, limit, cost);
+        }
+        if (billing.tally.credits) |amount| {
+            const cost = std.mem.print(&cost_buf, "{s} cr{s}", .{ session_usage.formatDecimal(&amount_buf, amount), suffix }) catch "";
+            appendStatusMetric(out, end, limit, cost);
+        }
+        if (billing.subscription_requests > 0) appendStatusMetric(out, end, limit, "sub");
+        if (billing.tally.usd == null and billing.tally.credits == null and (billing.tally.requests > 0 or billing.unattributed)) {
+            appendStatusMetric(out, end, limit, if (status == .pending) "cost pending" else "cost?");
+        }
+    } else if (items.usage.input_tokens != null) {
+        appendStatusMetric(out, end, limit, "cost?");
+    }
+}
 
 fn leadingPermissionModeFits(
     limit: usize,
@@ -601,7 +648,7 @@ fn appendSessionStatusSegments(
         if (statusline.context_total) |total| {
             const used_k = statusline.context_used / 1000;
             const total_k: u64 = @as(u64, total) / 1000;
-            const pct = if (total > 0) (statusline.context_used * 100) / @as(u64, total) else 0;
+            const pct = if (total > 0) (@as(u128, statusline.context_used) * 100) / total else 0;
             var ctx_buf: [48]u8 = undefined;
             appendStatusSegment(out, end, std.mem.print(&ctx_buf, "{d}k/{d}k {d}%", .{ used_k, total_k, pct }) catch "");
         } else {
@@ -610,6 +657,18 @@ fn appendSessionStatusSegments(
             appendStatusSegment(out, end, std.mem.print(&ctx_buf, "{d}k", .{used_k}) catch "");
         }
     }
+    if (statusline.context_used == 0 and statusline.auto_compact_percent != null) {
+        if (statusline.context_total) |total| {
+            var ctx_buf: [48]u8 = undefined;
+            appendStatusMetric(out, end, status_limit, std.mem.print(&ctx_buf, "?/{d}k", .{@as(u64, total) / 1000}) catch "");
+        }
+    }
+    appendCacheHit(out, end, status_limit, statusline);
+    if (statusline.auto_compact_percent) |percent| {
+        var auto_buf: [24]u8 = undefined;
+        appendStatusMetric(out, end, status_limit, std.mem.print(&auto_buf, "auto{d}%", .{percent}) catch "");
+    }
+    appendSessionUsage(out, end, status_limit, statusline);
     appendWorkspaceIdentity(out, end, status_limit, statusline);
 }
 
@@ -1187,12 +1246,7 @@ test "welcomeMessage keeps only the app name bright" {
     defer std.testing.allocator.free(message);
 
     var label_buf: [welcome_build_label_bytes]u8 = undefined;
-    const build_label = try writeBuildLabel(
-        &label_buf,
-        build_channel,
-        build_options.app_version,
-        build_options.git_commit,
-    );
+    const build_label = try writeBuildLabel(&label_buf, build_options.app_version);
     const expected = try std.testing.allocator.print(
         "{s}𝒇x{s}{s} {s} · Run /help for commands" ++ reset_style ++ "\n\n",
         .{ bold_style, reset_style, dim_style, build_label },
@@ -1202,40 +1256,10 @@ test "welcomeMessage keeps only the app name bright" {
     try std.testing.expectEqualStrings(expected, message);
 }
 
-test "build label stays bare on the stable channel" {
+test "build label is the bare version" {
     var buf: [welcome_build_label_bytes]u8 = undefined;
-    const label = try writeBuildLabel(&buf, .stable, "0.0.4", "abcdef123456");
+    const label = try writeBuildLabel(&buf, "0.0.4");
     try std.testing.expectEqualStrings("v0.0.4", label);
-}
-
-test "dev build label carries the commit and restores the dim run after the tag" {
-    initTheme(false, null);
-
-    var buf: [welcome_build_label_bytes]u8 = undefined;
-    const label = try writeBuildLabel(&buf, .dev, "0.0.5", "abcdef123456");
-
-    const expected = try std.testing.allocator.print(
-        "v0.0.5-abcdef1 {s}[dev]{s}",
-        .{ hint_style, dim_style },
-    );
-    defer std.testing.allocator.free(expected);
-
-    try std.testing.expectEqualStrings(expected, label);
-}
-
-test "dev build label drops an unresolved revision" {
-    initTheme(false, null);
-
-    var buf: [welcome_build_label_bytes]u8 = undefined;
-    const label = try writeBuildLabel(&buf, .dev, "0.0.5", "unknown");
-
-    const expected = try std.testing.allocator.print(
-        "v0.0.5 {s}[dev]{s}",
-        .{ hint_style, dim_style },
-    );
-    defer std.testing.allocator.free(expected);
-
-    try std.testing.expectEqualStrings(expected, label);
 }
 
 test "askHeaderMessage shows white version and muted model settings" {
@@ -1243,12 +1267,7 @@ test "askHeaderMessage shows white version and muted model settings" {
     const alloc = std.testing.allocator;
 
     var label_buf: [output_contracts.plain_build_label_bytes]u8 = undefined;
-    const build_label = try output_contracts.writePlainBuildLabel(
-        &label_buf,
-        build_channel,
-        build_options.app_version,
-        build_options.git_commit,
-    );
+    const build_label = try output_contracts.writePlainBuildLabel(&label_buf, build_options.app_version);
 
     const fast = try askHeaderMessage(alloc, .{
         .model = "anthropic/claude-sonnet-5.5",
@@ -1279,12 +1298,7 @@ test "askHeaderMessage shows help hint without empty model separator" {
     const alloc = std.testing.allocator;
 
     var label_buf: [output_contracts.plain_build_label_bytes]u8 = undefined;
-    const build_label = try output_contracts.writePlainBuildLabel(
-        &label_buf,
-        build_channel,
-        build_options.app_version,
-        build_options.git_commit,
-    );
+    const build_label = try output_contracts.writePlainBuildLabel(&label_buf, build_options.app_version);
     const message = try askHeaderMessage(alloc, .{});
     defer alloc.free(message);
     const expected = try alloc.print(
@@ -1645,4 +1659,43 @@ test "buildSessionStatusLine cuts at the Ultrafast marker without leaving its co
         try grid.feed(line);
         try std.testing.expect(grid.current_style.fg.eql(case.fg));
     }
+}
+
+test "statusline shows latest cache hit and reported session totals" {
+    var buf: [256]u8 = undefined;
+    const items: StatuslineItems = .{
+        .context_used = 43_000,
+        .context_total = 1_000_000,
+        .usage = .{ .input_tokens = 100_000, .output_tokens = 2000, .cache_read_tokens = 99_000, .cache_write_tokens = 0 },
+        .latest_cache_hit_tenths = 996,
+    };
+    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, items, 120, &buf);
+    try std.testing.expectEqualStrings("ask · gpt-5 · 43k/1000k 4% · CH99.6% · in100k · ↓2.0k · R99k · W0 · cost?", line);
+    var narrow_items = items;
+    narrow_items.auto_compact_percent = 80;
+    const narrow = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, narrow_items, 40, &buf);
+    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(narrow) <= 40);
+    try std.testing.expect(std.mem.find(u8, narrow, "CH99.6%") != null);
+}
+
+test "statusline distinguishes missing cache data from a zero hit" {
+    var buf: [128]u8 = undefined;
+    var items: StatuslineItems = .{ .usage = .{ .input_tokens = 10 } };
+    const unknown = buildSessionStatusLine("openai/gpt-5", .auto, false, items, 80, &buf);
+    try std.testing.expectEqualStrings("gpt-5 · CH? · in10 · cost?", unknown);
+    items.latest_cache_hit_tenths = 0;
+    items.usage.cache_read_tokens = 0;
+    const cold = buildSessionStatusLine("openai/gpt-5", .auto, false, items, 80, &buf);
+    try std.testing.expectEqualStrings("gpt-5 · CH0.0% · in10 · R0 · cost?", cold);
+}
+
+test "statusline renders partial ledger cost and auto compaction with unknown context" {
+    var buf: [256]u8 = undefined;
+    const items: StatuslineItems = .{
+        .context_total = 100_000,
+        .auto_compact_percent = 80,
+        .billing = .{ .tally = .{ .requests = 2, .reported = 1, .unavailable = 1, .usd = try session_usage.parseDecimal("0.012") } },
+    };
+    const line = buildSessionStatusLine("openai/gpt-5", .auto, false, items, 120, &buf);
+    try std.testing.expectEqualStrings("gpt-5 · ?/100k · auto80% · $0.012 partial", line);
 }

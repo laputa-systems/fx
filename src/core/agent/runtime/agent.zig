@@ -3,6 +3,7 @@ const fleet_profile = @import("../../config/fleet_profile.zig");
 const testing_allocator = @import("../../shared/testing_allocator.zig");
 const durable_model = @import("../../shared/durable_model.zig");
 const model_provider = @import("../../config/model_provider.zig");
+const test_providers = @import("../../shared/test_providers.zig");
 const agent_stream_provider = @import("../stream_provider.zig");
 const types = @import("../../shared/types.zig");
 const runtime_prompt_context = @import("prompt_context.zig");
@@ -685,35 +686,35 @@ const LearnedWindowWalk = struct {
 
 test "a resumed Agent learns the context window its saved calls show a compaction fixed" {
     const alloc = std.testing.allocator;
-    const route = "gateway\x00private/model";
+    const route = "omlx\x00private/model";
     const refused = runtime_prompt_context.estimateOf(.{ .serialized_bytes = 600_000, .text_tokens = 150_000, .estimated_input_tokens = 150_000 });
     const smaller = runtime_prompt_context.estimateOf(.{ .serialized_bytes = 520_000, .text_tokens = 130_000, .estimated_input_tokens = 130_000 });
     const compacted = runtime_prompt_context.estimateOf(.{ .serialized_bytes = 160_000, .text_tokens = 40_000, .estimated_input_tokens = 40_000 });
     const larger = runtime_prompt_context.estimateOf(.{ .serialized_bytes = 640_000, .text_tokens = 160_000, .estimated_input_tokens = 160_000 });
     const fixed = [_]types.ModelCallRecord{
-        .{ .at_ms = 1, .provider = "gateway", .model = "private/model", .outcome = .failed, .failure = "invalid_request", .request_estimate = refused },
-        .{ .at_ms = 2, .provider = "gateway", .model = "private/model", .purpose = .compaction },
-        .{ .at_ms = 3, .provider = "gateway", .model = "private/model", .finish = "stop", .input_tokens = 40_000, .request_estimate = compacted },
+        .{ .at_ms = 1, .provider = "omlx", .model = "private/model", .outcome = .failed, .failure = "invalid_request", .request_estimate = refused },
+        .{ .at_ms = 2, .provider = "omlx", .model = "private/model", .purpose = .compaction },
+        .{ .at_ms = 3, .provider = "omlx", .model = "private/model", .finish = "stop", .input_tokens = 40_000, .request_estimate = compacted },
     };
-    const larger_taken: types.ModelCallRecord = .{ .at_ms = 5, .provider = "gateway", .model = "private/model", .finish = "stop", .input_tokens = 160_000, .request_estimate = larger };
+    const larger_taken: types.ModelCallRecord = .{ .at_ms = 5, .provider = "omlx", .model = "private/model", .finish = "stop", .input_tokens = 160_000, .request_estimate = larger };
     const Case = struct { name: []const u8, calls: []const types.ModelCallRecord, learned: ?usize };
     const cases = [_]Case{
         .{ .name = "refused, compacted, then taken", .calls = &fixed, .learned = 150_000 },
         .{ .name = "refused, then taken with no compaction", .calls = &.{ fixed[0], fixed[2] }, .learned = null },
         .{ .name = "refused, compacted, not taken yet", .calls = fixed[0..2], .learned = null },
         .{ .name = "a cause a size cannot explain", .calls = &.{
-            .{ .at_ms = 1, .provider = "gateway", .model = "private/model", .outcome = .failed, .failure = "rate_limited", .request_estimate = refused },
+            .{ .at_ms = 1, .provider = "omlx", .model = "private/model", .outcome = .failed, .failure = "rate_limited", .request_estimate = refused },
             fixed[1],
             fixed[2],
         }, .learned = null },
         .{ .name = "another model's refusal", .calls = &.{
-            .{ .at_ms = 1, .provider = "gateway", .model = "other/model", .outcome = .failed, .failure = "invalid_request", .request_estimate = refused },
+            .{ .at_ms = 1, .provider = "omlx", .model = "other/model", .outcome = .failed, .failure = "invalid_request", .request_estimate = refused },
             fixed[1],
             fixed[2],
         }, .learned = null },
         .{ .name = "two refusals keep the smaller", .calls = &.{
             fixed[0],                                                                                                                                          fixed[1], fixed[2],
-            .{ .at_ms = 4, .provider = "gateway", .model = "private/model", .outcome = .failed, .failure = "request_too_large", .request_estimate = smaller }, fixed[1], fixed[2],
+            .{ .at_ms = 4, .provider = "omlx", .model = "private/model", .outcome = .failed, .failure = "request_too_large", .request_estimate = smaller }, fixed[1], fixed[2],
         }, .learned = 130_000 },
         .{ .name = "the request taken after compaction was no smaller", .calls = &.{ fixed[0], fixed[1], larger_taken }, .learned = null },
         .{ .name = "a larger request taken later shows the window was wrong", .calls = &.{ fixed[0], fixed[1], fixed[2], larger_taken }, .learned = null },
@@ -728,7 +729,7 @@ test "a resumed Agent learns the context window its saved calls show a compactio
         var agent: Agent = .{};
         defer agent.deinit(alloc);
         agent.restoreLearnedContextWindow(&history, route);
-        try std.testing.expectEqual(case.learned, agent.learnedContextWindow("gateway", "private/model"));
+        try std.testing.expectEqual(case.learned, agent.learnedContextWindow("omlx", "private/model"));
     }
 
     // A window this process learned stays.
@@ -741,47 +742,47 @@ test "a resumed Agent learns the context window its saved calls show a compactio
         .execution = .{ .model_calls = @constCast(&fixed) },
     } }};
     live.restoreLearnedContextWindow(&history, route);
-    try std.testing.expectEqual(@as(?usize, 90_000), live.learnedContextWindow("gateway", "private/model"));
+    try std.testing.expectEqual(@as(?usize, 90_000), live.learnedContextWindow("omlx", "private/model"));
 }
 
 test "a learned context window keeps the smallest refusal for its model and outlives the turns" {
     const alloc = std.testing.allocator;
     var agent: Agent = .{};
     defer agent.deinit(alloc);
-    const route = try model_provider.routeKey(alloc, .gateway, "private/model");
+    const route = try model_provider.routeKey(alloc, test_providers.omlx, "private/model");
     defer alloc.free(route);
-    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("gateway", "private/model"));
+    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("omlx", "private/model"));
 
     agent.learnContextWindow(route, 131_000);
     agent.learnContextWindow(route, 140_000);
-    try std.testing.expectEqual(@as(?usize, 131_000), agent.learnedContextWindow("gateway", "private/model"));
-    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("gateway", "other/model"));
+    try std.testing.expectEqual(@as(?usize, 131_000), agent.learnedContextWindow("omlx", "private/model"));
+    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("omlx", "other/model"));
 
     // Compaction and a replaced history change the turns, not the model.
     agent.dropHistory(alloc);
     try agent.restoreHistory(alloc, &.{});
     agent.clearHistory(alloc);
-    try std.testing.expectEqual(@as(?usize, 131_000), agent.learnedContextWindow("gateway", "private/model"));
+    try std.testing.expectEqual(@as(?usize, 131_000), agent.learnedContextWindow("omlx", "private/model"));
 
     // A request no larger than the refusal, taken after compaction, keeps it;
     // one as large as the window shows the window was wrong.
     agent.learnFromRefusal(route, 150_000, 40_000);
-    try std.testing.expectEqual(@as(?usize, 131_000), agent.learnedContextWindow("gateway", "private/model"));
+    try std.testing.expectEqual(@as(?usize, 131_000), agent.learnedContextWindow("omlx", "private/model"));
     agent.noteTakenRequest(route, 130_999);
-    try std.testing.expectEqual(@as(?usize, 131_000), agent.learnedContextWindow("gateway", "private/model"));
+    try std.testing.expectEqual(@as(?usize, 131_000), agent.learnedContextWindow("omlx", "private/model"));
     agent.noteTakenRequest(route, 131_000);
-    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("gateway", "private/model"));
+    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("omlx", "private/model"));
     agent.learnFromRefusal(route, 120_000, 125_000);
-    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("gateway", "private/model"));
+    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("omlx", "private/model"));
     agent.learnContextWindow(route, 131_000);
 
     // Another model's refusal replaces it, and an unmatchable route changes nothing.
-    const other = try model_provider.routeKey(alloc, .gateway, "other/model");
+    const other = try model_provider.routeKey(alloc, test_providers.omlx, "other/model");
     defer alloc.free(other);
     agent.learnContextWindow(other, 200_000);
     agent.learnContextWindow("", 1);
-    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("gateway", "private/model"));
-    try std.testing.expectEqual(@as(?usize, 200_000), agent.learnedContextWindow("gateway", "other/model"));
+    try std.testing.expectEqual(@as(?usize, null), agent.learnedContextWindow("omlx", "private/model"));
+    try std.testing.expectEqual(@as(?usize, 200_000), agent.learnedContextWindow("omlx", "other/model"));
 }
 
 const max_requested_compaction_model_bytes: usize = durable_model.max_bytes;
@@ -1436,9 +1437,9 @@ test "Agent request size limit only lowers, follows the model, and dies with cle
     try std.testing.expectEqual(@as(?usize, null), agent.requestByteLimit("other/model"));
 
     // Two providers that name the same model learn their own limits.
-    const gateway_route = try model_provider.routeKey(alloc, .gateway, "same/model");
+    const gateway_route = try model_provider.routeKey(alloc, test_providers.omlx, "same/model");
     defer alloc.free(gateway_route);
-    const codex_route = try model_provider.routeKey(alloc, .codex, "same/model");
+    const codex_route = try model_provider.routeKey(alloc, test_providers.opencode_go, "same/model");
     defer alloc.free(codex_route);
     agent.lowerRequestByteLimit(gateway_route, 5000);
     try std.testing.expectEqual(@as(?usize, 5000), agent.requestByteLimit(gateway_route));

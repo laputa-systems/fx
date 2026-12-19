@@ -4753,7 +4753,7 @@ fn writeTurnContext(
     defer out.deinit();
 
     try out.writer.writeAll("<fx-turn-context>\n");
-    try out.writer.print("fx_version: {s}\nfx_channel: {s}\n", .{ build_options.app_version, build_options.update_channel });
+    try out.writer.print("fx_version: {s}\n", .{build_options.app_version});
     try out.writer.writeAll("workspace_root: ");
     try model_context_encoding.writeScalar(&out.writer, if (workspace_root.len > 0) workspace_root else "(unavailable)");
     try out.writer.writeByte('\n');
@@ -4810,7 +4810,7 @@ fn buildTurnContextFragmentForHost(
 
     var out: std.Io.Writer.Allocating = .init(arena);
     defer out.deinit();
-    try out.writer.print("<fx-turn-context>\nfx_version: {s}\nfx_channel: {s}\nworkspace_root: ", .{ build_options.app_version, build_options.update_channel });
+    try out.writer.print("<fx-turn-context>\nfx_version: {s}\nworkspace_root: ", .{build_options.app_version});
     try model_context_encoding.writeScalar(&out.writer, workspace.root);
     try out.writer.writeAll("\ncurrent_directory: ");
     try model_context_encoding.writeScalar(&out.writer, workspace.cwd);
@@ -5738,14 +5738,14 @@ test "turn context uses explicit browser workspace and git unavailable state" {
     try expectNotContains(fragment, "git_branch:");
 }
 
-test "turn context names fx_version and fx_channel on native and host paths" {
+test "turn context names fx_version on native and host paths" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
     const expected = try arena.print(
-        "<fx-turn-context>\nfx_version: {s}\nfx_channel: {s}\nworkspace_root: ",
-        .{ build_options.app_version, build_options.update_channel },
+        "<fx-turn-context>\nfx_version: {s}\nworkspace_root: ",
+        .{build_options.app_version},
     );
 
     const native = try buildTurnContextFragment(arena, "/tmp/workspace", "");

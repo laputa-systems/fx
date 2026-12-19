@@ -50,7 +50,7 @@ const ProgressFn = web_search_contract.ProgressFn;
 
 pub const default_model = "google/gemini-4-neon";
 pub const title_model = "openai/gpt-5.6-luna";
-pub const default_chat_url = if (fleet_profile.enabled) "" else "https://ai-gateway.vercel.sh/v4/ai/language-model";
+pub const default_chat_url = "https://ai-gateway.vercel.sh/v4/ai/language-model";
 pub const models_path = "/coding-agent/v1/models";
 const credits_path = "/coding-agent/v1/credits";
 pub const retry_count: usize = 3;
@@ -4969,7 +4969,8 @@ test "with the gateway endpoint setting on, every Gateway address is the endpoin
     // its catalog request is never made.
     try std.testing.expectEqual(api_key_validator_contract.Result.accepted, validateApiKey(null, alloc, "vck_unchecked"));
     const login = credentials.catalogAccessForCredential(.fx_login, "login-token", "team_1");
-    try std.testing.expectError(error.EndpointInUse, fetchModelCatalogResponse(alloc, login, models_path, null, null));
+    const refused_login = try fetchModelCatalogResponse(alloc, login, models_path, null, null);
+    try std.testing.expectEqual(std.http.Status.unauthorized, refused_login.http_status);
     // Nor is a credits request, such as a saved login's team check.
     for ([_]?credentials.Source{ .fx_login, .stored_key, .vercel_oidc_token, null }) |source| {
         var refused = fetchCredits(null, alloc, .{ .credential = "login-token", .credential_source = source, .tenant = "team_1" });

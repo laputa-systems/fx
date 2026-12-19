@@ -231,5 +231,8 @@ jobs:
             mcp-stdio.test.ts \
             sessions.test.ts \
             session-recovery.test.ts \
+            gateway-api-key.test.ts \
             permission-errors.test.ts \
-            file-tool-permissions.test.ts
+            file-tool-permissions.test.ts \
+            tui-external-editor.test.ts \
+            tui-usage-footer.test.ts

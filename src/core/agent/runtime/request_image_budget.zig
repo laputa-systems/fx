@@ -9,6 +9,7 @@ const types = @import("../../shared/types.zig");
 const image_attachments = @import("../../images/image_attachments.zig");
 const image_data = @import("../../images/image_data.zig");
 const model_provider = @import("../../config/model_provider.zig");
+const test_providers = @import("../../shared/test_providers.zig");
 const utf8PrefixLength = @import("../../config/context_limits.zig").utf8PrefixLength;
 
 const Allocator = std.mem.Allocator;
@@ -401,9 +402,9 @@ test "a conversation knows which images its model took, and keeps the newest ref
     refusals.noteAccepted(&@as([model_provider.max_route_key_bytes + 1]u8, @splat('m')), &.{1});
     try std.testing.expectEqualSlices(u64, &.{1}, try refusals.untried(arena, "a/model", &.{1}));
     // Another provider that names the same model has taken none of them.
-    refusals.noteAccepted(try model_provider.routeKey(arena, .gateway, "a/model"), &.{ 1, 2 });
-    try std.testing.expectEqualSlices(u64, &.{}, try refusals.untried(arena, try model_provider.routeKey(arena, .gateway, "a/model"), &.{ 1, 2 }));
-    try std.testing.expectEqualSlices(u64, &.{ 1, 2 }, try refusals.untried(arena, try model_provider.routeKey(arena, .codex, "a/model"), &.{ 1, 2 }));
+    refusals.noteAccepted(try model_provider.routeKey(arena, test_providers.omlx, "a/model"), &.{ 1, 2 });
+    try std.testing.expectEqualSlices(u64, &.{}, try refusals.untried(arena, try model_provider.routeKey(arena, test_providers.omlx, "a/model"), &.{ 1, 2 }));
+    try std.testing.expectEqualSlices(u64, &.{ 1, 2 }, try refusals.untried(arena, try model_provider.routeKey(arena, test_providers.opencode_go, "a/model"), &.{ 1, 2 }));
 
     refusals.noteRefused(&.{ 7, 7 });
     try std.testing.expectEqual(@as(usize, 1), refusals.refused_len);

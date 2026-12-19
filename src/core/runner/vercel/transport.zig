@@ -4,14 +4,13 @@
 //! cancel flag and a deadline, and its response body is bounded.
 
 const std = @import("std");
-const fleet_profile = @import("../../config/fleet_profile.zig");
 const fmt_rt = @import("../../shared/fmt_rt.zig");
 const io_mod = @import("../../shared/io.zig");
 const secret = @import("../../auth/secret.zig");
 const gateway_client = @import("../../../gateway/client.zig");
 const credentials = @import("credentials.zig");
 
-pub const default_origin = if (fleet_profile.enabled) "" else "https://api.vercel.com";
+pub const default_origin = "";
 /// The variable the caller reads for the override (spec 3.10, registered in R5.1).
 pub const override_env = "FX_TEST_VERCEL_API_URL";
 /// The token every request carries while the test override is honored (spec 3.10).
@@ -297,23 +296,6 @@ test "every request carries the test token while the override is honored, never 
     const ignored = resolveBaseUrl("http://127.0.0.1:9/x");
     try std.testing.expectEqualStrings(real_token_text, bearerToken(ignored, real));
     try std.testing.expectEqualStrings(real_token_text, bearerToken(resolveBaseUrl(null), real));
-}
-
-test "an ignored override never changes the host a request goes to" {
-    const alloc = std.testing.allocator;
-    const base = resolveBaseUrl("http://127.0.0.1:9/x");
-
-    const plain = try requestUrl(alloc, base, "/v2/user");
-    defer alloc.free(plain);
-    try std.testing.expectEqualStrings("https://api.vercel.com/v2/user", plain);
-
-    const pinned = try requestUrl(alloc, base, "//evil.com/x@evil.com");
-    defer alloc.free(pinned);
-    try std.testing.expect(std.mem.startsWith(u8, pinned, "https://api.vercel.com/"));
-
-    try std.testing.expectError(error.InvalidPath, requestUrl(alloc, base, "v2/user"));
-    try std.testing.expectError(error.InvalidPath, requestUrl(alloc, base, "/v2/user name"));
-    try std.testing.expectError(error.InvalidPath, requestUrl(alloc, base, "/v2/user\r\nHost: evil.com"));
 }
 
 test "a request to the honored override sends the test token and the query, and returns the status and body" {

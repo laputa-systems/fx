@@ -1,6 +1,5 @@
 const std = @import("std");
 const display_width = @import("../../core/shared/display_width.zig");
-const fleet_profile = @import("../../core/config/fleet_profile.zig");
 const list_window = @import("../../core/shared/list_window.zig");
 const model_cache_runtime = @import("../../core/app/model_cache_runtime.zig");
 const model_capabilities = @import("../../core/config/model_capabilities.zig");
@@ -126,16 +125,8 @@ const ModelMenuLayout = struct {
 /// own heading: only for a team that has Token Pass, only while nothing is
 /// typed, since a search ranks models by match, and only when other models
 /// follow them.
-fn tokenPassLeadCount(projection: ModelMenuProjection, match_count: usize) ?usize {
-    if (comptime fleet_profile.enabled) return null;
-    if (!projection.token_pass or projection.query.len > 0) return null;
-    var count: usize = 0;
-    while (count < match_count) : (count += 1) {
-        const item = projection.itemAt(count) orelse break;
-        if (!item.token_pass) break;
-    }
-    if (count == 0 or count == match_count) return null;
-    return count;
+fn tokenPassLeadCount(_: ModelMenuProjection, _: usize) ?usize {
+    return null;
 }
 
 /// One line of a grouped list: the Token Pass heading, its models, a gap,
@@ -224,7 +215,7 @@ pub inline fn composeModelMenuRow(
     const item_row: u16, const display_index: usize = if (layout.token_pass_rows) |token_pass_rows| blk: {
         const line = groupedFirstLine(window_start, token_pass_rows, layout.match_count, layout.body_rows) + body_offset;
         switch (groupedLine(line, token_pass_rows)) {
-            .token_pass_heading => return composeGroupHeading(alloc, if (comptime fleet_profile.enabled) "Models" else "Token Pass", width),
+            .token_pass_heading => return composeGroupHeading(alloc, "Models" , width),
             .gap => return row,
             .others_heading => return composeGroupHeading(alloc, "All Models", width),
             .item => |index| break :blk .{ 0, index },
@@ -291,7 +282,7 @@ fn providerTabLabel(index: usize) []const u8 {
         .all => "All",
         .anthropic => "Anthropic",
         .openai => "OpenAI",
-        .xai => if (comptime fleet_profile.enabled) "Other" else "xAI",
+        .xai => "Other",
         .zai => "Z.AI",
         .others => "Others",
     };
@@ -522,7 +513,7 @@ fn composeTitleRow(
 // offers shows as the footer's mark, so the row reads as one model, not a fast variant.
 const fast_fact = "Fast";
 // Listed first, so a narrow row cuts the other facts and keeps this one.
-const token_pass_fact = if (fleet_profile.enabled) "" else "Token Pass";
+const token_pass_fact = "";
 
 fn composeStateRow(alloc: Allocator, projection: ModelMenuProjection, width: u16) !std.ArrayList(u8) {
     const text = switch (projection.load_state) {
@@ -534,57 +525,19 @@ fn composeStateRow(alloc: Allocator, projection: ModelMenuProjection, width: u16
 }
 
 fn loadedCatalogStatusText(state: model_cache_runtime.ModelMenuCatalogState) ?[]const u8 {
-    if (comptime fleet_profile.enabled) {
-        if (retryableFailureText(state.failure)) |text| return text;
-        if (state.from_profile_settings) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
-        if (state.private_models_hidden) return null;
-        if (state.access_level == .authenticated) return "Provider catalog: models from profile settings.";
-        return null;
-    }
     if (retryableFailureText(state.failure)) |text| return text;
     if (state.from_profile_settings) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
-    if (state.private_models_hidden) {
-        const reason = state.public_only_reason orelse return "Using the public model catalog.";
-        return switch (reason) {
-            .no_credential => "Using the public model catalog; sign in or use an API key for team-private models.",
-            .fx_login_team_required => "Choose a Vercel team to load its private models.",
-            .fx_login_refresh_required => "Vercel sign-in must refresh before team-private models can load.",
-            .credential_refresh_required => "The selected sign-in must refresh before authenticated models can load.",
-            .credential_refresh_failed => "Vercel sign-in refresh failed; using the public model catalog.",
-            .authenticated_credential_rejected => "Your Gateway credential was rejected; using the public model catalog.",
-            .chatgpt_subscription => "Codex models require an authenticated Codex catalog.",
-            .grok_subscription => "Grok models require an authenticated Grok catalog.",
-        };
-    }
-    if (state.access_level == .authenticated) {
-        const source = state.source orelse return "Using an authenticated AI Gateway catalog.";
-        return switch (source) {
-            .fx_login => "Gateway catalog: authenticated with fx login.",
-            .ai_gateway_api_key => "Note: Gateway catalog is authenticated with an API key",
-            .vercel_oidc_token => "Gateway catalog: authenticated with the Vercel session.",
-            .stored_key => "Gateway catalog: authenticated with the stored API key.",
-            .chatgpt_subscription => "Codex catalog: authenticated with a subscription.",
-            .grok_subscription => "Grok catalog: authenticated with a subscription.",
-            .gemini_api_key => "Google catalog: authenticated with Gemini API key.",
-            .google_subscription => "Using your Google AI Ultra plan",
-            .host_managed => "Provider catalog: authentication is managed by the host.",
-            .configured => "Provider catalog: models from profile settings.",
-        };
-    }
+    if (state.private_models_hidden) return null;
+    if (state.access_level == .authenticated) return "Provider catalog: models from profile settings.";
     return null;
 }
 
 fn retryableFailureText(failure: ?model_cache_runtime.ModelMenuCatalogState.Failure) ?[]const u8 {
     const value = failure orelse return null;
     if (!value.retryable) return null;
-    if (comptime fleet_profile.enabled) return switch (value.category) {
+    return switch (value.category) {
         .rate_limited => "The provider rate limited model discovery; fx retries automatically.",
         .transport, .gateway_unavailable => "Could not reach the model provider; fx retries automatically.",
-        else => "Could not refresh model catalog; fx retries automatically.",
-    };
-    return switch (value.category) {
-        .rate_limited => "AI Gateway rate limited model discovery; fx retries automatically.",
-        .transport, .gateway_unavailable => "Could not reach AI Gateway; fx retries automatically.",
         else => "Could not refresh model catalog; fx retries automatically.",
     };
 }
@@ -743,7 +696,7 @@ test "model menu states and navigation budget stay bounded" {
     const failed: ModelMenuProjection = .{ .active = true, .load_state = .failed, .catalog_state = .{ .failure = .{ .category = .transport, .retryable = true } } };
     var failed_state = try composeModelMenuRow(alloc, failed, 2, 80, menuRowCount(failed, 80, 10));
     defer failed_state.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, failed_state.items, "Could not reach AI Gateway; fx retries automatically.") != null);
+    try std.testing.expect(std.mem.find(u8, failed_state.items, "Could not reach the model provider; fx retries automatically.") != null);
 
     const items = [_]model_cache_runtime.ModelMenuItem{
         .{ .id = @constCast("a/one"), .provider = "a", .capabilities = .{} },
@@ -760,9 +713,7 @@ test "empty model menu keeps catalog provenance below the empty state" {
         .active = true,
         .load_state = .ready,
         .catalog_state = .{
-            .access_level = .public_only,
-            .public_only_reason = .no_credential,
-            .private_models_hidden = true,
+            .from_profile_settings = true,
         },
     };
     const rows = menuRowCount(projection, 80, 10);
@@ -778,7 +729,7 @@ test "empty model menu keeps catalog provenance below the empty state" {
 
     var status = try composeModelMenuRow(alloc, projection, 4, 80, rows);
     defer status.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, status.items, "Using the public model catalog") != null);
+    try std.testing.expect(std.mem.find(u8, status.items, "Models from settings") != null);
 }
 
 test "model menu caps inline browse at twenty and prioritizes tiny selection" {
@@ -820,7 +771,6 @@ test "model menu places catalog note after an item gap and preserves the heading
         .items = &items,
         .catalog_state = .{
             .access_level = .authenticated,
-            .source = .ai_gateway_api_key,
         },
     };
     const rows = menuRowCount(projection, 120, 10);
@@ -840,7 +790,7 @@ test "model menu places catalog note after an item gap and preserves the heading
 
     var status = try composeModelMenuRow(alloc, projection, 5, 120, rows);
     defer status.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, status.items, "Note: Gateway catalog is authenticated with an API key") != null);
+    try std.testing.expect(std.mem.find(u8, status.items, "Provider catalog: models from profile settings.") != null);
 }
 
 test "model menu draws a catalog's escape bytes as text" {
@@ -959,24 +909,18 @@ test "configured model menu identifies profile settings without Gateway sign-in"
 
 test "model menu status follows provenance and retryable failure precedence" {
     try std.testing.expectEqualStrings(
-        "Gateway catalog: authenticated with fx login.",
-        loadedCatalogStatusText(.{ .access_level = .authenticated, .source = .fx_login }).?,
+        "Provider catalog: models from profile settings.",
+        loadedCatalogStatusText(.{ .access_level = .authenticated }).?,
     );
+    try std.testing.expect(loadedCatalogStatusText(.{ .private_models_hidden = true }) == null);
 
     const cases = [_]struct {
         state: model_cache_runtime.ModelMenuCatalogState,
         expected: []const u8,
     }{
-        .{ .state = .{ .public_only_reason = .no_credential, .private_models_hidden = true }, .expected = "Using the public model catalog; sign in or use an API key for team-private models." },
-        .{ .state = .{ .public_only_reason = .fx_login_team_required, .private_models_hidden = true }, .expected = "Choose a Vercel team to load its private models." },
-        .{ .state = .{ .public_only_reason = .fx_login_refresh_required, .private_models_hidden = true }, .expected = "Vercel sign-in must refresh before team-private models can load." },
-        .{ .state = .{ .public_only_reason = .credential_refresh_failed, .private_models_hidden = true }, .expected = "Vercel sign-in refresh failed; using the public model catalog." },
-        .{ .state = .{ .public_only_reason = .authenticated_credential_rejected, .private_models_hidden = true }, .expected = "Your Gateway credential was rejected; using the public model catalog." },
-        .{ .state = .{ .public_only_reason = .chatgpt_subscription, .private_models_hidden = true }, .expected = "Codex models require an authenticated Codex catalog." },
-        .{ .state = .{ .public_only_reason = .grok_subscription, .private_models_hidden = true }, .expected = "Grok models require an authenticated Grok catalog." },
-        .{ .state = .{ .failure = .{ .category = .transport, .retryable = true } }, .expected = "Could not reach AI Gateway; fx retries automatically." },
-        .{ .state = .{ .access_level = .public_only, .public_only_reason = .no_credential, .private_models_hidden = true, .failure = .{ .category = .rate_limited, .retryable = true } }, .expected = "AI Gateway rate limited model discovery; fx retries automatically." },
-        .{ .state = .{ .access_level = .authenticated, .failure = .{ .category = .rate_limited, .retryable = true } }, .expected = "AI Gateway rate limited model discovery; fx retries automatically." },
+        .{ .state = .{ .failure = .{ .category = .transport, .retryable = true } }, .expected = "Could not reach the model provider; fx retries automatically." },
+        .{ .state = .{ .access_level = .public_only, .public_only_reason = .no_credential, .private_models_hidden = true, .failure = .{ .category = .rate_limited, .retryable = true } }, .expected = "The provider rate limited model discovery; fx retries automatically." },
+        .{ .state = .{ .access_level = .authenticated, .failure = .{ .category = .rate_limited, .retryable = true } }, .expected = "The provider rate limited model discovery; fx retries automatically." },
         .{ .state = .{ .access_level = .authenticated, .failure = .{ .category = .runtime, .retryable = true } }, .expected = "Could not refresh model catalog; fx retries automatically." },
     };
 
@@ -1188,63 +1132,6 @@ test "model menu labels -fast models Fast and marks models that offer Fast mode 
     try std.testing.expect(std.mem.find(u8, fast_with_option.items, "1M context   Fast ⚡︎") != null);
 }
 
-test "model menu tags Token Pass models for a team with Token Pass and leaves their Fast mode out" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{
-            .id = @constCast("zai/glm-5.3"),
-            .provider = "zai",
-            .capabilities = .{ .context_window = 200_000, .supports_fast_mode = true },
-            .token_pass = true,
-        },
-        .{
-            .id = @constCast("zai/glm-5.3-fast"),
-            .provider = "zai",
-            .capabilities = .{ .context_window = 200_000 },
-        },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-        .token_pass = true,
-    };
-    const rows = menuRowCount(projection, 100, 20);
-    try std.testing.expectEqual(@as(u16, 7), rows);
-
-    // Under the Token Pass heading the rows leave the tag out, and Fast mode
-    // too, since Token Pass credit does not pay for it.
-    var featured = try composeModelMenuRow(alloc, projection, 3, 100, rows);
-    defer featured.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, featured.items, "zai/glm-5.3") != null);
-    try std.testing.expect(std.mem.find(u8, featured.items, "200K context") != null);
-    try std.testing.expect(std.mem.find(u8, featured.items, "⚡︎") == null);
-    try std.testing.expect(std.mem.find(u8, featured.items, "Token Pass") == null);
-
-    var other = try composeModelMenuRow(alloc, projection, 6, 100, rows);
-    defer other.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, other.items, "zai/glm-5.3-fast") != null);
-    try std.testing.expect(std.mem.find(u8, other.items, "Token Pass") == null);
-
-    // A search has no headings, so the tag gets its own column, and the
-    // other model's facts still line up after the empty tag cell.
-    var searched = projection;
-    searched.query = "glm";
-    const searched_rows = menuRowCount(searched, 100, 20);
-    var tagged = try composeModelMenuRow(alloc, searched, 2, 100, searched_rows);
-    defer tagged.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, tagged.items, "Token Pass   200K context") != null);
-    try std.testing.expect(std.mem.find(u8, tagged.items, "⚡︎") == null);
-    var untagged = try composeModelMenuRow(alloc, searched, 3, 100, searched_rows);
-    defer untagged.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, untagged.items, "zai/glm-5.3-fast") != null);
-    try std.testing.expect(std.mem.find(u8, untagged.items, "Token Pass") == null);
-    try std.testing.expectEqual(
-        display_width.visibleWidthIgnoringAnsi(tagged.items[0..std.mem.find(u8, tagged.items, "200K context").?]),
-        display_width.visibleWidthIgnoringAnsi(untagged.items[0..std.mem.find(u8, untagged.items, "200K context").?]),
-    );
-}
-
 /// Draws every row of the menu into a VT grid of `width` columns, as the
 /// terminal would show it.
 fn renderMenuGrid(alloc: Allocator, projection: ModelMenuProjection, width: u16, max_rows: u16) !vt_emulator.Grid {
@@ -1281,10 +1168,9 @@ const column_test_items = [_]model_cache_runtime.ModelMenuItem{
 
 test "model menu facts line up in columns through the VT and drop whole columns as the terminal narrows" {
     const alloc = std.testing.allocator;
-    const projection: ModelMenuProjection = .{ .active = true, .load_state = .ready, .items = &column_test_items, .token_pass = true };
-    // Grid rows: 1 header, 2 gap, 3 Token Pass heading, 4-5 its models, 6 gap,
-    // 7 All Models heading, 8-10 the rest.
-    const model_rows = [_]u16{ 4, 5, 8, 9, 10 };
+    const projection: ModelMenuProjection = .{ .active = true, .load_state = .ready, .items = &column_test_items };
+    // Grid rows: 1 header, 2 gap, 3-7 the models as the catalog lists them.
+    const model_rows = [_]u16{ 3, 4, 5, 6, 7 };
     const cases = [_]struct { width: u16, context: bool, output: bool, speed: bool }{
         .{ .width = 120, .context = true, .output = true, .speed = true },
         .{ .width = 80, .context = true, .output = true, .speed = true },
@@ -1296,9 +1182,6 @@ test "model menu facts line up in columns through the VT and drop whole columns 
     for (cases) |case| {
         var grid = try renderMenuGrid(alloc, projection, case.width, 20);
         defer grid.deinit();
-        try std.testing.expectEqual(@as(?usize, 2), try gridColumnOf(alloc, &grid, 3, "Token Pass"));
-        try std.testing.expectEqual(@as(?usize, 2), try gridColumnOf(alloc, &grid, 7, "All Models"));
-
         // Every label sits in one column down the list, whatever the number
         // before it, and a dropped column leaves no trace.
         var context_column: ?usize = null;
@@ -1318,12 +1201,11 @@ test "model menu facts line up in columns through the VT and drop whole columns 
             }
         }
         try std.testing.expectEqual(case.output, output_column != null);
-        try std.testing.expectEqual(case.speed, (try gridColumnOf(alloc, &grid, 8, "⚡︎")) != null);
+        try std.testing.expectEqual(case.speed, (try gridColumnOf(alloc, &grid, 5, "⚡︎")) != null);
         if (case.speed) {
-            try std.testing.expectEqual(try gridColumnOf(alloc, &grid, 8, "⚡︎"), try gridColumnOf(alloc, &grid, 10, "Fast"));
+            try std.testing.expectEqual(try gridColumnOf(alloc, &grid, 5, "⚡︎"), try gridColumnOf(alloc, &grid, 7, "Fast"));
+            try std.testing.expectEqual(try gridColumnOf(alloc, &grid, 5, "⚡︎"), try gridColumnOf(alloc, &grid, 3, "⚡︎"));
         }
-        // The Token Pass model that offers Fast mode leaves it out.
-        try std.testing.expect((try gridColumnOf(alloc, &grid, 4, "⚡︎")) == null);
     }
 
     // At 120 columns the cells read as the design shows them.
@@ -1332,11 +1214,11 @@ test "model menu facts line up in columns through the VT and drop whole columns 
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(alloc);
     const expected = [_]struct { row: u16, text: []const u8 }{
-        .{ .row = 4, .text = "moonshotai/kimi-k3                  1M context   128K output" },
-        .{ .row = 5, .text = "zai/glm-5.3-flash                   1M context   131K output" },
-        .{ .row = 8, .text = "openai/gpt-6.1-terra             1.05M context   128K output   ⚡︎" },
-        .{ .row = 9, .text = "amazon/nova-pro                   300K context     8K output" },
-        .{ .row = 10, .text = "anthropic/claude-opus-5.5-fast      1M context   128K output   Fast" },
+        .{ .row = 3, .text = "moonshotai/kimi-k3                  1M context   128K output   ⚡︎" },
+        .{ .row = 4, .text = "zai/glm-5.3-flash                   1M context   131K output" },
+        .{ .row = 5, .text = "openai/gpt-6.1-terra             1.05M context   128K output   ⚡︎" },
+        .{ .row = 6, .text = "amazon/nova-pro                   300K context     8K output" },
+        .{ .row = 7, .text = "anthropic/claude-opus-5.5-fast      1M context   128K output   Fast" },
     };
     for (expected) |line| {
         text.clearRetainingCapacity();
@@ -1395,107 +1277,6 @@ test "model menu marks Fast mode with the footer's ⚡︎ and Ultrafast mode wit
     }
 }
 
-test "model menu fits a short terminal and keeps the Token Pass tag when a search narrows the row" {
-    const alloc = std.testing.allocator;
-    var projection: ModelMenuProjection = .{ .active = true, .load_state = .ready, .items = &column_test_items, .token_pass = true };
-
-    // Too few rows for headings and two models: a plain list that still
-    // shows the selection.
-    for ([_]u16{ 1, 2, 3, 6 }) |max_rows| {
-        projection.selected_index = column_test_items.len - 1;
-        const rows = menuRowCount(projection, 60, max_rows);
-        try std.testing.expect(rows <= max_rows);
-        var grid = try renderMenuGrid(alloc, projection, 60, max_rows);
-        defer grid.deinit();
-        var found = false;
-        var row: u16 = 1;
-        while (row <= rows) : (row += 1) {
-            // The tag column can leave the id too little room, so match the
-            // end of the id, which its middle ellipsis keeps.
-            if ((try gridColumnOf(alloc, &grid, row, "5.5-fast")) != null) found = true;
-            try std.testing.expect((try gridColumnOf(alloc, &grid, row, "All Models")) == null);
-        }
-        try std.testing.expect(found);
-    }
-
-    // A search drops the headings; on a narrow terminal the tag outlasts the
-    // other facts, so a Token Pass model stays marked.
-    projection.selected_index = 0;
-    projection.query = "a";
-    var narrow = try renderMenuGrid(alloc, projection, 40, 20);
-    defer narrow.deinit();
-    const kimi_row: u16 = for (3..8) |row| {
-        if ((try gridColumnOf(alloc, &narrow, @intCast(row), "kimi-k3")) != null) break @intCast(row);
-    } else return error.TestUnexpectedResult;
-    try std.testing.expect((try gridColumnOf(alloc, &narrow, kimi_row, "Token Pass")) != null);
-    try std.testing.expect((try gridColumnOf(alloc, &narrow, kimi_row, " context")) == null);
-}
-
-test "model menu groups Token Pass models under their own heading until a search ranks the list" {
-    const alloc = std.testing.allocator;
-    var items: [13]model_cache_runtime.ModelMenuItem = undefined;
-    var ids: [10][16]u8 = undefined;
-    for (&items, 0..) |*item, index| {
-        const id: []u8 = switch (index) {
-            0 => @constCast("moonshotai/kimi-k3"),
-            1 => @constCast("zai/glm-5.3"),
-            2 => @constCast("zai/glm-5.3-flash"),
-            else => try std.mem.print(&ids[index - 3], "acme/model-{d:0>2}", .{index - 3}),
-        };
-        item.* = .{ .id = id, .provider = "other", .capabilities = .{}, .token_pass = index < 3 };
-    }
-    var projection: ModelMenuProjection = .{ .active = true, .load_state = .ready, .items = &items, .token_pass = true };
-
-    // Header, gap, then the Token Pass group, a gap, and every other model.
-    const all_rows = menuRowCount(projection, 100, 40);
-    try std.testing.expectEqual(@as(u16, 2 + 13 + group_heading_rows), all_rows);
-    const expected = [_]?[]const u8{ null, null, "Token Pass", "moonshotai/kimi-k3", "zai/glm-5.3", "zai/glm-5.3-flash", null, "All Models", "acme/model-00" };
-    for (expected, 0..) |text, index| {
-        var row = try composeModelMenuRow(alloc, projection, @intCast(index), 100, all_rows);
-        defer row.deinit(alloc);
-        if (index == 0) continue;
-        if (text) |needle| {
-            try std.testing.expect(std.mem.find(u8, row.items, needle) != null);
-        } else {
-            try std.testing.expectEqual(@as(usize, 0), row.items.len);
-        }
-    }
-    // Headings are bold and bright at the rows' indent, with no count.
-    for ([_]struct { row: u16, name: []const u8 }{
-        .{ .row = 2, .name = "Token Pass" },
-        .{ .row = 7, .name = "All Models" },
-    }) |heading| {
-        var row = try composeModelMenuRow(alloc, projection, heading.row, 100, all_rows);
-        defer row.deinit(alloc);
-        const expected_heading = try std.mem.concat(alloc, u8, &.{ "  ", ui_render.selected_completion_style, heading.name, ui_render.reset_style });
-        defer alloc.free(expected_heading);
-        try std.testing.expect(std.mem.startsWith(u8, row.items, expected_heading));
-        try std.testing.expect(std.mem.find(u8, row.items, ui_render.dim_style) == null);
-    }
-
-    // A short menu keeps the same height and pages by the models it shows,
-    // and the last model stays in view below the headings.
-    const short_rows = menuRowCount(projection, 100, 9);
-    try std.testing.expectEqual(@as(u16, 9), short_rows);
-    try std.testing.expectEqual(@as(u16, 4), visibleNavigationItemsForBudget(projection, 9));
-    projection.selected_index = 12;
-    try std.testing.expectEqual(short_rows, menuRowCount(projection, 100, 9));
-    var last = try composeModelMenuRow(alloc, projection, short_rows - 1, 100, short_rows);
-    defer last.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, last.items, "acme/model-09") != null);
-    try std.testing.expect(std.mem.find(u8, last.items, ui_render.selected_completion_style) != null);
-
-    // A search ranks models by match, so the list has no headings, and the
-    // menu keeps the height it had before the search.
-    projection.selected_index = 0;
-    projection.query = "a";
-    const searched_rows = menuRowCount(projection, 100, 40);
-    try std.testing.expectEqual(@as(u16, 2 + 13 + group_heading_rows), searched_rows);
-    var first = try composeModelMenuRow(alloc, projection, 2, 100, searched_rows);
-    defer first.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, first.items, "/") != null);
-}
-
 test "model menu for a team without Token Pass shows no Token Pass heading or tag and keeps the Fast mode ⚡︎" {
     const alloc = std.testing.allocator;
     var projection: ModelMenuProjection = .{ .active = true, .load_state = .ready, .items = &column_test_items };
@@ -1541,7 +1322,7 @@ test "model menu shows catalog display names when provided and shows_display_nam
     const projection: ModelMenuProjection = .{
         .active = true,
         .load_state = .ready,
-        .catalog_state = .{ .access_level = .authenticated, .source = .gemini_api_key },
+        .catalog_state = .{ .access_level = .authenticated },
         .items = &items,
         .shows_display_names = true,
     };
@@ -1565,32 +1346,7 @@ test "model menu shows catalog display names when provided and shows_display_nam
     }
     text.clearRetainingCapacity();
     try grid.rowTextTrimmed(rows, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "Google catalog: authenticated with Gemini API key.") != null);
-}
-
-test "model menu status shows Google AI Ultra plan active indicator" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{ .id = @constCast("gemini-4-hydrogen"), .name = @constCast("Gemini 4 Hydrogen"), .provider = "google", .capabilities = .{ .context_window = 1_000_000 } },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-        .shows_display_names = true,
-        .catalog_state = .{
-            .access_level = .authenticated,
-            .source = .google_subscription,
-        },
-    };
-    const rows = menuRowCount(projection, 100, 20);
-    var grid = try renderMenuGrid(alloc, projection, 100, 20);
-    defer grid.deinit();
-
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(alloc);
-    try grid.rowTextTrimmed(rows, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "Using your Google AI Ultra plan") != null);
+    try std.testing.expect(std.mem.find(u8, text.items, "Provider catalog: models from profile settings.") != null);
 }
 
 test "model menu keeps ids for gateway-style projections when entries have names and shows_display_names is false" {

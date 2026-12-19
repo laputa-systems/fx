@@ -67,7 +67,7 @@ pub const Entry = struct {
 };
 
 pub const Problem = struct {
-    /// The setting at fault, such as `fast_talker.codex.effort`, owned.
+    /// The setting at fault, such as `fast_talker.omlx.effort`, owned.
     path: []u8,
     what: What,
 
@@ -110,13 +110,6 @@ pub const Settings = struct {
         return .{};
     }
 
-    fn indexOf(self: *const Settings, provider: model_provider.ProviderId) ?usize {
-        for (self.entries.items, 0..) |*item, index| {
-            if (item.provider.eqlProvider(provider)) return index;
-        }
-        return null;
-    }
-
     pub fn deinit(self: *Settings, alloc: Allocator) void {
         for (self.entries.items) |item| freeEntry(alloc, item.entry);
         self.entries.deinit(alloc);
@@ -156,26 +149,14 @@ pub fn parse(alloc: Allocator, value: std.json.Value) Allocator.Error!Settings {
             try settings.addProblem(alloc, .not_a_provider_name, key ++ ".{f}", .{std.json.fmt(boundedKey(&buffer, name), .{})});
             continue;
         };
-        // A name written twice, such as `Codex` and `codex`: the later wins,
-        // as in the `models` map, and a later null unsets the earlier one.
-        const earlier = settings.indexOf(provider);
-        if (member.value_ptr.* == .null) {
-            if (earlier) |index| freeEntry(alloc, settings.entries.orderedRemove(index).entry);
-            continue;
+        if (member.value_ptr.* == .null) continue;
+        if (settings.entries.items.len == max_entries) {
+            try settings.addProblem(alloc, .too_many_entries, key, .{});
+            break;
         }
-        if (earlier == null) {
-            if (settings.entries.items.len == max_entries) {
-                try settings.addProblem(alloc, .too_many_entries, key, .{});
-                break;
-            }
-            try settings.entries.ensureUnusedCapacity(alloc, 1);
-        }
+        try settings.entries.ensureUnusedCapacity(alloc, 1);
         const entry = try parseEntry(alloc, &settings, provider.label(), member.value_ptr.*);
-        if (earlier) |index| {
-            const item = &settings.entries.items[index];
-            freeEntry(alloc, item.entry);
-            item.entry = entry;
-        } else settings.entries.appendAssumeCapacity(.{ .provider = .fromProvider(provider), .entry = entry });
+        settings.entries.appendAssumeCapacity(.{ .provider = .fromProvider(provider), .entry = entry });
     }
     return settings;
 }
@@ -406,43 +387,42 @@ test "an entry model that is no model id falls back" {
 
 test "each provider reads only its own entry" {
     var settings = try parseText(
-        \\{"codex":{"model":"gpt-5.4-mini","effort":"low"},"google":{"effort":"low"},"local":{"model":"small/chat"}}
+        \\{"opencode-go":{"model":"glm-5.1","effort":"low"},"openrouter":{"effort":"low"},"omlx":{"model":"small/chat"}}
     );
     defer settings.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 0), settings.problems.items.len);
 
-    const codex = settings.entryFor(.codex);
-    try testing.expectEqualStrings("gpt-5.4-mini", codex.model.id);
-    try testing.expectEqualStrings("low", codex.effort.named.label());
+    const opencode_go = settings.entryFor(model_provider.parse("opencode-go").?);
+    try testing.expectEqualStrings("glm-5.1", opencode_go.model.id);
+    try testing.expectEqualStrings("low", opencode_go.effort.named.label());
 
-    const google = settings.entryFor(.google);
-    try testing.expect(google.model == .main);
-    try testing.expectEqualStrings("low", google.effort.named.label());
+    const openrouter = settings.entryFor(model_provider.parse("openrouter").?);
+    try testing.expect(openrouter.model == .main);
+    try testing.expectEqualStrings("low", openrouter.effort.named.label());
 
-    const local = settings.entryFor(model_provider.parse("local").?);
-    try testing.expectEqualStrings("small/chat", local.model.id);
-    try testing.expect(local.effort == .lowest);
+    const omlx = settings.entryFor(model_provider.parse("omlx").?);
+    try testing.expectEqualStrings("small/chat", omlx.model.id);
+    try testing.expect(omlx.effort == .lowest);
 
     // Switching to a provider with no entry gives the defaults, never
     // another provider's entry.
-    const gateway = settings.entryFor(.gateway);
-    try testing.expect(gateway.model == .main and gateway.effort == .lowest);
-    try testing.expect(settings.entryFor(.grok).model == .main);
+    const unlisted = settings.entryFor(model_provider.parse("unlisted").?);
+    try testing.expect(unlisted.model == .main and unlisted.effort == .lowest);
 }
 
 test "bad values become problems and never fail the map" {
     var settings = try parseText(
-        \\{"codex":"gpt-5.4","grok":{"model":7,"effort":"lo w","modle":"x"},
-        \\ "google":{"model":"","effort":3},"gateway":null,"local":{"model":null,"effort":null},
+        \\{"opencode-go":"glm-5.1","openrouter":{"model":7,"effort":"lo w","modle":"x"},
+        \\ "omlx":{"model":"","effort":3},"unlisted":null,"local":{"model":null,"effort":null},
         \\ "bad name!":{}}
     );
     defer settings.deinit(testing.allocator);
-    try testing.expect(settings.entryFor(.codex).model == .invalid);
-    const grok = settings.entryFor(.grok);
-    try testing.expect(grok.model == .invalid and grok.effort == .invalid);
-    const google = settings.entryFor(.google);
-    try testing.expect(google.model == .invalid and google.effort == .invalid);
-    try testing.expect(settings.entryFor(.gateway).model == .main);
+    try testing.expect(settings.entryFor(model_provider.parse("opencode-go").?).model == .invalid);
+    const openrouter = settings.entryFor(model_provider.parse("openrouter").?);
+    try testing.expect(openrouter.model == .invalid and openrouter.effort == .invalid);
+    const omlx = settings.entryFor(model_provider.parse("omlx").?);
+    try testing.expect(omlx.model == .invalid and omlx.effort == .invalid);
+    try testing.expect(settings.entryFor(model_provider.parse("unlisted").?).model == .main);
     const local = settings.entryFor(model_provider.parse("local").?);
     try testing.expect(local.model == .main and local.effort == .lowest);
 
@@ -452,9 +432,9 @@ test "bad values become problems and never fail the map" {
         try paths.print(testing.allocator, "{s}:{t} ", .{ problem.path, problem.what });
     }
     try testing.expectEqualStrings(
-        "fast_talker.codex:not_an_object fast_talker.grok.model:not_a_model_id " ++
-            "fast_talker.grok.effort:not_an_effort_name fast_talker.grok.\"modle\":unknown_field " ++
-            "fast_talker.google.model:not_a_model_id fast_talker.google.effort:not_an_effort_name " ++
+        "fast_talker.opencode-go:not_an_object fast_talker.openrouter.model:not_a_model_id " ++
+            "fast_talker.openrouter.effort:not_an_effort_name fast_talker.openrouter.\"modle\":unknown_field " ++
+            "fast_talker.omlx.model:not_a_model_id fast_talker.omlx.effort:not_an_effort_name " ++
             "fast_talker.\"bad name!\":not_a_provider_name ",
         paths.items,
     );
@@ -484,7 +464,7 @@ test "the map and its problems are bounded" {
 test "parse frees everything when an allocation fails" {
     const testing_allocator = @import("../shared/testing_allocator.zig");
     var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-        \\{"codex":{"model":"gpt-5.4-mini","effort":"low"},"grok":{"model":7,"x":1},"local":{"model":"small/chat"}}
+        \\{"opencode-go":{"model":"glm-5.1","effort":"low"},"openrouter":{"model":7,"x":1},"omlx":{"model":"small/chat"}}
     , .{});
     defer parsed.deinit();
     try testing.checkAllAllocationFailures(testing_allocator.no_resize, struct {
@@ -495,45 +475,6 @@ test "parse frees everything when an allocation fails" {
     }.run, .{parsed.value});
 }
 
-test "a provider named twice keeps the later entry" {
-    var settings = try parseText(
-        \\{"Codex":{"model":"first"},"codex":{"model":"second","effort":"low"}}
-    );
-    defer settings.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 1), settings.entries.items.len);
-    try testing.expectEqualStrings("second", settings.entryFor(.codex).model.id);
-}
-
-test "a provider named twice keeps the later entry when the list grows between them" {
-    for (1..17) |earlier_count| {
-        var text: std.ArrayList(u8) = .empty;
-        defer text.deinit(testing.allocator);
-        try text.append(testing.allocator, '{');
-        for (0..earlier_count) |index| try text.print(testing.allocator, "\"p{d}\":{{\"model\":\"m{d}\"}},", .{ index, index });
-        try text.appendSlice(testing.allocator,
-            \\"Codex":{"model":"first"},"codex":{"model":"second","effort":"low"}}
-        );
-        var settings = try parseText(text.items);
-        defer settings.deinit(testing.allocator);
-        try testing.expectEqual(earlier_count + 1, settings.entries.items.len);
-        const codex = settings.entryFor(.codex);
-        try testing.expectEqualStrings("second", codex.model.id);
-        try testing.expectEqualStrings("low", codex.effort.named.label());
-        try testing.expectEqualStrings("m0", settings.entryFor(model_provider.parse("p0").?).model.id);
-    }
-}
-
-test "a later null unsets the earlier entry of the same provider" {
-    var settings = try parseText(
-        \\{"Codex":{"model":"first","effort":"low"},"google":{"effort":"low"},"codex":null}
-    );
-    defer settings.deinit(testing.allocator);
-    const codex = settings.entryFor(.codex);
-    try testing.expect(codex.model == .main and codex.effort == .lowest);
-    try testing.expectEqual(@as(usize, 1), settings.entries.items.len);
-    try testing.expectEqualStrings("low", settings.entryFor(.google).effort.named.label());
-}
-
 test "a problem path keeps a bounded part of a long key" {
     const long = try testing.allocator.alloc(u8, 40_000);
     defer testing.allocator.free(long);
@@ -542,7 +483,7 @@ test "a problem path keeps a bounded part of a long key" {
     @memcpy(long[max_key_bytes - 1 ..][0.."é".len], "é");
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(testing.allocator);
-    try text.print(testing.allocator, "{{\"{s}!\":{{}},\"codex\":{{\"{s}\":1}}}}", .{ long, long });
+    try text.print(testing.allocator, "{{\"{s}!\":{{}},\"omlx\":{{\"{s}\":1}}}}", .{ long, long });
     var settings = try parseText(text.items);
     defer settings.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 2), settings.problems.items.len);
@@ -550,7 +491,7 @@ test "a problem path keeps a bounded part of a long key" {
     const provider_path = try testing.allocator.print("fast_talker.\"{s}…\"", .{kept});
     defer testing.allocator.free(provider_path);
     try testing.expectEqualStrings(provider_path, settings.problems.items[0].path);
-    const field_path = try testing.allocator.print("fast_talker.codex.\"{s}…\"", .{kept});
+    const field_path = try testing.allocator.print("fast_talker.omlx.\"{s}…\"", .{kept});
     defer testing.allocator.free(field_path);
     try testing.expectEqualStrings(field_path, settings.problems.items[1].path);
 }
@@ -586,7 +527,7 @@ const configured_provider = @import("configured_provider.zig");
 
 /// Whatever the profile holds, the map stays within its bounds, holds each
 /// provider once, and, while it has room, holds exactly the providers whose
-/// last value is not null, each with the last value's model.
+/// value is not null, each with its model.
 fn fuzzParse(_: void, smith: *std.testing.Smith) anyerror!void {
     var buffer: [fast_talker_buffer_bytes]u8 = undefined;
     const bytes = buffer[0..@intCast(smith.slice(&buffer))];
@@ -609,23 +550,14 @@ fn fuzzParse(_: void, smith: *std.testing.Smith) anyerror!void {
     var members = parsed.value.object.iterator();
     while (members.next()) |member| {
         const provider = model_provider.parse(member.key_ptr.*) orelse continue;
-        const last = lastValueOf(parsed.value.object, provider);
-        const index = settings.indexOf(provider);
-        try testing.expectEqual(last != .null, index != null);
-        const model = if (last == .object) last.object.get("model") else null;
+        const held = for (settings.entries.items) |*item| {
+            if (item.provider.eqlProvider(provider)) break item;
+        } else null;
+        try testing.expectEqual(member.value_ptr.* != .null, held != null);
+        const model = if (member.value_ptr.* == .object) member.value_ptr.object.get("model") else null;
         const id = if (model) |value| if (value == .string) value.string else null else null;
         if (id) |text| if (durable_model.validate(text)) {
-            try testing.expectEqualStrings(text, settings.entries.items[index.?].entry.model.id);
+            try testing.expectEqualStrings(text, held.?.entry.model.id);
         } else |_| {};
     }
-}
-
-fn lastValueOf(object: std.json.ObjectMap, provider: model_provider.ProviderId) std.json.Value {
-    var last: std.json.Value = .null;
-    var members = object.iterator();
-    while (members.next()) |member| {
-        const named = model_provider.parse(member.key_ptr.*) orelse continue;
-        if (std.mem.eql(u8, named.label(), provider.label())) last = member.value_ptr.*;
-    }
-    return last;
 }

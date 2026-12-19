@@ -38,7 +38,6 @@
 //! the request, no longer holds it back.
 
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -49,8 +48,6 @@ const leased_lock = @import("../shared/leased_lock.zig");
 const process_tree = @import("../execution/process_tree.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const oauth = @import("oauth.zig");
-const google_session = @import("google_session.zig");
-const oauth_session = @import("oauth_session.zig");
 const oauth_transport = @import("oauth_transport.zig");
 const secret = @import("secret.zig");
 const session_presence = @import("session_presence.zig");
@@ -66,18 +63,9 @@ pub const Source = enum {
     mcp,
 
     fn files(self: Source) Files {
-        if (comptime fleet_profile.enabled) {
-            return switch (self) {
-                .mcp => .{ .record = "mcp-revocations.json", .lock = "mcp-revocations.lock", .label = "MCP kept sign-outs", .keychain_marker = "mcp-revocations.keychain" },
-                else => .{ .record = "revocations.json", .lock = "revocations.lock", .label = "kept sign-outs" },
-            };
-        }
         return switch (self) {
-            .codex => .{ .record = "chatgpt-revocations.json", .lock = "chatgpt-revocations.lock", .label = "Codex kept sign-outs" },
-            .grok => .{ .record = "grok-revocations.json", .lock = "grok-revocations.lock", .label = "Grok kept sign-outs" },
-            .google => .{ .record = "google-revocations.json", .lock = "google-revocations.lock", .label = "Google kept sign-outs", .keychain_marker = "google-revocations.keychain" },
-            .fx_login => .{ .record = "auth-revocations.json", .lock = "auth-revocations.lock", .label = "fx login kept sign-outs", .keychain_marker = "auth-revocations.keychain" },
             .mcp => .{ .record = "mcp-revocations.json", .lock = "mcp-revocations.lock", .label = "MCP kept sign-outs", .keychain_marker = "mcp-revocations.keychain" },
+            else => .{ .record = "revocations.json", .lock = "revocations.lock", .label = "kept sign-outs" },
         };
     }
 };
@@ -478,49 +466,6 @@ const KeychainBackend = struct {
     delete_fn: *const fn (?*anyopaque, Allocator) anyerror!void,
 };
 
-const native_keychain_backend: KeychainBackend = .{
-    .load_fn = nativeKeychainLoad,
-    .store_fn = nativeKeychainStore,
-    .delete_fn = nativeKeychainDelete,
-};
-
-fn nativeKeychainLoad(_: ?*anyopaque, alloc: Allocator) anyerror!?[]u8 {
-    return native_keychain.loadOAuthPendingRevocations(alloc) catch |err| switch (err) {
-        error.KeychainItemNotFound => null,
-        else => err,
-    };
-}
-
-fn nativeKeychainStore(_: ?*anyopaque, value: []const u8) anyerror!void {
-    return native_keychain.storeOAuthPendingRevocations(value);
-}
-
-fn nativeKeychainDelete(_: ?*anyopaque, alloc: Allocator) anyerror!void {
-    _ = try native_keychain.deleteOAuthPendingRevocations(alloc);
-}
-
-/// Google logins' record, in its own Keychain item.
-const google_keychain_backend: KeychainBackend = .{
-    .load_fn = googleKeychainLoad,
-    .store_fn = googleKeychainStore,
-    .delete_fn = googleKeychainDelete,
-};
-
-fn googleKeychainLoad(_: ?*anyopaque, alloc: Allocator) anyerror!?[]u8 {
-    return native_keychain.loadGooglePendingRevocations(alloc) catch |err| switch (err) {
-        error.KeychainItemNotFound => null,
-        else => err,
-    };
-}
-
-fn googleKeychainStore(_: ?*anyopaque, value: []const u8) anyerror!void {
-    return native_keychain.storeGooglePendingRevocations(value);
-}
-
-fn googleKeychainDelete(_: ?*anyopaque, alloc: Allocator) anyerror!void {
-    _ = try native_keychain.deleteGooglePendingRevocations(alloc);
-}
-
 /// MCP logins' record, in its own Keychain item.
 const mcp_keychain_backend: KeychainBackend = .{
     .load_fn = mcpKeychainLoad,
@@ -559,26 +504,12 @@ pub const Place = struct {
     /// by tests.
     parent: ?std.Io.Dir = null,
 
-    pub fn selectUsesKeychain(source: Source, os_tag: std.Target.Os.Tag, disable_switch: ?[]const u8) bool {
-        if (comptime fleet_profile.enabled) return false;
-        if (comptime !fleet_profile.enabled) return switch (source) {
-            .fx_login => oauth_session.selectStoresInKeychain(os_tag, disable_switch),
-            .google => google_session.selectStoresInKeychain(os_tag, disable_switch),
-            .codex, .grok, .mcp => false,
-        };
-        unreachable;
+    pub fn selectUsesKeychain(_: Source, _: std.Target.Os.Tag, _: ?[]const u8) bool {
+        return false;
     }
 
     fn keychainBackendFor(source: Source) ?KeychainBackend {
-        if (comptime fleet_profile.enabled) {
-            return if (source == .mcp) mcp_keychain_backend else null;
-        }
-        return switch (source) {
-            .fx_login => native_keychain_backend,
-            .google => google_keychain_backend,
-            .mcp => mcp_keychain_backend,
-            .codex, .grok => null,
-        };
+        return if (source == .mcp) mcp_keychain_backend else null;
     }
 
     /// Resolves a source's store location from whether its login's store uses
@@ -589,15 +520,7 @@ pub const Place = struct {
     }
 
     pub fn of(source: Source) Place {
-        if (comptime fleet_profile.enabled) return ofWithLoginInKeychain(source, false);
-        // libfx hosts keep logins themselves; the Keychain code is macOS-only.
-        if (comptime host_target.is_wasm) return .{ .source = source };
-        const login_in_keychain = switch (source) {
-            .fx_login => oauth_session.storesInKeychain(),
-            .google => google_session.storesInKeychain(),
-            .codex, .grok, .mcp => false,
-        };
-        return ofWithLoginInKeychain(source, login_in_keychain);
+        return ofWithLoginInKeychain(source, false);
     }
 
     /// The profile folder, or null when there is none and `open` is `.existing`.
@@ -1274,20 +1197,12 @@ fn recordMode(tmp: *testing.TmpDir, name: []const u8) !?u32 {
     return @intCast(stat.permissions.toMode() & 0o777);
 }
 
-test "a fake fx login Keychain keeps the kept sign-outs out of the macOS Keychain" {
-    var fake: oauth_session.FakeOAuthKeychain = .{ .alloc = std.testing.allocator };
-    defer fake.deinit();
-    fake.install();
-    defer oauth_session.FakeOAuthKeychain.uninstall();
-    try std.testing.expect(Place.of(.fx_login).keychain == null);
-}
-
 test "a kept sign-out is a private record that a confirmed retry removes" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    const place = testPlace(&tmp, .codex);
+    const place = testPlace(&tmp, .mcp);
     try keepAt(testing.allocator, place, .{ .refresh_token = "refresh-1" }, 10 * day_ms, null);
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "chatgpt-revocations.json"));
+    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "mcp-revocations.json"));
     try expectKept(place, &.{"refresh-1"});
 
     var fake: FakeRevoker = .{};
@@ -1297,7 +1212,7 @@ test "a kept sign-out is a private record that a confirmed retry removes" {
     try testing.expect(!outcome.failed);
     try testing.expectEqual(@as(usize, 1), fake.sent.items.len);
     try testing.expectEqualStrings("refresh-1", fake.sent.items[0]);
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "chatgpt-revocations.json"));
+    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "mcp-revocations.json"));
 }
 
 test "a retry that runs out of memory at any allocation leaks no copy of a kept sign-out and wipes each one it gives back" {
@@ -1426,17 +1341,17 @@ test "a saved time after now, from a clock set back, still expires 30 days later
 test "the same refresh token is kept once" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    const place = testPlace(&tmp, .codex);
+    const place = testPlace(&tmp, .mcp);
     try keepAt(testing.allocator, place, .{ .refresh_token = "same" }, 1, null);
     try keepAt(testing.allocator, place, .{ .refresh_token = "same" }, 2, null);
     try expectKept(place, &.{"same"});
-    try testing.expectEqual(@as(usize, 1), try countInRecord(&tmp, "chatgpt-revocations.json", "\"same\""));
+    try testing.expectEqual(@as(usize, 1), try countInRecord(&tmp, "mcp-revocations.json", "\"same\""));
 }
 
 test "keeping more sign-outs than the limit drops the oldest" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    const place = testPlace(&tmp, .grok);
+    const place = testPlace(&tmp, .mcp);
     var names: [max_entries + 2][8]u8 = undefined;
     for (&names, 0..) |*name, index| {
         const text = try std.mem.print(name, "t{d:0>7}", .{index});
@@ -1447,7 +1362,7 @@ test "keeping more sign-outs than the limit drops the oldest" {
     try testing.expectEqual(max_entries, kept.len);
     try testing.expectEqualStrings("t0000002", kept[0]);
     try testing.expectEqualStrings("t0000009", kept[max_entries - 1]);
-    try testing.expectEqual(max_entries, try countInRecord(&tmp, "grok-revocations.json", "\"refresh_token\""));
+    try testing.expectEqual(max_entries, try countInRecord(&tmp, "mcp-revocations.json", "\"refresh_token\""));
 }
 
 /// Keeps `count` sign-outs at `place`, the first named "t0000000", one
@@ -1483,22 +1398,22 @@ test "a sign-out dropped past the limit is reported dropped by the next retry, o
 test "a record fx cannot read is reported as one dropped sign-out, once" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    const place = testPlace(&tmp, .codex);
-    try writeRecord(&tmp, "chatgpt-revocations.json", "{\"version\":1,\"entries\":[{\"refr", 0o600);
+    const place = testPlace(&tmp, .mcp);
+    try writeRecord(&tmp, "mcp-revocations.json", "{\"version\":1,\"entries\":[{\"refr", 0o600);
     var fake: FakeRevoker = .{};
     defer fake.deinit();
     const first = try retryAt(testing.allocator, place, 1, fake.revoker(), null);
     try testing.expectEqual(@as(u32, 1), first.dropped);
     try testing.expectEqual(@as(usize, 0), fake.sent.items.len);
     // The count of one stays in a record of its own until the person is told.
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "chatgpt-revocations.json"));
+    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "mcp-revocations.json"));
     endDroppedIn(testing.allocator, place, first, .told);
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "chatgpt-revocations.json"));
+    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "mcp-revocations.json"));
     const second = try retryAt(testing.allocator, place, 2, fake.revoker(), null);
     try testing.expectEqual(@as(u32, 0), second.dropped);
 
     // A keep that replaces such a record keeps the count for the next retry.
-    try writeRecord(&tmp, "chatgpt-revocations.json", "{}", 0o600);
+    try writeRecord(&tmp, "mcp-revocations.json", "{}", 0o600);
     try keepAt(testing.allocator, place, .{ .refresh_token = "new" }, 3, null);
     const third = try retryAt(testing.allocator, place, 4, fake.revoker(), null);
     try testing.expectEqual(@as(u32, 1), third.dropped);
@@ -1525,21 +1440,21 @@ fn loadList(place: Place) !List {
 test "a record that holds only a dropped count stays until the person is told" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    const place = testPlace(&tmp, .grok);
+    const place = testPlace(&tmp, .mcp);
     try saveDropped(place, 2, null);
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "grok-revocations.json"));
+    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "mcp-revocations.json"));
     // Forgetting a sign-out that is not kept leaves the count.
     try forgetAt(testing.allocator, place, "absent");
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "grok-revocations.json"));
+    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "mcp-revocations.json"));
 
     var fake: FakeRevoker = .{};
     defer fake.deinit();
     const outcome = try retryAt(testing.allocator, place, 1, fake.revoker(), null);
     try testing.expectEqual(@as(u32, 2), outcome.dropped);
     // The retry reported it, but fx could still die before it tells.
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "grok-revocations.json"));
+    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "mcp-revocations.json"));
     endDroppedIn(testing.allocator, place, outcome, .told);
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "grok-revocations.json"));
+    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "mcp-revocations.json"));
 }
 
 test "a sign-out dropped to fit the record's size is reported dropped by the next retry" {
@@ -1766,11 +1681,11 @@ test "an empty, cut off, other-version, oversized, or shared record is dropped a
     for (cases) |case| {
         var tmp = testing.tmpDir(.{ .iterate = true });
         defer tmp.cleanup();
-        const place = testPlace(&tmp, .codex);
-        try writeRecord(&tmp, "chatgpt-revocations.json", case.bytes, case.mode);
+        const place = testPlace(&tmp, .mcp);
+        try writeRecord(&tmp, "mcp-revocations.json", case.bytes, case.mode);
         try keepAt(testing.allocator, place, .{ .refresh_token = "new" }, 1, null);
         try expectKept(place, &.{"new"});
-        try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "chatgpt-revocations.json"));
+        try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "mcp-revocations.json"));
     }
 
     // A record past the limit is too long to read.
@@ -1779,16 +1694,16 @@ test "an empty, cut off, other-version, oversized, or shared record is dropped a
     const big = try testing.allocator.alloc(u8, max_record_bytes + 2);
     defer testing.allocator.free(big);
     @memset(big, ' ');
-    try writeRecord(&tmp, "chatgpt-revocations.json", big, 0o600);
+    try writeRecord(&tmp, "mcp-revocations.json", big, 0o600);
     var fake: FakeRevoker = .{};
     defer fake.deinit();
-    const outcome = try retryAt(testing.allocator, testPlace(&tmp, .codex), 1, fake.revoker(), null);
+    const outcome = try retryAt(testing.allocator, testPlace(&tmp, .mcp), 1, fake.revoker(), null);
     try testing.expectEqual(@as(usize, 0), fake.sent.items.len);
     try testing.expectEqual(@as(u32, 1), outcome.dropped);
     // Only the count of one stays, until the person is told.
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "chatgpt-revocations.json"));
-    endDroppedIn(testing.allocator, testPlace(&tmp, .codex), outcome, .told);
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "chatgpt-revocations.json"));
+    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "mcp-revocations.json"));
+    endDroppedIn(testing.allocator, testPlace(&tmp, .mcp), outcome, .told);
+    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "mcp-revocations.json"));
 }
 
 test "tokens that are empty or too long are not kept" {
@@ -1894,258 +1809,13 @@ test "an MCP Keychain record has its own marker, apart from the fx login's" {
     try testing.expectEqual(@as(usize, 0), fake.sent.items.len);
 }
 
-test "pending revocation backend selection uses profile file when FX_DISABLE_KEYCHAIN is on" {
-    try testing.expect(Place.selectUsesKeychain(.fx_login, .macos, null));
-    try testing.expect(Place.selectUsesKeychain(.fx_login, .macos, "0"));
-    try testing.expect(!Place.selectUsesKeychain(.fx_login, .macos, "1"));
-    try testing.expect(!Place.selectUsesKeychain(.fx_login, .macos, "true"));
-    try testing.expect(!Place.selectUsesKeychain(.fx_login, .linux, null));
-    try testing.expect(!Place.selectUsesKeychain(.codex, .macos, null));
-
+test "pending revocation backend selection uses profile file for MCP when FX_DISABLE_KEYCHAIN is on" {
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
     try env.put("FX_DISABLE_KEYCHAIN", "1");
     io_mod.setEnvironMap(&env);
     defer io_mod.resetEnvironForTest();
     try testing.expect(mcpPlace("/Users/example", true).keychain == null);
-}
-
-test "google kept sign-outs select Keychain on macOS with switch off and profile file with switch on" {
-    try testing.expect(Place.selectUsesKeychain(.google, .macos, null));
-    try testing.expect(Place.selectUsesKeychain(.google, .macos, "0"));
-    try testing.expect(!Place.selectUsesKeychain(.google, .macos, "1"));
-    try testing.expect(!Place.selectUsesKeychain(.google, .macos, "true"));
-    try testing.expect(!Place.selectUsesKeychain(.google, .linux, null));
-    try testing.expectEqualStrings("google-revocations.keychain", Source.google.files().keychain_marker);
-
-    const kc = Place.ofWithLoginInKeychain(.google, true);
-    try testing.expect(kc.keychain != null);
-    try testing.expectEqual(google_keychain_backend.load_fn, kc.keychain.?.load_fn);
-    try testing.expectEqual(google_keychain_backend.store_fn, kc.keychain.?.store_fn);
-    try testing.expectEqual(google_keychain_backend.delete_fn, kc.keychain.?.delete_fn);
-    try testing.expect(Place.ofWithLoginInKeychain(.google, false).keychain == null);
-    try testing.expect(Place.ofWithLoginInKeychain(.codex, true).keychain == null);
-    try testing.expect(Place.ofWithLoginInKeychain(.grok, true).keychain == null);
-}
-
-fn expectNoTokenInDir(dir: std.Io.Dir, needle: []const u8) !void {
-    var iter = dir.iterate();
-    while (try iter.next(io_mod.getIo())) |entry| {
-        if (entry.kind == .directory) {
-            var child = try dir.openDir(io_mod.getIo(), entry.name, .{ .iterate = true, .follow_symlinks = false });
-            defer child.close(io_mod.getIo());
-            try expectNoTokenInDir(child, needle);
-            continue;
-        }
-        if (entry.kind != .file) continue;
-        const data = try dir.readFileAlloc(io_mod.getIo(), entry.name, testing.allocator, .limited(1024 * 1024));
-        defer testing.allocator.free(data);
-        try testing.expect(std.mem.find(u8, data, needle) == null);
-    }
-}
-
-test "google kept sign-outs migrate plaintext google-revocations.json into Keychain without losing entries" {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const file_place = testPlace(&tmp, .google);
-    try keepAt(testing.allocator, file_place, .{ .refresh_token = "1//fxsentinel-k8-legacy-a" }, 10, null);
-    try keepAt(testing.allocator, file_place, .{ .refresh_token = "1//fxsentinel-k8-legacy-b" }, 20, null);
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "google-revocations.json"));
-
-    var keychain: MemoryKeychain = .{};
-    defer keychain.deinit();
-    const kc_place: Place = .{ .source = .google, .keychain = keychain.backend(), .parent = tmp.dir };
-
-    // A retry whose provider refuses still migrates the plaintext record into the Keychain.
-    var fake: FakeRevoker = .{ .refuse = &.{"1//fxsentinel-k8-legacy-a"} };
-    defer fake.deinit();
-    const outcome = try retryAt(testing.allocator, kc_place, 30, fake.revoker(), null);
-    try testing.expect(outcome.failed);
-    try testing.expectEqual(@as(usize, 0), outcome.revoked);
-    try testing.expect(keychain.value != null);
-    try testing.expect(std.mem.find(u8, keychain.value.?, "1//fxsentinel-k8-legacy-a") != null);
-    try testing.expect(std.mem.find(u8, keychain.value.?, "1//fxsentinel-k8-legacy-b") != null);
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "google-revocations.keychain"));
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.json"));
-    // Leak sweep: no refresh token remains in any file under temp HOME after migration.
-    try expectNoTokenInDir(tmp.dir, "fxsentinel-k8-legacy-");
-}
-
-test "google migration keeps every entry across crashes at each step and removes plaintext only after verified write" {
-    const legacy_a = "1//fxsentinel-k8-crash-a";
-    const legacy_b = "1//fxsentinel-k8-crash-b";
-    const kc_c = "1//fxsentinel-k8-crash-c";
-
-    // Step 1: Keychain write fails -> plaintext file stays intact, no marker written.
-    {
-        var tmp = testing.tmpDir(.{ .iterate = true });
-        defer tmp.cleanup();
-        const file_place = testPlace(&tmp, .google);
-        try keepAt(testing.allocator, file_place, .{ .refresh_token = legacy_a }, 10, null);
-        try keepAt(testing.allocator, file_place, .{ .refresh_token = legacy_b }, 20, null);
-
-        var keychain: MemoryKeychain = .{ .fail_store = true };
-        defer keychain.deinit();
-        const kc_place: Place = .{ .source = .google, .keychain = keychain.backend(), .parent = tmp.dir };
-        try testing.expectError(error.KeychainWriteFailed, keepAt(testing.allocator, kc_place, .{ .refresh_token = kc_c }, 30, null));
-        try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "google-revocations.json"));
-        try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.keychain"));
-        try expectKept(file_place, &.{ legacy_a, legacy_b });
-    }
-
-    // Step 2: Keychain read-back verification mismatches -> plaintext stays intact, no marker written.
-    {
-        var tmp = testing.tmpDir(.{ .iterate = true });
-        defer tmp.cleanup();
-        const file_place = testPlace(&tmp, .google);
-        try keepAt(testing.allocator, file_place, .{ .refresh_token = legacy_a }, 10, null);
-
-        var keychain: MemoryKeychain = .{ .corrupt_readback = true };
-        defer keychain.deinit();
-        const kc_place: Place = .{ .source = .google, .keychain = keychain.backend(), .parent = tmp.dir };
-        try testing.expectError(error.KeptSignOutsKeychainWriteMismatch, keepAt(testing.allocator, kc_place, .{ .refresh_token = legacy_b }, 20, null));
-        try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "google-revocations.json"));
-        try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.keychain"));
-        try expectKept(file_place, &.{legacy_a});
-    }
-
-    // Step 3: Kill after verified Keychain write and before marker write -> next run merges
-    // idempotently without losing entries or double-counting drops, writes marker, deletes plaintext.
-    {
-        var tmp = testing.tmpDir(.{ .iterate = true });
-        defer tmp.cleanup();
-        try writeRecord(
-            &tmp,
-            "google-revocations.json",
-            "{\"version\":1,\"entries\":[{\"saved_at_ms\":10,\"refresh_token\":\"" ++ legacy_a ++ "\"},{\"saved_at_ms\":20,\"refresh_token\":\"" ++ legacy_b ++ "\"}],\"dropped\":2}\n",
-            0o600,
-        );
-        var keychain: MemoryKeychain = .{};
-        defer keychain.deinit();
-        // Simulate state right after verified Keychain store, before marker and before plaintext delete.
-        keychain.value = try testing.allocator.dupe(
-            u8,
-            "{\"version\":1,\"entries\":[{\"saved_at_ms\":10,\"refresh_token\":\"" ++ legacy_a ++ "\"},{\"saved_at_ms\":20,\"refresh_token\":\"" ++ legacy_b ++ "\"},{\"saved_at_ms\":30,\"refresh_token\":\"" ++ kc_c ++ "\"}],\"dropped\":2}\n",
-        );
-        const kc_place: Place = .{ .source = .google, .keychain = keychain.backend(), .parent = tmp.dir };
-
-        var fake: FakeRevoker = .{ .refuse = &.{legacy_a} };
-        defer fake.deinit();
-        const outcome = try retryAt(testing.allocator, kc_place, 40, fake.revoker(), null);
-        try testing.expect(outcome.failed);
-        try testing.expectEqual(@as(u32, 2), outcome.dropped);
-        try expectKept(kc_place, &.{ legacy_a, legacy_b, kc_c });
-        try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "google-revocations.keychain"));
-        try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.json"));
-        try expectNoTokenInDir(tmp.dir, "fxsentinel-k8-crash-");
-    }
-
-    // Step 4: Kill after marker write and before plaintext delete -> next run merges idempotently
-    // and deletes plaintext, keeping every entry in oldest-first order.
-    {
-        var tmp = testing.tmpDir(.{ .iterate = true });
-        defer tmp.cleanup();
-        const file_place = testPlace(&tmp, .google);
-        try keepAt(testing.allocator, file_place, .{ .refresh_token = legacy_a }, 10, null);
-        try writeRecord(&tmp, "google-revocations.keychain", "1\n", 0o600);
-
-        var keychain: MemoryKeychain = .{};
-        defer keychain.deinit();
-        keychain.value = try testing.allocator.dupe(
-            u8,
-            "{\"version\":1,\"entries\":[{\"saved_at_ms\":25,\"refresh_token\":\"" ++ kc_c ++ "\"}]}\n",
-        );
-        const kc_place: Place = .{ .source = .google, .keychain = keychain.backend(), .parent = tmp.dir };
-
-        var fake: FakeRevoker = .{ .refuse = &.{legacy_a} };
-        defer fake.deinit();
-        const outcome = try retryAt(testing.allocator, kc_place, 30, fake.revoker(), null);
-        try testing.expect(outcome.failed);
-        try expectKept(kc_place, &.{ legacy_a, kc_c });
-        try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "google-revocations.keychain"));
-        try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.json"));
-        try expectNoTokenInDir(tmp.dir, "fxsentinel-k8-crash-");
-    }
-
-    // Step 5: Legacy entries all expired on retry -> clear removes Keychain, marker, and plaintext.
-    {
-        var tmp = testing.tmpDir(.{ .iterate = true });
-        defer tmp.cleanup();
-        const file_place = testPlace(&tmp, .google);
-        try keepAt(testing.allocator, file_place, .{ .refresh_token = legacy_a }, 10, null);
-
-        var keychain: MemoryKeychain = .{};
-        defer keychain.deinit();
-        const kc_place: Place = .{ .source = .google, .keychain = keychain.backend(), .parent = tmp.dir };
-
-        var fake: FakeRevoker = .{};
-        defer fake.deinit();
-        const outcome = try retryAt(testing.allocator, kc_place, 10 + max_age_ms + 1, fake.revoker(), null);
-        try testing.expectEqual(@as(usize, 0), outcome.revoked);
-        try testing.expect(!outcome.failed);
-        try testing.expect(keychain.value == null);
-        try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.keychain"));
-        try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.json"));
-        try expectNoTokenInDir(tmp.dir, "fxsentinel-k8-crash-");
-    }
-}
-
-test "google kept sign-out on Keychain writes zero tokens to temp HOME and wipes migrated heap buffers" {
-    const testing_allocator = @import("../shared/testing_allocator.zig");
-    const sentinel = "1//fxsentinel-k8-leak-sweep-secret";
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-
-    var keychain: MemoryKeychain = .{};
-    defer keychain.deinit();
-    const kc_place: Place = .{ .source = .google, .keychain = keychain.backend(), .parent = tmp.dir };
-
-    // Fresh keep directly to Keychain: zero token bytes anywhere under temp HOME.
-    try keepAt(testing.allocator, kc_place, .{ .refresh_token = sentinel }, 100, null);
-    try testing.expect(keychain.value != null);
-    try testing.expect(std.mem.find(u8, keychain.value.?, sentinel) != null);
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "google-revocations.keychain"));
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.json"));
-    try expectNoTokenInDir(tmp.dir, sentinel);
-
-    // Migrating a 1200-byte plaintext token wipes every heap buffer freed along the way.
-    var tmp_mig = testing.tmpDir(.{ .iterate = true });
-    defer tmp_mig.cleanup();
-    var long: [1200]u8 = @splat('g');
-    const mark = "GOOGLE_MIGRATE_MARK";
-    @memcpy(long[0..mark.len], mark);
-    try keepAt(testing.allocator, testPlace(&tmp_mig, .google), .{ .refresh_token = &long }, 10, null);
-
-    var kc_mig: MemoryKeychain = .{};
-    defer kc_mig.deinit();
-    const mig_place: Place = .{ .source = .google, .keychain = kc_mig.backend(), .parent = tmp_mig.dir };
-    var scan: testing_allocator.ReleaseScan = .{ .needle = mark };
-    try keepAt(scan.allocator(), mig_place, .{ .refresh_token = "1//second-token" }, 20, null);
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp_mig, "google-revocations.json"));
-    try expectNoTokenInDir(tmp_mig.dir, mark);
-    try scan.expectWiped();
-}
-
-test "with FX_DISABLE_KEYCHAIN=1 google kept sign-outs stay in google-revocations.json" {
-    const alloc = testing.allocator;
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("HOME", home);
-    try env.put("FX_DISABLE_KEYCHAIN", "1");
-    io_mod.setEnvironMap(&env);
-    defer io_mod.resetEnvironForTest();
-
-    const place = Place.of(.google);
-    try testing.expect(place.keychain == null);
-    try keepAt(alloc, place, .{ .refresh_token = "1//fxsentinel-k8-file-mode" }, 10, null);
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, "google-revocations.json"));
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "google-revocations.keychain"));
-    try expectKept(place, &.{"1//fxsentinel-k8-file-mode"});
 }
 
 test "a sign-out a live fx is sending is left to it until its lease ends" {
@@ -2385,29 +2055,6 @@ const MemoryKeychain = struct {
     }
 };
 
-test "the fx login's Keychain record has a token-free marker, and a start with none reads no item" {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var keychain: MemoryKeychain = .{};
-    defer keychain.deinit();
-    const place: Place = .{ .source = .fx_login, .keychain = keychain.backend(), .parent = tmp.dir };
-
-    var fake: FakeRevoker = .{};
-    defer fake.deinit();
-    _ = try retryAt(testing.allocator, place, 1, fake.revoker(), null);
-    try testing.expectEqual(@as(usize, 0), keychain.loads);
-
-    try keepAt(testing.allocator, place, .{ .refresh_token = "refresh", .access_token = "access", .issuer = "https://vercel.com", .client_id = "cl" }, 1, null);
-    try testing.expect(keychain.value != null);
-    try testing.expectEqual(@as(?u32, 0o600), try recordMode(&tmp, keychain_marker));
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, "auth-revocations.json"));
-
-    const outcome = try retryAt(testing.allocator, place, 2, fake.revoker(), null);
-    try testing.expectEqual(@as(usize, 1), outcome.revoked);
-    try testing.expect(keychain.value == null);
-    try testing.expectEqual(@as(?u32, null), try recordMode(&tmp, keychain_marker));
-}
-
 test "a Keychain that refuses the write keeps nothing and leaves no marker" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -2424,9 +2071,9 @@ test "a record that cannot be written keeps nothing and leaves what is there" {
     var fx_dir = try io_mod.openOrCreateVerifiedPrivateDirFromDir(tmp.dir, profile_paths.rootName());
     defer fx_dir.close();
     // A folder where the record belongs can be neither read nor replaced.
-    try fx_dir.dir.createDir(io_mod.getIo(), "chatgpt-revocations.json", .default_dir);
-    if (keepAt(testing.allocator, testPlace(&tmp, .codex), .{ .refresh_token = "r" }, 1, null)) |_| return error.TestExpectedError else |_| {}
-    const stat = try fx_dir.dir.statFile(io_mod.getIo(), "chatgpt-revocations.json", .{ .follow_symlinks = false });
+    try fx_dir.dir.createDir(io_mod.getIo(), "mcp-revocations.json", .default_dir);
+    if (keepAt(testing.allocator, testPlace(&tmp, .mcp), .{ .refresh_token = "r" }, 1, null)) |_| return error.TestExpectedError else |_| {}
+    const stat = try fx_dir.dir.statFile(io_mod.getIo(), "mcp-revocations.json", .{ .follow_symlinks = false });
     try testing.expectEqual(std.Io.File.Kind.directory, stat.kind);
 }
 

@@ -45,12 +45,11 @@ const config_runtime = @import("../core/config/config_runtime.zig");
 const model_catalog = @import("../core/gateway/model_catalog.zig");
 const model_capabilities = @import("../core/config/model_capabilities.zig");
 const provider_set = @import("../core/gateway/provider_set.zig");
+const test_providers = @import("../core/shared/test_providers.zig");
 const host = @import("../core/hosts/host.zig");
 const image_attachments = @import("../core/images/image_attachments.zig");
 const credentials = @import("../core/auth/credentials.zig");
 const model_provider = @import("../core/config/model_provider.zig");
-const provider_catalog = @import("../core/auth/provider_catalog.zig");
-const provider_picker_catalog = @import("../core/auth/provider_picker_catalog.zig");
 const mode_registry = @import("../core/modes/mode_registry.zig");
 const types = @import("../core/shared/types.zig");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
@@ -222,40 +221,26 @@ fn startV2Session(
     const workspace_root = if (start.workspace) |binding| binding.root else state.workspace_root;
     // Every check that can refuse the new session runs before the active
     // prompt stops, so a refused request leaves it running (R2.4, R3.8).
-    var plan = (try planOrRefuse(state, alloc, msg, workspace_root, null)) orelse return;
-    defer plan.deinit(alloc);
+    var pair = (try planOrRefuse(state, alloc, msg, workspace_root, null)) orelse return;
+    defer pair.deinit(alloc);
     // A session whose first prompt could not send anything is refused here
-    // too, and the client hears which sign-in to run. A launch read still
-    // running is this session's sign-in, as with `session/load`.
-    var staged_credential: ?credentials.Credential = if (server.startupCredentialCovers(state, plan.provider))
-        null
-    else
-        server.prepareCredentialForProvider(state, plan.provider) catch |err|
-            return state.writer.writeError(alloc, msg.id, server.signInRequiredError(err, plan.provider) orelse return err);
+    // too, and the client hears which sign-in to run.
+    var staged_credential: ?credentials.Credential = server.prepareCredentialForProvider(state, pair.provider) catch |err|
+        return state.writer.writeError(alloc, msg.id, server.signInRequiredError(err, pair.provider) orelse return err);
     defer if (staged_credential) |*credential| credential.deinit(alloc);
-    try server.settleStartupCredentialForSessionStart(state, plan.waitsForTeam());
     // The new session replaces the active one, so its prompt ends first and
     // the wait below holds no prompt's `session/cancel` or EOF.
     server.cancelAndReapActivePrompt(state);
-    // A first sign-in starts the team's checks before the start model waits
-    // on them, as the launch credential does.
-    if (staged_credential) |*credential| if (server.adoptFirstSignIn(state, plan.provider, credential)) {
-        credential.deinit(alloc);
-        staged_credential = null;
-    };
     // The wait asks for the server provider's catalog, so it carries the
     // credential this session takes for that provider, not the one that
     // another provider's saved chat or a switch left the server.
     const session_credential: ?*const credentials.Credential = if (staged_credential) |*credential|
-        if (plan.provider.same_authority(state.provider)) credential else null
+        if (pair.provider.same_authority(state.provider)) credential else null
     else
         null;
-    try server.awaitTokenPassForSessionStart(state, plan.waitsForTeam(), session_credential);
-    var pair = try server.finishSessionPair(state, alloc, &plan);
-    defer pair.deinit(alloc);
+    try server.awaitCatalogForSessionStart(state, session_credential);
     // The session runs with the run's pair, which may be the environment's;
-    // its log keeps the settings' pair, or the start model it runs
-    // (`session_pair.savedModel`), with `fx acp`'s flags over it
+    // its log keeps the settings' pair with `fx acp`'s flags over it
     // (`nativeRunSources`).
     const run_sources = nativeRunSources(state);
     const seed_preferences = (session_codec.DurableSessionPreferences{
@@ -325,34 +310,21 @@ fn startV2Session(
 }
 
 /// `server.planSessionPair`, or null once it answered `msg` with the
-/// not-selected refusal, which starts or loads nothing. Caller deinits it.
+/// not-selected refusal, which starts or loads nothing. A saved pair is the
+/// loaded session's own: a load keeps its saved model or reads its settings.
+/// Caller deinits it.
 fn planOrRefuse(
     state: *server.ServerState,
     alloc: Allocator,
     msg: *jsonrpc.Message,
     workspace_root: []const u8,
     saved: ?session_codec.ProviderModel,
-) !?server.PairPlan {
+) !?server.SessionPair {
     return server.planSessionPair(state, alloc, workspace_root, saved) catch |err| {
         const message = config_runtime.modelNotSelectedMessage(err) orelse return err;
         try state.writer.writeError(alloc, msg.id, .{ .code = ErrorCode.invalid_request, .message = message });
         return null;
     };
-}
-
-/// Both steps of a loaded session's pair, which never waits for the team:
-/// a load keeps its saved model or reads its settings, and never takes the
-/// start model. Null once it answered `msg` with the refusal.
-fn loadedPairOrRefuse(
-    state: *server.ServerState,
-    alloc: Allocator,
-    msg: *jsonrpc.Message,
-    workspace_root: []const u8,
-    saved: session_codec.ProviderModel,
-) !?server.SessionPair {
-    var plan = (try planOrRefuse(state, alloc, msg, workspace_root, saved)) orelse return null;
-    defer plan.deinit(alloc);
-    return try server.finishSessionPair(state, alloc, &plan);
 }
 
 fn writeNewSessionResponse(
@@ -387,19 +359,6 @@ fn writeNewSessionResponse(
     try sendAvailableCommandsForState(state, alloc, session_id);
     prompt_handler.sendStartupNotes(state, session_id);
     if (state.client_config_option_updates) catalog_update.afterSetupReply(state, alloc, options.writer.buffered());
-}
-
-/// Before a `session/load` or `session/resume` changes anything, for a
-/// client that reads the models only from the setup reply: that reply waits
-/// for the catalog, which loads with the launch credential, so the open waits
-/// for the credential first. Then a read that fails, EOF, or a cancel of the
-/// request ends it before the active session changes and before any history
-/// goes out, and a cancel leaves the read for the next use. A client that
-/// applies `config_option_update` opens at once, and the models follow.
-fn settleBeforeSetupReply(state: *server.ServerState, provider: model_provider.ProviderId) !void {
-    if (state.client_config_option_updates) return;
-    if (!server.startupCredentialCovers(state, provider)) return;
-    try server.settleStartupCredential(state);
 }
 
 /// Before a setup reply. A client that applies `config_option_update` gets
@@ -529,9 +488,7 @@ fn handleRestoreSession(
             var saved = try active.sink.currentPreferences(alloc);
             defer saved.deinit(alloc);
             var checked = (try planOrRefuse(state, alloc, msg, workspace_root, .{ .provider = saved.provider, .model = saved.model })) orelse return;
-            const checked_provider = checked.provider;
             checked.deinit(alloc);
-            try settleBeforeSetupReply(state, checked_provider);
             server.cancelAndReapActivePrompt(state);
             server.stopSubagentsForReopen(state);
             try server.releaseActiveSession(state);
@@ -541,7 +498,6 @@ fn handleRestoreSession(
     const paged = kind.replaysHistory() and parsed.value == .object and (acp_types.fxMetaBool(parsed.value.object, "historyPages") orelse false);
     if (state.active_session) |*active| {
         if (sameSessionId(active.session_id, session_id)) {
-            try settleBeforeSetupReply(state, active.provider);
             return reloadActiveSession(state, alloc, msg, kind, paged, &mcp_configs, session_host, &session_host_owned, observer_hooks, gone_cwd);
         }
     }
@@ -582,14 +538,11 @@ fn handleRestoreSession(
     var sid_owned = true;
     defer if (sid_owned) alloc.free(sid_copy);
     // The refusal comes before the session loads.
-    var run_pair = (try loadedPairOrRefuse(state, alloc, msg, workspace_root, .{ .provider = durable.preferences.provider, .model = durable.preferences.model })) orelse return;
+    var run_pair = (try planOrRefuse(state, alloc, msg, workspace_root, .{ .provider = durable.preferences.provider, .model = durable.preferences.model })) orelse return;
     defer run_pair.deinit(alloc);
     const effective_provider = run_pair.provider;
     const effective_model = run_pair.model;
-    try settleBeforeSetupReply(state, effective_provider);
-    // The launch credential read, while it runs, is this session's sign-in:
-    // the session opens now, and its first prompt waits for the read.
-    var staged_credential = if (server.startupCredentialCovers(state, effective_provider)) null else server.prepareCredentialForProvider(state, effective_provider) catch |err|
+    var staged_credential = server.prepareCredentialForProvider(state, effective_provider) catch |err|
         return state.writer.writeError(alloc, msg.id, server.signInRequiredError(err, effective_provider) orelse return err);
     defer if (staged_credential) |*credential| credential.deinit(alloc);
     const model_copy = try alloc.dupe(u8, effective_model);
@@ -622,10 +575,6 @@ fn handleRestoreSession(
     // ultrafast together (`restoredSpeeds`).
     const speeds = durable.preferences.restoredSpeeds(null, state.process_ultrafast_override);
     server.cancelAndReapActivePrompt(state);
-    if (staged_credential) |*credential| if (server.adoptFirstSignIn(state, effective_provider, credential)) {
-        credential.deinit(alloc);
-        staged_credential = null;
-    };
     activateSession(state, .{
         .session_id = sid_copy,
         .sink = sink,
@@ -1069,10 +1018,7 @@ fn activateSession(state: *server.ServerState, activation: SessionActivation) !v
     try server.releaseActiveSession(state);
     const client_system_prompt: []u8 = activation.client_system_prompt orelse &.{};
     if (activation.workspace) |binding| try workspace_binding.commit(state, binding);
-    if (activation.credential) |credential| {
-        server.supersedeStartupCredential(state);
-        server.adoptServerCredential(state, credential);
-    }
+    if (activation.credential) |credential| server.adoptServerCredential(state, credential);
     const start = server.loadStartingMode(state, state.alloc);
     // Nothing after this load can fail before the session takes ownership.
     const tool_identities = try activation.sink.restoreToolIdentities(state.alloc);
@@ -2191,9 +2137,6 @@ pub fn writeProviderConfigOption(
     try writeJsonStr(current.label(), w);
     try w.writeAll(",\"options\":[");
     var first = true;
-    for (provider_picker_catalog.visible_providers) |id| {
-        try writeProviderChoice(w, &first, id.label(), provider_catalog.label(id));
-    }
     for (definitions) |definition| try writeProviderChoice(w, &first, definition.id, definition.id);
     try w.writeAll("]}");
 }
@@ -2442,7 +2385,7 @@ test "formatIso8601 has no value outside 1970 to 9999 and keeps 9999-12-31" {
     try std.testing.expectEqualStrings("9999-12-31T23:59:59Z", last);
 }
 
-test "provider option lists the catalog providers in order, then configured connections" {
+test "provider option lists the configured connections" {
     const alloc = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
@@ -2452,17 +2395,11 @@ test "provider option lists the catalog providers in order, then configured conn
         .base_url = "http://127.0.0.1:1",
         .auth = .none,
     }};
-    try writeProviderConfigOption(&out.writer, .google, &definitions);
+    try writeProviderConfigOption(&out.writer, model_provider.parse("remote").?, &definitions);
     const parsed = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
     defer parsed.deinit();
-    try std.testing.expectEqualStrings("google", parsed.value.object.get("currentValue").?.string);
-    const expected = &[_][2][]const u8{
-        .{ "gateway", "Vercel AI Gateway" },
-        .{ "google", "Google" },
-        .{ "codex", "Codex subscription" },
-        .{ "grok", "Grok subscription" },
-        .{ "remote", "remote" },
-    };
+    try std.testing.expectEqualStrings("remote", parsed.value.object.get("currentValue").?.string);
+    const expected = &[_][2][]const u8{.{ "remote", "remote" }};
     const options = parsed.value.object.get("options").?.array.items;
     try std.testing.expectEqual(expected.len, options.len);
     for (expected, options) |want, option| {
@@ -3419,6 +3356,13 @@ const AcpSessionTestHome = struct {
         const self = try alloc.create(AcpSessionTestHome);
         errdefer alloc.destroy(self);
 
+        const settings_dir = try std.fmt.allocPrint(alloc, "{s}/.fx", .{home});
+        defer alloc.free(settings_dir);
+        const settings_path = try std.fmt.allocPrint(alloc, "{s}/settings.json", .{settings_dir});
+        defer alloc.free(settings_path);
+        try std.Io.Dir.cwd().createDirPath(io_mod.getIo(), settings_dir);
+        try std.Io.Dir.cwd().writeFile(io_mod.getIo(), .{ .sub_path = settings_path, .data = test_providers.omlxSettings("test/model") });
+
         self.* = .{
             .alloc = alloc,
             .map = std.process.Environ.Map.init(alloc),
@@ -3494,7 +3438,7 @@ fn acpSessionTestConfig() server.Config {
         .gateway_chat_url = "http://127.0.0.1/unused",
         .gateway_models_path = "/v1/models",
         .gateway_provider = test_builtin_gateway.provider,
-        .provider_set = provider_set.gateway_only(acp_session_test_bundle),
+        .provider_set = test_providers.omlxSet(&acp_session_test_bundle),
         .secret_store = host.unavailable_secret_store,
         .prompt_policy = .{ .system_prompt = "test" },
         .ignored_list_entries = &.{},
@@ -3518,8 +3462,8 @@ pub fn initAcpSessionTestState(
 ) !server.ServerState {
     const workspace = try alloc.dupe(u8, workspace_root);
     errdefer alloc.free(workspace);
-    const api_key = try alloc.dupe(u8, "test-key");
-    errdefer alloc.free(api_key);
+    const launch_workspace = try alloc.dupe(u8, workspace_root);
+    errdefer alloc.free(launch_workspace);
     const selected_model = try alloc.dupe(u8, "test/model");
     errdefer alloc.free(selected_model);
     const configured_model = try alloc.dupe(u8, "test/model");
@@ -3533,8 +3477,10 @@ pub fn initAcpSessionTestState(
         .cfg = acpSessionTestConfig(),
         .writer = .{ .stdout = capture },
         .workspace_root = workspace,
-        .api_key = api_key,
-        .credential_source = .ai_gateway_api_key,
+        .launch_workspace_root = launch_workspace,
+        .credential_source = .configured,
+        .provider = try test_providers.omlxBound(),
+        .seed_provider = try test_providers.omlxBound(),
         .selected_model = selected_model,
         .configured_model = configured_model,
         .seed_model = seed_model,
@@ -3644,7 +3590,9 @@ test "ACP session/new on a reader with no file to wait on, as libfx's, answers b
     defer reader.deinit();
     var state = try initAcpSessionTestState(arena, workspace_path, unused);
     defer state.deinit();
-    state.cfg.provider_set.gateway.model_catalog = .{ .context = &catalog, .fetch_fn = HeldCatalog.fetch, .reports_connection = true };
+    var bundle = acp_session_test_bundle;
+    bundle.model_catalog = .{ .context = &catalog, .fetch_fn = HeldCatalog.fetch, .reports_connection = true };
+    state.cfg.provider_set = test_providers.omlxSet(&bundle);
     state.writer = jsonrpc.Writer.initCallback(&capture, Capture.write);
     state.sessions_v2 = try session_adapter.Store.open(arena, home_path);
     state.input_reader = &reader;
@@ -3985,7 +3933,8 @@ test "a paged session/list reads v1's sessions once for the whole listing" {
     var v1_dir = try io_mod.openOrCreateVerifiedPrivateDir(&sessions_dir, v1_id);
     defer v1_dir.close();
     for ([_][]const u8{ "session.json", "events.jsonl", "permissions.json" }) |name| {
-        const bytes = try fixture_dir.readFileAlloc(io, name, arena, .limited(1 << 24));
+        const saved = try fixture_dir.readFileAlloc(io, name, arena, .limited(1 << 24));
+        const bytes = if (std.mem.eql(u8, name, "session.json")) try test_providers.onOmlx(arena, saved) else saved;
         try v1_dir.dir.writeFile(io, .{ .sub_path = name, .data = bytes, .flags = .{ .permissions = .fromMode(0o600) } });
     }
 
@@ -4074,6 +4023,80 @@ test "a paged session/list reads v1's sessions once for the whole listing" {
     try std.testing.expectEqual(@as(usize, 4), v1_roots_read);
     try std.testing.expectEqual(@as(usize, 1), v1_roots_dropped);
     try std.testing.expectEqual(@as(usize, 1), dropped_by_new_listing);
+}
+
+test "ACP session/new, session/load and session/resume refuse a retired provider before any effect" {
+    const profile_paths = @import("../core/shared/profile_paths.zig");
+    const alloc = std.testing.allocator;
+    const io = io_mod.getIo();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try tmp.dir.createDirPath(io, "home/.fx");
+    try tmp.dir.createDirPath(io, "workspace");
+    const home_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home_path);
+    const workspace_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
+    defer alloc.free(workspace_path);
+    const test_home = try AcpSessionTestHome.install(alloc, home_path);
+    defer test_home.deinit();
+
+    var capture = try tmp.dir.createFile(io, "acp-output.jsonl", .{ .read = true });
+    defer capture.close(io);
+    var state = try initAcpSessionTestState(arena, workspace_path, capture);
+    defer state.deinit();
+    state.sessions_v2 = try session_adapter.Store.open(arena, home_path);
+
+    const v1_id = "cb1PK0RGxCmY";
+    const fixture_dir_path = try std.Io.Dir.path.join(arena, &.{ @import("test_paths").source_root, "..", "tests", "fixtures", "v1-sessions", "plain", "sessions", v1_id });
+    var fixture_dir = try std.Io.Dir.cwd().openDir(io, fixture_dir_path, .{});
+    defer fixture_dir.close(io);
+    var home_dir = try tmp.dir.openDir(io, "home", .{});
+    defer home_dir.close(io);
+    var fx_dir = try io_mod.openOrCreateVerifiedPrivateDirFromDir(home_dir, profile_paths.root_dir_name);
+    defer fx_dir.close();
+    var sessions_dir = try io_mod.openOrCreateVerifiedPrivateDir(&fx_dir, profile_paths.sessions_dir_name);
+    defer sessions_dir.close();
+    var v1_dir = try io_mod.openOrCreateVerifiedPrivateDir(&sessions_dir, v1_id);
+    defer v1_dir.close();
+    for ([_][]const u8{ "session.json", "events.jsonl", "permissions.json" }) |name| {
+        const saved = try fixture_dir.readFileAlloc(io, name, arena, .limited(1 << 24));
+        try v1_dir.dir.writeFile(io, .{ .sub_path = name, .data = saved, .flags = .{ .permissions = .fromMode(0o600) } });
+    }
+
+    var before: u64 = 0;
+    const params = try arena.print("{{\"sessionId\":\"{s}\",\"cwd\":\"{s}\",\"mcpServers\":[]}}", .{ v1_id, workspace_path });
+    inline for (.{
+        .{ "session/load", handleLoadSession },
+        .{ "session/resume", handleResumeSession },
+    }) |case| {
+        var msg = jsonrpc.Message{ .id = .{ .integer = 1 }, .method = case[0], .params_raw = params };
+        try case[1](&state, arena, &msg);
+        try std.testing.expect(state.active_session == null);
+        try capture.sync(io);
+        var read = try tmp.dir.openFile(io, "acp-output.jsonl", .{});
+        defer read.close(io);
+        const out = try io_mod.readFileToEnd(alloc, &read, 1 << 20);
+        defer alloc.free(out);
+        try std.testing.expect(out.len > before);
+        try std.testing.expect(std.mem.find(u8, out[before..], "\"error\"") != null);
+        try std.testing.expect(std.mem.find(u8, out[before..], "session/update") == null);
+        before = out.len;
+    }
+
+    state.provider = .gateway;
+    state.seed_provider = .gateway;
+    var new_msg = jsonrpc.Message{ .id = .{ .integer = 2 }, .method = "session/new", .params_raw = "{\"mcpServers\":[]}" };
+    try handleNewSession(&state, arena, &new_msg);
+    try std.testing.expect(state.active_session == null);
+    try capture.sync(io);
+    var read = try tmp.dir.openFile(io, "acp-output.jsonl", .{});
+    defer read.close(io);
+    const out = try io_mod.readFileToEnd(alloc, &read, 1 << 20);
+    defer alloc.free(out);
+    try std.testing.expect(std.mem.find(u8, out[before..], "\"error\"") != null);
 }
 
 test "a session list leaves updatedAt out for a time past 9999 and keeps a normal one" {

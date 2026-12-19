@@ -267,24 +267,6 @@ fn installAbnormalExitHandlersWithProgress(
     close_handlers_installed = true;
 }
 
-/// Prepared before shutdown. The closer cannot borrow the app or wait on an allocator.
-pub const DeadlineRestart = struct {
-    argv: [:null]const ?[*:0]const u8,
-    envp: [:null]const ?[*:0]const u8,
-    keep_fd: ?i32,
-    replace: *const fn (*const DeadlineRestart) void,
-};
-
-pub const RestartPlan = union(enum) { none, unavailable, ready: DeadlineRestart };
-
-// Published with the exit finish in closer.beginExit. Only the deadline winner reads it.
-var deadline_restart: RestartPlan = .none;
-var exit_save_failed: std.atomic.Value(bool) = .init(false);
-
-pub fn noteExitSaveFailure() void {
-    if (exit_began.load(.acquire)) exit_save_failed.store(true, .release);
-}
-
 /// The exit's last words, which every end of it writes: its own end, a cut,
 /// and a close signal's handler.
 const ExitLastWords = struct {
@@ -295,7 +277,6 @@ const ExitLastWords = struct {
     /// The resume line the exit's close prints, in fx's own theme, or null
     /// when it prints none.
     resume_line: ?[]const u8,
-    restart: RestartPlan = .none,
 };
 
 /// Begins the app's own exit (`closer.beginExit`): from here one deadline
@@ -305,7 +286,6 @@ const ExitLastWords = struct {
 /// closer can see the exit: a cut at once after it still writes them
 /// (`tests/tla/tui_close/TuiClose.tla` LastWords).
 pub fn beginExit(words: ExitLastWords) void {
-    deadline_restart = words.restart;
     keepExitOwedNotices(words.owed_notices);
     noteExitUnsentPrompts(words.dropped_prompts);
     if (words.resume_line) |line| keepExitResumeLine(line);
@@ -588,8 +568,6 @@ fn resetExitLinesForTest() void {
     if (comptime !builtin.is_test) @compileError("resetExitLinesForTest is test-only");
     exit_began.store(false, .seq_cst);
     exit_lines_taken = false;
-    deadline_restart = .none;
-    exit_save_failed.store(false, .seq_cst);
     stopping_line_shown = false;
     stopping_line_lens = @splat(0);
     cut_owed_notices_len.store(0, .seq_cst);
@@ -710,9 +688,8 @@ pub fn writeSubagentUnconfirmedSentence(w: *std.Io.Writer, count: usize) std.Io.
     }
 }
 
-/// Runs after the winning close saved and stopped the children. A signal is
-/// a request to close, even when it interrupted an upgrade.
-fn exitCutFinish(cause: closer.ExitCut) u8 {
+/// Runs after the winning close saved and stopped the children.
+fn exitCutFinish(_: closer.ExitCut) u8 {
     if (!terminal_given_back.load(.acquire)) {
         restoreFoundTty(std.posix.STDIN_FILENO);
         // Nothing is left to tell when this write fails.
@@ -720,25 +697,9 @@ fn exitCutFinish(cause: closer.ExitCut) u8 {
         // The signal's own handler then leaves the terminal as it is.
         terminal_given_back.store(true, .release);
     }
-    if (cause == .signal or deadline_restart == .none) {
-        writeExitLines();
-        debug_trace.logf("shutdown", "exit_ready cause=cut", .{});
-        return 0;
-    }
-    // Erase the stopping line and restore the signal mask before exec.
-    if (!claimExitLines()) return 1;
-    writeExitNotices();
-    if (deadline_restart == .ready and !exit_save_failed.load(.acquire)) {
-        const restart = &deadline_restart.ready;
-        debug_trace.logf("upgrade", "event=relaunch_after_deadline", .{});
-        restart.replace(restart);
-    } else {
-        debug_trace.logf("upgrade", "event=relaunch_skipped reason=handoff_unavailable", .{});
-    }
-    const message = "fx: update installed, but relaunch failed after shutdown timed out.\n";
-    _ = std.c.write(std.posix.STDERR_FILENO, message.ptr, message.len);
-    writeExitResumeLine();
-    return 1;
+    writeExitLines();
+    debug_trace.logf("shutdown", "exit_ready cause=cut", .{});
+    return 0;
 }
 
 /// Gives SIGTERM and SIGHUP back once the exit took its end. SIGINT keeps its
@@ -912,11 +873,6 @@ pub const LaunchViewportConfig = struct {
     /// The launch cursor that `bootstrapInteractiveApp` asked with, or null.
     launch_cursor: ?*LaunchCursor,
     startup_min_body_rows: u16 = 0,
-    /// The terminal still shows the screen of the fx build this launch
-    /// replaces after an update, and the first frame clears it and draws the
-    /// conversation from the top. Startup leaves that screen where it is
-    /// instead of scrolling it to keep rows free for the welcome.
-    takes_over_screen: bool = false,
 };
 
 /// Places fx's first row, right before the first frame: where the launch
@@ -939,12 +895,7 @@ pub fn finishLaunchViewport(cfg: LaunchViewportConfig) !void {
         });
     }
     var launch_start_row = start_row;
-    const effective_startup_min_body_rows = if (cfg.takes_over_screen) kept: {
-        // Scrolling here would move the old screen up until the first frame
-        // clears it.
-        debug_trace.logf("render", "launch_scrollback_push skipped start_row={d} reason=first_frame_clears_terminal", .{start_row});
-        break :kept cfg.startup_min_body_rows;
-    } else try prepareStartupViewport(
+    const effective_startup_min_body_rows = try prepareStartupViewport(
         cfg.shell,
         cfg.metrics,
         &launch_start_row,
@@ -1456,6 +1407,49 @@ fn suspendTerminalForJobControl(
         normalExitRestoreSequenceWithProgress(io_mod.getenv("TMUX"), terminal_progress.supported()),
     ) catch {};
     finishLeavingInteractiveMode(terminal, shell, metrics);
+}
+
+fn externalEditorSignalHandler(_: std.posix.SIG) callconv(.c) void {}
+
+/// Transfer inherited stdio using the same terminal lifecycle as Ctrl+Z.
+/// Caught INT/QUIT handlers are reset by exec in the editor; the parent
+/// keeps its workers and restores its original handlers on every exit.
+pub fn runExternalEditor(
+    terminal: *TerminalState,
+    shell: *TranscriptRuntime,
+    metrics: *Metrics,
+    footer_rows: u16,
+    paste_events_enabled: bool,
+    editor: @import("../hosts/host.zig").ExternalEditor,
+    alloc: std.mem.Allocator,
+    seed: []const u8,
+    max_bytes: usize,
+) !@import("../hosts/host.zig").ExternalEditor.EditResult {
+    if (comptime !shell_runtime.supports_resize_signal) return .{ .failed = .{ .reason = .unavailable } };
+    const action: std.posix.Sigaction = .{
+        .handler = .{ .handler = externalEditorSignalHandler },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESTART,
+    };
+    var old_int: std.posix.Sigaction = undefined;
+    var old_quit: std.posix.Sigaction = undefined;
+    std.posix.sigaction(std.posix.SIG.INT, &action, &old_int);
+    defer std.posix.sigaction(std.posix.SIG.INT, &old_int, null);
+    std.posix.sigaction(std.posix.SIG.QUIT, &action, &old_quit);
+    defer std.posix.sigaction(std.posix.SIG.QUIT, &old_quit, null);
+
+    suspendTerminalForJobControl(terminal, shell, metrics);
+    var restored = false;
+    defer if (!restored) {
+        resumeTerminalAfterJobControl(terminal, shell, metrics, footer_rows, paste_events_enabled) catch |err| {
+            debug_trace.logf("input", "external editor terminal restore failed err={s}", .{@errorName(err)});
+        };
+    };
+    var result = try editor.edit(alloc, seed, max_bytes);
+    errdefer result.deinit(alloc);
+    try resumeTerminalAfterJobControl(terminal, shell, metrics, footer_rows, paste_events_enabled);
+    restored = true;
+    return result;
 }
 
 /// Raise SIGTSTP after restoring cooked mode; on SIGCONT rebuild interactive
@@ -3270,13 +3264,6 @@ test "the exit's last words are claimed once, by the exit's end or by a cut, and
 /// goes on.
 const CutFinishForTest = struct {
     var signal: std.atomic.Value(i32) = .init(0);
-    var replaced: std.atomic.Value(bool) = .init(false);
-
-    fn replace(_: *const DeadlineRestart) void {
-        replaced.store(true, .seq_cst);
-    }
-
-    const restart: RestartPlan = .{ .ready = .{ .argv = &.{}, .envp = &.{}, .keep_fd = null, .replace = replace } };
 
     fn finish(sig: std.posix.SIG) callconv(.c) void {
         signal.store(@intCast(@backingInt(sig)), .seq_cst);
@@ -3287,7 +3274,6 @@ test "a close signal at once after the exit began still writes the exit's last w
     resetExitLinesForTest();
     closer.resetForTest();
     CutFinishForTest.signal.store(0, .seq_cst);
-    CutFinishForTest.replaced.store(false, .seq_cst);
     defer {
         closer.resetForTest();
         close_latch.resetForTest();
@@ -3310,7 +3296,6 @@ test "a close signal at once after the exit began still writes the exit's last w
 
     try std.testing.expect(closer.start(CutFinishForTest.finish));
     beginExit(.{
-        .restart = CutFinishForTest.restart,
         .owed_notices = "1 queued prompt was not sent.\n",
         .dropped_prompts = .{ .unsent = 2 },
         .resume_line = "Resume this session with:\nfx --resume session-123\n",
@@ -3321,7 +3306,6 @@ test "a close signal at once after the exit began still writes the exit's last w
         // A failed yield only makes this wait look again sooner.
         std.Thread.yield() catch {};
     }
-    try std.testing.expect(!CutFinishForTest.replaced.load(.seq_cst));
     // Stdout back, so the pipe's last writer is gone and its read ends.
     try std.testing.expect(std.c.dup2(stdout_copy, std.posix.STDOUT_FILENO) >= 0);
     var buffer: [256]u8 = undefined;
@@ -3335,19 +3319,6 @@ test "a close signal at once after the exit began still writes the exit's last w
         "1 queued prompt was not sent.\n2 prompts had not started, so they were not sent.\nResume this session with:\nfx --resume session-123\n",
         buffer[0..len],
     );
-}
-
-test "a failed save during shutdown prevents an upgrade at the deadline" {
-    resetExitLinesForTest();
-    defer resetExitLinesForTest();
-    terminal_given_back.store(true, .seq_cst);
-    defer terminal_given_back.store(false, .seq_cst);
-    CutFinishForTest.replaced.store(false, .seq_cst);
-    deadline_restart = CutFinishForTest.restart;
-    exit_began.store(true, .release);
-    noteExitSaveFailure();
-    try std.testing.expectEqual(@as(u8, 1), exitCutFinish(.deadline));
-    try std.testing.expect(!CutFinishForTest.replaced.load(.seq_cst));
 }
 
 test "owed notices are the ones no frame painted, and the exit counts the ones that did not fit" {

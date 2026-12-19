@@ -18,8 +18,6 @@ const model_capabilities = @import("../config/model_capabilities.zig");
 const model_provider = @import("../config/model_provider.zig");
 const session_usage = @import("../session_usage/session_usage.zig");
 const text_utils = @import("../shared/text_utils.zig");
-const testing_allocator = @import("../shared/testing_allocator.zig");
-const stored_login_testing = @import("../auth/stored_login_testing.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -1245,40 +1243,6 @@ const HeadWaitProvider = struct {
     }
 };
 
-/// Accepts only `accepted`. When `rotate_to` is set, the first send finds the
-/// login renewed by another fx process after it was read: the store gets that
-/// token, and the gateway rejects the one that was sent.
-const SharedLoginGateway = struct {
-    home: *stored_login_testing.StoredLoginHome,
-    accepted: []const u8,
-    rotate_to: ?[]const u8 = null,
-    sends: usize = 0,
-    accepted_sends: usize = 0,
-
-    fn stream(raw: ?*anyopaque, _: Allocator, request: stream_provider.ModelRequest) anyerror!stream_provider.Result {
-        const self: *SharedLoginGateway = @ptrCast(@alignCast(raw.?));
-        try request.admission.admit();
-        self.sends += 1;
-        if (self.sends == 1) if (self.rotate_to) |token| try self.home.store(token, "team-a", stored_login_testing.far_future_ms);
-        if (!std.mem.eql(u8, request.credential.secret().?, self.accepted)) return .{ .failed = .{ .kind = .unauthorized } };
-        self.accepted_sends += 1;
-        return .{ .completed = .{ .completion = .{ .content = "Fix the renderer", .finish_reason = .stop }, .ownership = .borrowed } };
-    }
-
-    fn titleRequest(self: *SharedLoginGateway, cancelled: *std.atomic.Value(bool), team: []const u8) Request {
-        return .{
-            .stream_provider = .{ .context = self, .stream_fn = stream },
-            .model = "test/title",
-            .api_key = "launch-token",
-            .credential_source = .fx_login,
-            .gateway_team = team,
-            .prompt_excerpt = "fix the renderer",
-            .cancel_flag = cancelled,
-            .shared_sign_in = auth_runtime.SharedSignIn.forSource(.fx_login, null, team),
-        };
-    }
-};
-
 fn expectTitle(outcome: Outcome) !void {
     switch (outcome) {
         .generated => |title| {
@@ -1287,42 +1251,6 @@ fn expectTitle(outcome: Outcome) !void {
         },
         .unavailable => return error.TestExpectedGeneratedTitle,
     }
-}
-
-test "run sends the stored token of a shared sign-in, and replays a 401 only with a newer stored token" {
-    const alloc = std.testing.allocator;
-    var home: stored_login_testing.StoredLoginHome = undefined;
-    try home.install(alloc);
-    defer home.deinit();
-    var cancelled = std.atomic.Value(bool).init(false);
-
-    // Another fx process refreshed the login before the title read it.
-    try home.store("other-fx-token", "team-a", stored_login_testing.far_future_ms);
-    var renewed: SharedLoginGateway = .{ .home = &home, .accepted = "other-fx-token" };
-    try expectTitle(try run(alloc, renewed.titleRequest(&cancelled, "team-a")));
-    try std.testing.expectEqual(@as(usize, 1), renewed.sends);
-
-    // ...or between the read and the send: one replay with its token.
-    try home.store("read-token", "team-a", stored_login_testing.far_future_ms);
-    var rotated: SharedLoginGateway = .{ .home = &home, .accepted = "rotated-token", .rotate_to = "rotated-token" };
-    try expectTitle(try run(alloc, rotated.titleRequest(&cancelled, "team-a")));
-    try std.testing.expectEqual(@as(usize, 2), rotated.sends);
-
-    // The store still holds the rejected token: no second send, no refresh.
-    try home.store("revoked-token", "team-a", stored_login_testing.far_future_ms);
-    var revoked: SharedLoginGateway = .{ .home = &home, .accepted = "never" };
-    const unavailable = try run(alloc, revoked.titleRequest(&cancelled, "team-a"));
-    try std.testing.expectEqual(FailureReason.provider_failure, unavailable.unavailable.reason);
-    try std.testing.expectEqualStrings("unauthorized", unavailable.unavailable.detail);
-    try std.testing.expectEqual(@as(usize, 1), revoked.sends);
-
-    // Another fx process signed in to another team: its login is kept
-    // beside this team's, which the title still reads, and its token is
-    // never sent.
-    try home.store("team-b-token", "team-b", stored_login_testing.far_future_ms);
-    var other_team: SharedLoginGateway = .{ .home = &home, .accepted = "revoked-token" };
-    try expectTitle(try run(alloc, other_team.titleRequest(&cancelled, "team-a")));
-    try std.testing.expectEqual(@as(usize, 1), other_team.sends);
 }
 
 test "run replays a marked 401 once without a shared sign-in" {
@@ -1377,24 +1305,6 @@ test "run replays a marked 401 once without a shared sign-in" {
         try std.testing.expectEqual(FailureReason.provider_failure, outcome.unavailable.reason);
         try std.testing.expectEqual(@as(usize, 2), provider.sends);
     }
-}
-
-test "run frees every stored token when an allocation fails" {
-    const Sweep = struct {
-        fn run_once(alloc: Allocator, home: *stored_login_testing.StoredLoginHome) !void {
-            try home.store("read-token", "team-a", stored_login_testing.far_future_ms);
-            var cancelled = std.atomic.Value(bool).init(false);
-            var gateway: SharedLoginGateway = .{ .home = home, .accepted = "rotated-token", .rotate_to = "rotated-token" };
-            switch (try run(alloc, gateway.titleRequest(&cancelled, "team-a"))) {
-                .generated => |title| alloc.free(title),
-                .unavailable => {},
-            }
-        }
-    };
-    var home: stored_login_testing.StoredLoginHome = undefined;
-    try home.install(std.testing.allocator);
-    defer home.deinit();
-    try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, Sweep.run_once, .{&home});
 }
 
 test "joinOrCancel cancels a title call when the turn is cancelled" {

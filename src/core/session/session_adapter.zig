@@ -47,6 +47,7 @@ pub const LogCursor = sm.Cursor;
 pub const validSessionId = sm.validId;
 const debug_trace = @import("../shared/debug_trace.zig");
 const write_test_controls = @import("write_test_controls.zig");
+const test_providers = @import("../shared/test_providers.zig");
 const cancel_marker = @import("cancel_marker.zig");
 const turn_marks = @import("turn_marks.zig");
 pub const TurnMarks = turn_marks.TurnMarks;
@@ -2541,6 +2542,8 @@ pub const Session = struct {
     /// is. Read with `usage` while `experimental.provider_usage` is on;
     /// owned, with a foreign record's text.
     providers: ?*session_usage.Saved = null,
+    /// Derived from the committed usage record. Invalidated only by a successful write.
+    footer_usage_cache: ?FooterUsageSnapshot = null,
     /// Next accepted-input id candidate on this session handle.
     next_input_id: u64 = 1,
     /// Highest log seq known on this session, guarded by `host.write_lock`.
@@ -5399,6 +5402,7 @@ pub const Session = struct {
         _ = try self.write(&.{.{ .set = .{ .key = .usage, .value = value } }});
         self.usage = total;
         kept.* = next.*;
+        self.footer_usage_cache = null;
     }
 
     /// `recordUsage` while `experimental.provider_usage` is off: the D92
@@ -5415,6 +5419,36 @@ pub const Session = struct {
         const value = try std.json.Stringify.valueAlloc(sa, total, .{});
         _ = try self.write(&.{.{ .set = .{ .key = .usage, .value = value } }});
         self.usage = total;
+        self.footer_usage_cache = null;
+    }
+
+    pub const FooterUsageSnapshot = struct {
+        usage: types.Usage = .{},
+        billing: ?session_usage.FooterBilling = null,
+    };
+
+    /// Read a coherent, bounded projection of the existing persisted record.
+    /// Only a successful record write invalidates it; normal frames take
+    /// one lock and copy a small value, without ledger walks or allocation.
+    pub fn footerUsageSnapshot(self: *Session) !FooterUsageSnapshot {
+        self.mutex.lockUncancelable(io_mod.getIo());
+        defer self.mutex.unlock(io_mod.getIo());
+        if (self.footer_usage_cache) |cached| return cached;
+        var scratch = std.heap.ArenaAllocator.init(self.alloc);
+        defer scratch.deinit();
+        const sa = scratch.allocator();
+        const totals = self.usage orelse try self.savedUsage(sa);
+        self.usage = totals;
+        var snapshot: FooterUsageSnapshot = .{ .usage = totals };
+        if (experiments.on(.provider_usage)) {
+            const record = self.providers orelse try self.savedProviders(sa);
+            snapshot.billing = switch (record.*) {
+                .ledger => |*ledger| ledger.footerBilling(totals),
+                .absent, .foreign => null,
+            };
+        }
+        self.footer_usage_cache = snapshot;
+        return snapshot;
     }
 
     /// The providers record the log's newest `set usage` holds, now owned
@@ -9832,7 +9866,7 @@ const StoppedTurnScan = struct {
             // a real end, so the record that save left clean is stale.
             // Nothing resumes the turn, and no crash is counted
             // (`tests/tla/recovery/HeadlessClose.tla` CloseResumes).
-            if (scan.stale.record) |record| debug_trace.logf("session", "event=sessions_v2_stale_record_ignored session={s} turn={d} end={t} clean={}", .{ id, ended.turn, ended.reason, recovery_rules.closedCleanly(record) });
+            if (scan.stale.record) |record| debug_trace.logf("session", "event=sessions_v2_stale_record_ignored session={s} turn={d} end={s} clean={}", .{ id, ended.turn, @tagName(ended.reason), recovery_rules.closedCleanly(record) });
             return null;
         }
         const stopped = scan.stopped orelse return null;
@@ -11169,9 +11203,9 @@ test "v2 session settings and compaction lines stay bounded under fuzzed bytes" 
             "\"/w/sub\"",
             // Preferences as fx writes them, with a child's instructions,
             // and with fields this fx doesn't know or can't read.
-            "{\"provider\":\"gateway\",\"model\":\"anthropic/claude-opus-4.8\",\"effort\":\"auto\",\"fast_mode\":false}",
-            "{\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":true,\"ultrafast_mode\":true,\"instructions\":\"be brief\"}",
-            "{\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false,\"instructions\":7,\"future\":1}",
+            "{\"provider\":\"omlx\",\"model\":\"anthropic/claude-opus-4.8\",\"effort\":\"auto\",\"fast_mode\":false}",
+            "{\"provider\":\"omlx\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":true,\"ultrafast_mode\":true,\"instructions\":\"be brief\"}",
+            "{\"provider\":\"omlx\",\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false,\"instructions\":7,\"future\":1}",
             // Conversation languages.
             "\"en\"",
             "\"pt-BR\"",
@@ -11279,7 +11313,7 @@ fn fuzzSessionSetting(_: void, smith: *std.testing.Smith) !void {
 const fuzz_saved_settings = .{
     .language = "\"en\"",
     .title = "\"Plan\"",
-    .prefs = "{\"provider\":\"gateway\",\"model\":\"openai/gpt-5\",\"effort\":\"auto\",\"fast_mode\":false}",
+    .prefs = "{\"provider\":\"omlx\",\"model\":\"openai/gpt-5\",\"effort\":\"auto\",\"fast_mode\":false}",
     .permissions = "{\"schema_version\":2,\"next_generation\":1,\"rules\":[]}",
 };
 
@@ -11512,7 +11546,7 @@ test "preferences round trip through v1's decoder" {
     var model = "vendor/model-1".*;
     const efforts = [_]types.ReasoningEffort{ .auto, types.ReasoningEffort.parse("high").? };
     for (efforts) |effort| {
-        const raw = try encodePreferences(arena.allocator(), .{ .model = &model, .effort = effort, .fast_mode = true, .ultrafast_mode = true }, null);
+        const raw = try encodePreferences(arena.allocator(), .{ .provider = model_provider.parse("omlx").?, .model = &model, .effort = effort, .fast_mode = true, .ultrafast_mode = true }, null);
         try testing.expect((try decodeInstructions(testing.allocator, raw)) == null);
         var decoded = try decodePreferences(testing.allocator, raw);
         defer decoded.deinit(testing.allocator);
@@ -11520,11 +11554,11 @@ test "preferences round trip through v1's decoder" {
         try testing.expectEqualStrings(effort.label(), decoded.effort.label());
         try testing.expect(decoded.fast_mode);
         try testing.expect(decoded.ultrafast_mode);
-        try testing.expectEqual(model_provider.ProviderId.gateway, decoded.provider);
+        try testing.expect(decoded.provider.eql(model_provider.parse("omlx").?));
     }
 
-    const off = try encodePreferences(arena.allocator(), .{ .model = &model, .effort = .auto, .fast_mode = false }, null);
-    try testing.expectEqualStrings("{\"provider\":\"gateway\",\"model\":\"vendor/model-1\",\"effort\":\"auto\",\"fast_mode\":false}", off);
+    const off = try encodePreferences(arena.allocator(), .{ .provider = model_provider.parse("omlx").?, .model = &model, .effort = .auto, .fast_mode = false }, null);
+    try testing.expectEqualStrings("{\"provider\":\"omlx\",\"model\":\"vendor/model-1\",\"effort\":\"auto\",\"fast_mode\":false}", off);
     var decoded_off = try decodePreferences(testing.allocator, off);
     defer decoded_off.deinit(testing.allocator);
     try testing.expect(!decoded_off.ultrafast_mode);
@@ -11535,11 +11569,11 @@ test "a session with no model saves its provider and the no-model id in the line
     defer arena.deinit();
     // The exact `prefs` line: a model id that fx v0.0.18 accepts, so it
     // opens the session in fx ask, `fx session <id>` and the terminal.
-    const raw = try encodePreferences(arena.allocator(), .{ .provider = .codex, .model = @constCast(session_codec.no_model), .effort = .auto, .fast_mode = false }, null);
-    try testing.expectEqualStrings("{\"provider\":\"codex\",\"model\":\"(no model selected)\",\"effort\":\"auto\",\"fast_mode\":false}", raw);
+    const raw = try encodePreferences(arena.allocator(), .{ .provider = model_provider.parse("openrouter").?, .model = @constCast(session_codec.no_model), .effort = .auto, .fast_mode = false }, null);
+    try testing.expectEqualStrings("{\"provider\":\"openrouter\",\"model\":\"(no model selected)\",\"effort\":\"auto\",\"fast_mode\":false}", raw);
     var decoded = try decodePreferences(testing.allocator, raw);
     defer decoded.deinit(testing.allocator);
-    try testing.expectEqual(model_provider.ProviderId.codex, decoded.provider);
+    try testing.expect(decoded.provider.eql(model_provider.parse("openrouter").?));
     try testing.expect(session_codec.isNoModel(decoded.model));
 }
 
@@ -12890,7 +12924,7 @@ test "the settings the session_settings fuzz target keeps are the ones fx writes
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try testing.expectEqualStrings(fuzz_saved_settings.prefs, try encodePreferences(a, .{ .model = try a.dupe(u8, "openai/gpt-5"), .effort = .auto, .fast_mode = false }, null));
+    try testing.expectEqualStrings(fuzz_saved_settings.prefs, try encodePreferences(a, .{ .provider = model_provider.parse("omlx").?, .model = try a.dupe(u8, "openai/gpt-5"), .effort = .auto, .fast_mode = false }, null));
     try testing.expectEqualStrings(fuzz_saved_settings.permissions, try session_codec.encodePermissionState(a, .{}));
     var restored = try settingsFrom(testing.allocator, a, try fuzzSavedState(a));
     defer restored.deinit(testing.allocator);
@@ -12982,6 +13016,10 @@ test "a session keeps each provider's requests across a stop and a resume, and t
     const resumed = try Session.resumeSession(testing.allocator, &t.store, .{ .id = id }, "/w", .ask);
     defer resumed.close();
     const after_stop = try savedProviderUsage(resumed, a);
+    const initial_footer = try resumed.footerUsageSnapshot();
+    try testing.expectEqual(@as(?u64, 650), initial_footer.usage.input_tokens);
+    try testing.expect(initial_footer.billing.?.unattributed);
+    try testing.expectEqualDeep(initial_footer, try resumed.footerUsageSnapshot());
     try testing.expectEqual(@as(?u64, 650), after_stop.totals.input_tokens);
     try testing.expectEqual(@as(?u64, 89), after_stop.totals.cache_read_tokens);
     const ledger = &after_stop.saved.ledger;
@@ -12994,6 +13032,9 @@ test "a session keeps each provider's requests across a stop and a resume, and t
     // The resume replays nothing into the record; a new request counts.
     try resumed.recordUsage(.{ .usage = .{ .input_tokens = 12_000, .output_tokens = 800 }, .source = .{ .provider = "codex", .billing = .subscription, .request_id = "resp_1" } });
     const after_resume = try savedProviderUsage(resumed, a);
+    const updated_footer = try resumed.footerUsageSnapshot();
+    try testing.expectEqual(@as(?u64, 12_650), updated_footer.usage.input_tokens);
+    try testing.expectEqual(@as(u32, 1), updated_footer.billing.?.subscription_requests);
     try testing.expectEqual(@as(?u64, 12_650), after_resume.totals.input_tokens);
     try testing.expectEqual(@as(usize, 2), after_resume.saved.ledger.rows().len);
     try testing.expectEqual(@as(u32, 2), after_resume.saved.ledger.total(0).requests);
@@ -24835,11 +24876,14 @@ const V1Home = struct {
                     error.PathAlreadyExists => {},
                     else => return err,
                 },
-                .file => try fx.dir.writeFile(io, .{
-                    .sub_path = entry.path,
-                    .data = try source.readFileAlloc(io, entry.path, a, .limited(1 << 24)),
-                    .flags = .{ .permissions = .fromMode(0o600) },
-                }),
+                .file => {
+                    const saved = try source.readFileAlloc(io, entry.path, a, .limited(1 << 24));
+                    try fx.dir.writeFile(io, .{
+                        .sub_path = entry.path,
+                        .data = if (std.mem.eql(u8, entry.basename, "session.json") or std.mem.eql(u8, entry.basename, "recovery.json")) try test_providers.onOmlx(a, saved) else saved,
+                        .flags = .{ .permissions = .fromMode(0o600) },
+                    });
+                },
                 else => return error.UnexpectedFixtureEntry,
             }
         }

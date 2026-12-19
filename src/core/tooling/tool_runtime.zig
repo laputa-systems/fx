@@ -4230,25 +4230,6 @@ fn unexpectedTestReview(
     return error.TestUnexpectedReview;
 }
 
-test "a safety review never gets a sign-in its provider does not take" {
-    var rt = TestRuntime{};
-    defer rt.deinit(std.testing.allocator);
-    var ctx = rt.context();
-    ctx.permission_reviewer_provider = .{ .review_fn = unexpectedTestReview };
-    ctx.credential_source = .chatgpt_subscription;
-
-    // A ChatGPT token never goes to AI Gateway's reviewer.
-    ctx.provider = .gateway;
-    try std.testing.expect(ctx.admissionInput().auto_classifier.provider.?.review_fn != unexpectedTestReview);
-    // That review is unavailable, so it never approves (R4.2).
-    const refused = try ctx.admissionInput().auto_classifier.review(std.testing.allocator, undefined);
-    try std.testing.expectEqual(permission_auto_classifier.ParseOutcome{ .invalid = .provider_context_missing }, refused);
-
-    // Codex's reviewer takes it.
-    ctx.provider = .codex;
-    try std.testing.expect(ctx.admissionInput().auto_classifier.provider.?.review_fn == unexpectedTestReview);
-}
-
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
     try std.testing.expect(std.mem.find(u8, haystack, needle) != null);
 }

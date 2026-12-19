@@ -909,7 +909,6 @@ pub fn Runtime(comptime App: type) type {
         noinline fn footerContext(
             app: *App,
             agent: *AppAgent,
-            upgrade_status_buf: *[64]u8,
             waiting_note_buf: *[128]u8,
             shimmer_pos: i16,
             steering: *const SteeringProjection,
@@ -1075,7 +1074,6 @@ pub fn Runtime(comptime App: type) type {
                 visible_capabilities.intrinsic_fast or
                     (session_commands.Commands(App).fastModeOf(app, agent) and active_fast_mode_model_bound);
 
-            const upgrade_label = app.upgrader.statusLabel(upgrade_status_buf);
             const yolo_warning_active =
                 if (comptime @hasField(App, "permission_state") and
                 @hasField(App, "permission_engine"))
@@ -1117,6 +1115,7 @@ pub fn Runtime(comptime App: type) type {
 
             const waits = agents.waitsOf(agent);
             var statusline = buildStatuslineItems(app, agent, visible_capabilities);
+            if (pending_model != null) statusline.context_used = 0;
             if (comptime agents.hasAgentField(App, "routed_model")) {
                 if (pending_model == null) {
                     const shown_provider = provider_runtime.providerOf(app, agent);
@@ -1292,7 +1291,6 @@ pub fn Runtime(comptime App: type) type {
                     )
                 else
                     .{},
-                .upgrade_status = upgrade_label,
                 .agent_label = if (comptime @hasDecl(App, "footerAgentLabel")) app.footerAgentLabel() else "",
                 .waiting_note = waiting_note,
                 .background = background,
@@ -1348,6 +1346,27 @@ pub fn Runtime(comptime App: type) type {
             if (app.statusline_context) {
                 items.context_used = agents.loadTotal(&agent.total_input_tokens);
                 items.context_total = visible_capabilities.context_window;
+                if (comptime @hasField(AppAgent, "worker")) {
+                    if (comptime @hasDecl(@TypeOf(agent.worker), "effectiveAgentTurnSettings")) {
+                        items.auto_compact_percent = agent.worker.effectiveAgentTurnSettings().auto_compact_percent;
+                    }
+                }
+            }
+            if (comptime agents.hasAgentField(App, "latest_cache_hit_encoded")) {
+                const encoded = agents.loadTotal(&agent.latest_cache_hit_encoded);
+                if (encoded > 0) items.latest_cache_hit_tenths = @intCast(encoded - 1);
+            }
+            if (comptime agents.hasAgentField(App, "session_persistence")) {
+                if (comptime @hasField(@TypeOf(agent.session_persistence), "v2")) {
+                    if (agent.session_persistence.v2) |session| {
+                        if (session.footerUsageSnapshot()) |snapshot| {
+                            items.usage = snapshot.usage;
+                            items.billing = snapshot.billing;
+                        } else |err| {
+                            debug_trace.logf("ui", "footer usage read failed err={s}", .{@errorName(err)});
+                        }
+                    }
+                }
             }
             if (comptime @hasField(App, "statusline_session")) {
                 if (app.statusline_session) {
@@ -1746,7 +1765,6 @@ pub fn Runtime(comptime App: type) type {
             }
             const presentation_shell: *transcript_runtime.TranscriptRuntime = &app.shell;
             const render_requests = activeRenderRequests(app);
-            var upgrade_status_buf: [64]u8 = undefined;
             var waiting_note_buf: [128]u8 = undefined;
             var steering = try buildSteeringProjection(App, app);
             defer steering.deinit(app.alloc);
@@ -1757,7 +1775,6 @@ pub fn Runtime(comptime App: type) type {
             const main_footer_ctx = footerContext(
                 app,
                 agent,
-                &upgrade_status_buf,
                 &waiting_note_buf,
                 shimmer_pos,
                 &steering,
@@ -6169,12 +6186,6 @@ const CoordinatorTestWorker = struct {
     }
 };
 
-const CoordinatorTestUpgrader = struct {
-    fn statusLabel(_: *@This(), _: []u8) []const u8 {
-        return "";
-    }
-};
-
 const CoordinatorTestPacer = struct {
     pending: bool = false,
     completed_token_progress: ?types.TurnTokenProgress = null,
@@ -6290,7 +6301,6 @@ const CoordinatorTestApp = struct {
     gateway_metadata_model: ?[]const u8 = null,
     gateway_metadata: model_capabilities.GatewayMetadata = .{},
     permission_state: app_permission_runtime.State = .{},
-    upgrader: CoordinatorTestUpgrader = .{},
     terminal_client: CoordinatorTestTerminalClient = .{},
     file_completion_values: []const file_index.SearchResult = &.{},
     file_completion_calls: usize = 0,
@@ -6768,14 +6778,12 @@ test "core.app_render_runtime keeps Generating with turn start and tokens during
     });
     defer app.deinit();
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -6806,7 +6814,6 @@ test "core.app_render_runtime keeps Generating with turn start and tokens during
     const done_ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -6877,7 +6884,6 @@ test "core.app_render_runtime switches footer from Generating to done in the sam
         .finish_fn = Callbacks.finish,
     };
 
-    var upgrade_status_buf: [64]u8 = undefined;
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
 
@@ -6886,7 +6892,7 @@ test "core.app_render_runtime switches footer from Generating to done in the sam
     try std.testing.expect(pacer.hasPending());
     try std.testing.expectEqual(@as(usize, 0), Callbacks.countSummaries(&app));
     {
-        const ctx = Runtime(CoordinatorTestApp).footerContext(&app, (&app).agent(), &upgrade_status_buf, &waiting_note_buf, 0, &steering);
+        const ctx = Runtime(CoordinatorTestApp).footerContext(&app, (&app).agent(), &waiting_note_buf, 0, &steering);
         var expected_buf: [128]u8 = undefined;
         const expected_secs = @divTrunc(ctx.now_ms - started_ms, std.time.ms_per_s);
         const expected_label = try std.mem.print(&expected_buf, "• Generating ({d}s) (↑120 ↓45)", .{expected_secs});
@@ -6906,7 +6912,7 @@ test "core.app_render_runtime switches footer from Generating to done in the sam
     try std.testing.expect(!pacer.hasPending());
     try std.testing.expectEqual(@as(usize, 1), Callbacks.countSummaries(&app));
     {
-        const ctx = Runtime(CoordinatorTestApp).footerContext(&app, (&app).agent(), &upgrade_status_buf, &waiting_note_buf, 0, &steering);
+        const ctx = Runtime(CoordinatorTestApp).footerContext(&app, (&app).agent(), &waiting_note_buf, 0, &steering);
         var buf: [128]u8 = undefined;
         try std.testing.expect(render_input.frameOwnedActivityProjection(&buf, &app.shell, ctx, null) == .none);
     }
@@ -6928,14 +6934,12 @@ test "core.app_render_runtime hides loading after active tool cancellation" {
         .activity_kind = .command,
     } });
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -6964,14 +6968,12 @@ test "core.app_render_runtime keeps loading while cancellation continues the tur
     app.agent().worker.cancel_requested = true;
     app.agent().worker.cancel_continues_turn = true;
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -6992,14 +6994,12 @@ test "core.app_render_runtime keeps configured controls visible while model capa
     defer app.deinit();
     try app.selected_model.appendSlice(alloc, "anthropic/claude-opus-4.8");
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7036,14 +7036,12 @@ test "core.app_render_runtime hides an effort a listed model does not offer whil
     defer app.deinit();
     try app.selected_model.appendSlice(alloc, "anthropic/claude-opus-4.8");
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7069,13 +7067,11 @@ test "core.app_render_runtime footer fast indicator follows the agent in context
     // screen agent's buffers, so it is never deinitialised.
     var hidden = app.main_agent;
 
-    var upgrade_status_buf: [64]u8 = undefined;
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         &hidden,
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7093,14 +7089,12 @@ test "core.app_render_runtime reads the active model's capabilities once for the
     defer app.deinit();
     try app.selected_model.appendSlice(alloc, "anthropic/claude-opus-4.8");
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     _ = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7122,13 +7116,11 @@ test "core.app_render_runtime reads the visible model's capabilities once for th
     try app.selected_model.appendSlice(alloc, "anthropic/claude-opus-4.8");
     try app.input_runtime.textReplacementState().replace(alloc, "/model anthropic/claude-opus-4.8 ");
 
-    var upgrade_status_buf: [64]u8 = undefined;
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     _ = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7150,13 +7142,11 @@ test "core.app_render_runtime reads the visible model's capabilities once for th
     try app.selected_model.appendSlice(alloc, "anthropic/claude-opus-4.8");
     try app.input_runtime.textReplacementState().replace(alloc, "/model anthropic/claude-opus-4.8 high ");
 
-    var upgrade_status_buf: [64]u8 = undefined;
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     _ = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7177,13 +7167,11 @@ test "core.app_render_runtime keeps the screen model's fast support in the setti
     try app.selected_model.appendSlice(alloc, "anthropic/claude-opus-4.8");
     try app.input_runtime.textReplacementState().replace(alloc, "/model zai/glm-5.3 ");
 
-    var upgrade_status_buf: [64]u8 = undefined;
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7221,14 +7209,12 @@ test "core.app_render_runtime keeps Kimi fast indicator stable across catalog hy
             defer app.deinit();
             try app.selected_model.appendSlice(std.testing.allocator, case.model);
 
-            var upgrade_status_buf: [64]u8 = undefined;
 
             var waiting_note_buf: [128]u8 = undefined;
             const steering: SteeringProjection = .{};
             const ctx = Runtime(CoordinatorTestApp).footerContext(
                 &app,
                 (&app).agent(),
-                &upgrade_status_buf,
                 &waiting_note_buf,
                 0,
                 &steering,
@@ -7249,14 +7235,12 @@ test "core.app_render_runtime keeps a bound fast preference stable after catalog
     defer app.deinit();
     try app.selected_model.appendSlice(std.testing.allocator, "anthropic/claude-fable-5");
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7282,14 +7266,12 @@ test "core.app_render_runtime projects only the visible inline completion suffix
     app.skills.items = @constCast(&skills);
     try app.input_runtime.textReplacementState().replace(alloc, "explain $man");
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,
@@ -7310,14 +7292,12 @@ test "core.app_render_runtime projects an inline slash completion suffix after t
     app.shell.layout.cols = 80;
     try app.input_runtime.textReplacementState().replace(alloc, "explain /he");
 
-    var upgrade_status_buf: [64]u8 = undefined;
 
     var waiting_note_buf: [128]u8 = undefined;
     const steering: SteeringProjection = .{};
     const ctx = Runtime(CoordinatorTestApp).footerContext(
         &app,
         (&app).agent(),
-        &upgrade_status_buf,
         &waiting_note_buf,
         0,
         &steering,

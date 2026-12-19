@@ -351,7 +351,7 @@ test "a long line, a line without a newline, and a word that only starts like a 
     try testing.expectEqual(@as(usize, 1), counter.seen_count);
 }
 
-test "a second reply, from a follow-up or a fallback model, never lowers the count" {
+test "a second reply, from a follow-up, never lowers the count" {
     var covered: [4]bool = undefined;
     var counter = onePart(&covered, 1, false);
     var reports: Reports = .{};

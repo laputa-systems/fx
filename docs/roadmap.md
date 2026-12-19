@@ -2,7 +2,7 @@
 
 ## Status
 
-Active — owner decision 2026-12-17: [deliberate divergence and native runtime minimization](#campaign-deliberate-divergence). It takes priority over the immediate consumer features below, which rebase onto the trimmed tree. The fork release `release-5c344d9a...` and usr's current pin remain the rollback until a divergence release qualifies.
+Active — owner decision 2026-12-17: [deliberate divergence and native runtime minimization](#campaign-deliberate-divergence). It takes priority over the immediate consumer features below, which rebase onto the trimmed tree. The existing usr pin, `release-a76258a91544ca8a627c618bcf41e2ae4a772a77`, stays the rollback until a new divergence release qualifies.
 
 2026-12-17 D0 baseline at `53dab7679` (tracked tree, `git ls-files` + `wc -l`): 6,808 files, 112.1 MB. Lines: production Zig 1,522,360 (inline Zig tests included); other `src` 16,906; tests and fixtures 414,259; TLA+ specs 243,798; fuzz 6,659; tooling (`scripts`, `ci`, `tools`, `.github`, build files) 115,601; SDK, examples and benchmarks 88,984; NAPI/WASM entry points 2,542; docs 6,911. Largest production areas: `src/ui` 242k, `core/app` 166k, `core/agent` 149k, `core/session` 91k, `core/shared` 65k, `core/tooling` 56k, `src/gateway` 51k, `core/auth` 47k, `core/cli` 43k, `src/acp` 39k. The profile switch is read in about 90 source files. Build, binary and runtime measurements are recorded under [D0](#d0--executable-contracts-and-baseline).
 
@@ -40,7 +40,7 @@ Sequence. Profile collapse comes first because the inference collapse depends on
 | D0 | Verification | none | Recorded baseline and the offline contract suite that gates every later slice |
 | D3a | Inference | D0 | One build: the `Profile` enum and every `fleet_profile.enabled` branch gone, the fleet side kept; `-Dprofile=fleet` accepted as a no-op alias, any other value rejected |
 | D1 | Distribution | D0 | SDK, examples, `benchmarks/libfx`, NAPI/WASM/libfx/browser/JS hosts, npm and vendor distribution automation physically absent |
-| D2 | Inference | D3a | Gateway, Codex, Gemini, Grok, OAuth, browser callback, subscription and catalog code and the non-Chat-Completions protocols absent; one configured-connection provider path |
+| D2 | Inference | D3a | Codex, Gemini, Grok, OAuth, browser callback, Vercel sign-in, subscription code and their protocols absent; the configured-connection path and the API-key Gateway remain |
 | D3b | Inference | D2 | Diagnostic string rewriting, retired-name hashing and the hard-gate neutralizer removed (nothing left to neutralize) |
 | D4 | Product | D1, D2 | Web search/fetch, generated titles, cache warming, account/subscription/feedback UI, upgrade, mods/marketplace, GitHub/Slack/talker/notifications/monitoring and team features absent; `src/main.zig` simplified |
 | D5 | Verification | each slice | Tests, TLA+ specs, fuzz corpora, fixtures and CI inventory entries that cover only removed surfaces deleted; retained contracts kept or strengthened |
@@ -51,7 +51,7 @@ Lane rules. The Inference lane is the sole writer of provider interfaces (`src/g
 ### D0 — Executable contracts and baseline
 
 - Measure on the owned Zig 0.17.1 toolchain, same host and options before and after: clean and incremental `-Dprofile=fleet -Doptimize=ReleaseSafe` build wall time and compiler peak RSS, stripped binary and `tar.xz` size, `zig build test` runtime, startup to `--version`/`status --json`, idle RSS, dependency closure. Line and file counts as in Status.
-- The offline gate for every slice: `make lint`; `zig build test` with the D0 known-failure list (a new failure is a regression); the fleet filter (`zig build test-fx -Dtest-filter=fleet`); the deterministic ACP/MCP/session/permission E2E subset in CI; loopback fixtures for all three connection shapes (OpenCode Go session affinity header, OpenRouter provider-routing constraints, oMLX metadata) proving admission, streaming, tool-call reduction, usage, retry bounds and cancellation; the strings hard gate on the release binary.
+- The offline gate for every slice: `make lint`; `zig build test` with the D0 known-failure list (a new failure is a regression); the fleet filter (`zig build test-fx -Dtest-filter=fleet`); the deterministic ACP/MCP/session/permission E2E subset in CI; deterministic fixtures for the three Chat Completions connections (OpenCode Go session affinity header, OpenRouter provider-routing constraints, oMLX metadata) and explicit Gateway admission and failure without route fallback proving admission, streaming, tool-call reduction, usage, retry bounds and cancellation; the strings hard gate on the release binary.
 - Consumer contracts: usr `tools/subagent-bridge/src/fx.ts` (ACP, `--profile`, worker allowlist, usage fields) and qwen4 `fx/settings.json` profiles (headless `ask --json --stream-events`, concurrency ceiling, worktrees). Live provider runs are separate, explicitly authorized gates and consume no quota by default.
 
 ### D1 — Distribution and host surfaces
@@ -60,11 +60,13 @@ Delete `sdk/`, `examples/`, `benchmarks/libfx/`, `src/napi_core_main.zig`, `src/
 
 ### D2 — Inference and auth collapse
 
-One provider path: a configured Chat Completions connection admitted by typed id, endpoint and auth binding. Remove the Vercel gateway, Codex, Gemini and Grok providers, their permission reviewers and catalogs, OAuth and browser callback flows, subscription and credits code, the Responses, Anthropic Messages and Gemini Interactions protocols, and the provider picker UI for them. Preserve OpenRouter ZDR constraints, OpenCode session affinity, oMLX metadata, streaming and tool reduction, usage, connection pooling, retry bounds and cancellation. A retired provider in settings, flags, a saved session or a child request is rejected with a typed error before any effect; never silently rerouted.
+Owner decision 2026-12-18: keep the Vercel AI Gateway, including normal API-key use with a Token Pass-scoped key. This does not restore the previous Token Pass setup runtime or other vendor flows.
+
+Two provider paths: a configured Chat Completions connection admitted by typed id, endpoint and auth binding, and the native Gateway authenticated by `AI_GATEWAY_API_KEY` or a `gateway_endpoint` key file. Keep the Gateway's client, protocol, model catalog and permission reviewer; its web search stays only as long as D4 keeps the tool. Remove Vercel browser sign-in, FX-managed Token Pass setup, the team, usage and credits commands, the Codex, Gemini and Grok providers with their permission reviewers and catalogs, OAuth and browser callback flows, subscription code, the Responses, Anthropic Messages and Gemini Interactions protocols, and the provider picker UI for them. Preserve OpenRouter ZDR constraints, OpenCode session affinity, oMLX metadata, streaming and tool reduction, usage, connection pooling, retry bounds and cancellation. A retired provider in settings, flags, a saved session or a child request is rejected with a typed error before any effect; never silently rerouted.
 
 ### D3 — One build
 
-D3a removes the `Profile` type and takes the fleet side of every branch; D3b removes `neutralizeHardGate`, `matchesRetiredCode` and the `tagName` rewriting once D2 leaves nothing to hide. Keep typed connection admission (`approvedConnection`). The strings hard gate stays in the release check.
+D3a removes the `Profile` type and takes the fleet side of every branch; D3b removes `neutralizeHardGate`, `matchesRetiredCode` and the `tagName` rewriting once D2 leaves nothing to hide. Keep typed connection admission (`approvedConnection`). The strings hard gate stays in the release check for the names still retired; `gateway` is no longer one of them.
 
 ### D4 — Product pruning
 
@@ -76,11 +78,11 @@ Delete tests, `tests/tla` models, `tests/fuzz` corpora, E2E fixtures, `scripts/`
 
 ### D6 — Fleet integration and release
 
-Finalize the charter, `AGENTS.md` (drop upstream-merge guidance and removed paths) and this roadmap; add the `fx-rebase` skill modeled on Forge's `forge-rebase`; classify the repository `fork-diverged`. Publish the before/after report (D0 measurements repeated). Release a new immutable fork artifact set only after qualification, keep the previous release as rollback, and update usr and qwen4 pins together.
+Finalize the charter, `AGENTS.md` (drop upstream-merge guidance and removed paths) and this roadmap; add the `fx-rebase` skill modeled on Forge's `forge-rebase`; classify the repository `fork-diverged`. Publish the before/after report (D0 measurements repeated). Release a new immutable fork artifact set only after qualification, keep the previous release as rollback, update coupled usr pins atomically, and verify qwen4's existing independent source pin; change it only if compatibility requires it.
 
-Hard acceptance: removed surfaces physically absent; one build and one inference architecture; the three connections pass deterministic contract tests; no unauthorized route, credential fallback or permission bypass; usr installer, interactive, Code Mode, ACP and resume contracts pass; qwen4 headless, interactive, local-only, delegation, worktree and concurrency behavior works; replay, accounting and session tests pass; Linux static artifacts build; no material performance regression.
+Hard acceptance: removed surfaces physically absent; one build; the three Chat Completions connections and the Gateway pass deterministic contract tests; no unauthorized route, credential fallback or permission bypass; usr installer, interactive, Code Mode, ACP and resume contracts pass; qwen4 headless, interactive, local-only, delegation, worktree and concurrency behavior works; replay, accounting and session tests pass; Linux static artifacts build; no material performance regression.
 
-The immediate status line (fork PR #1) and Ctrl+G editor (#2) rebase onto the trimmed tree after D3a and D1; their full-session replay captures use OpenRouter while the OpenCode Go quota is exhausted.
+The immediate status line (fork PR #1) and Ctrl+G editor (#2) are merged here. The footer is on by default and shows total input rather than Pi's uncached input. Still open for the footer: a matched comparison with Pi, and full-session replay captures, which use OpenRouter while the OpenCode Go quota is exhausted.
 
 ## Immediate — Pi-equivalent interactive status line
 

@@ -52,8 +52,6 @@ test {
     _ = @import("core/session/session_display_metadata.zig");
     _ = @import("core/cli/doctor_child_status.zig");
     _ = @import("core/rex_rename/answers.zig");
-    _ = @import("core/upgrade/update_target.zig");
-    _ = @import("core/upgrade/upgrade_helpers.zig");
     _ = @import("core/app/copy_targets.zig");
     _ = @import("core/app/trace_report.zig");
     _ = @import("core/compactor/compactor.zig");

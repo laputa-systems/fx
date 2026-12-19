@@ -272,10 +272,6 @@ pub fn formatTeamNotice(
     };
 }
 
-/// The dashboard's Token Pass tab, which shows the remaining credit and the
-/// reset date. Vercel fills in the signed-in team for `[team]`.
-pub const dashboard_url = if (fleet_profile.enabled) "" else "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Ftoken-pass";
-
 /// Whether `provider` is the one AI Gateway names for a request Token Pass
 /// served.
 pub fn isTokenPassProvider(provider: []const u8) bool {
@@ -397,26 +393,13 @@ pub fn deniedCause(message: []const u8) ?DeniedCause {
 }
 
 /// What the user can do about `cause`, as one line.
-pub fn deniedHint(cause: DeniedCause) []const u8 {
-    if (comptime fleet_profile.enabled) return "This credential cannot make this request.";
-    return switch (cause) {
-        .credit_used_up => "This API key spends only Token Pass credit, so it does not fall back to AI Gateway credits. " ++
-            "Wait for the next billing period, or use a standard API key or fx login.",
-        .scoped_key_model => "This API key works only with Token Pass models at standard speed. " ++
-            "Choose one under Token Pass in /models, or use a standard API key.",
-        .no_active_pass => "Subscribe in the Token Pass tab at " ++ dashboard_url ++
-            ", or switch to the team that has Token Pass with fx teams or /login.",
-    };
+pub fn deniedHint(_: DeniedCause) []const u8 {
+    return "This credential cannot make this request.";
 }
 
 /// What the user can do about `cause`, as notice tree rows; the TUI notice shows these, the CLI keeps `deniedHint`.
-pub fn deniedActionRows(cause: DeniedCause) []const u8 {
-    if (comptime fleet_profile.enabled) return "This credential cannot make this request.";
-    return switch (cause) {
-        .credit_used_up => "└ This API key spends only Token Pass credit. Wait for the next billing period, or use a standard API key or /login.",
-        .scoped_key_model => "└ This API key works only with Token Pass models at standard speed. Choose one under Token Pass in /models, or use a standard API key.",
-        .no_active_pass => "├ \x1b]8;;" ++ dashboard_url ++ "\x1b\\Subscribe to Token Pass\x1b]8;;\x1b\\\n└ Or switch to the team that has Token Pass: /login",
-    };
+pub fn deniedActionRows(_: DeniedCause) []const u8 {
+    return "This credential cannot make this request.";
 }
 
 /// A team with Token Pass whose catalog marks `ids`, for tests.
@@ -592,11 +575,6 @@ test "token pass: denied causes come from the documented messages" {
     );
     try std.testing.expect(deniedCause("Your team has restricted access to this provider.") == null);
     try std.testing.expect(deniedCause("") == null);
-}
-
-test "token pass: the hints point at the picker and the dashboard" {
-    try std.testing.expect(std.mem.find(u8, deniedHint(.scoped_key_model), "Token Pass in /models") != null);
-    try std.testing.expect(std.mem.find(u8, deniedHint(.no_active_pass), dashboard_url) != null);
 }
 
 test "denied action rows never read as a denial" {
