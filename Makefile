@@ -17,4 +17,4 @@ clean:
 	rm -rf .zig-cache zig-out
 
 release:
-	$(XSH) scripts/release.xsh "$(CURDIR)" "$(OUT_DIR)"
+	$(XSH) scripts/release-bootstrap.xsh -- "$(CURDIR)" "$(OUT_DIR)" "$$(command -v "$(XSH)")"
