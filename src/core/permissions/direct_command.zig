@@ -308,7 +308,7 @@ fn runDirectReadOnly(
         const child = spawned.child;
         children[child_count] = child;
         slots[child_count] = spawned.slot;
-        if (child_count == 0 and builtin.target.os.tag != .windows and builtin.target.os.tag != .wasi) {
+        if (child_count == 0 and builtin.target.os.tag != .windows) {
             group_id = child.id;
             if (child.id) |pid| {
                 if (execution_cfg.on_process_started) |cb| {
@@ -868,7 +868,7 @@ fn deadlineExpired(cfg: command_runner.Config) bool {
 }
 
 fn signalGroup(group_id: ?std.posix.pid_t, force: bool) void {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
     const pid = group_id orelse return;
     std.posix.kill(-pid, if (force) std.posix.SIG.KILL else std.posix.SIG.TERM) catch |err| switch (err) {
         error.ProcessNotFound => {},

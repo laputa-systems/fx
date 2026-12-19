@@ -15877,7 +15877,7 @@ pub const TranscriptRuntime = struct {
     /// drops bytes the terminal was owed, so it is traced with its reason.
     pub fn forgetScreenPaintCut(self: *TranscriptRuntime, why: ScreenPaintCutEnd) void {
         const kept = self.screen_paint_cut.items.len;
-        if (kept > 0 and why != .painted) debug_trace.logf("terminal", "screen paint cut dropped bytes={d} reason={t}", .{ kept, why });
+        if (kept > 0 and why != .painted) debug_trace.logf("terminal", "screen paint cut dropped bytes={d} reason={s}", .{ kept, @tagName(why) });
         self.screen_paint_cut.clearRetainingCapacity();
     }
 

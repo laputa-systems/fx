@@ -142,13 +142,6 @@ test "tool result failure writer preserves exact error type and identity" {
     try std.testing.expectError(error.LiveToolAuthorityUnavailable, failure);
 }
 
-pub fn unavailableHostToolResult(alloc: Allocator) Allocator.Error!ToolExecutionResult {
-    return .{
-        .status = .failure,
-        .model_output = try alloc.dupe(u8, "Tools are unavailable in the current JavaScript host."),
-    };
-}
-
 pub const ToolExecutionRequest = struct {
     observer: ?*observation.Observer = null,
     skill_locations: ?*const skill_contract.Locations = null,

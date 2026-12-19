@@ -547,7 +547,7 @@ fn writeHistoryResult(w: *std.Io.Writer, page: Page) !void {
 const testing = std.testing;
 const io_mod = @import("../core/shared/io.zig");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
-const host_target = @import("../core/hosts/target.zig");
+const test_providers = @import("../core/shared/test_providers.zig");
 
 /// A shell step whose output fx saved as command replay `number`, which a
 /// later read row names.
@@ -597,7 +597,7 @@ fn writeChat(store: *session_adapter.Store, a: Allocator, workspace: []const u8,
     const random = prng.random();
     var model = "m".*;
     const seed_value: session_adapter.Seed = .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .provider = try test_providers.omlxBound(), .model = &model, .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     };
@@ -843,7 +843,6 @@ fn pageToTop(state: *server.ServerState, a: Allocator, dir: std.Io.Dir, limit: u
 }
 
 test "history pages joined from the top are a whole load's updates, at every page size" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = io_mod.getIo();
     // Newest pages of three updates whose read row was renamed.
@@ -941,7 +940,6 @@ fn loadChat(tmp: *testing.TmpDir, a: Allocator, first: std.Io.File, seed: u64, c
 }
 
 test "a history cursor keeps naming the same page while the chat grows" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -974,7 +972,6 @@ test "a history cursor keeps naming the same page while the chat grows" {
 }
 
 test "a history cursor on a log rewritten since answers damaged, never other lines" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -1038,14 +1035,13 @@ fn storeState(tmp: *testing.TmpDir, a: Allocator, first: std.Io.File) !struct { 
 fn newSession(state: *server.ServerState, workspace: []const u8) !*Session {
     var model = "m".*;
     return Session.create(testing.allocator, &state.sessions_v2.?, workspace, .acp, .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .provider = try test_providers.omlxBound(), .model = &model, .effort = .auto, .fast_mode = false },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     });
 }
 
 test "a paged load of a new session no turn has written sends the marker and says nothing is damaged" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -1114,7 +1110,6 @@ fn sourceScanPeak(turns: usize) !usize {
 }
 
 test "a scan back for a read row's saving call holds one region at a time, however long the chat" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     // Both chats fill a whole page of the backward read, so what one step
     // holds is the same; four times the regions must not add to it.
     const short = try sourceScanPeak(300);
@@ -1205,7 +1200,6 @@ fn newestPagePeak(empty_turns: usize) !usize {
 }
 
 test "the newest page holds one read back at a time, however many turns that send nothing come after its updates" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     const short = try newestPagePeak(300);
     const long = try newestPagePeak(1200);
     if (long >= short * 2) {
@@ -1239,7 +1233,6 @@ fn cursorCheckPeak(compactions: usize) !usize {
 }
 
 test "checking a history cursor holds one read back at a time, however far back its start's turn before it lies" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     const short = try cursorCheckPeak(300);
     const long = try cursorCheckPeak(1200);
     if (long >= short * 2) {
@@ -1249,7 +1242,6 @@ test "checking a history cursor holds one read back at a time, however far back 
 }
 
 test "a page cut from a stopped turn stays as the load saw it when a later turn continues that turn" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -1339,7 +1331,6 @@ fn goldenLines(a: Allocator, bytes: []const u8) ![]const u8 {
 }
 
 test "a load without history pages sends what fx sent before pages, line for line" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     var golden: std.Io.Writer.Allocating = .init(testing.allocator);
     defer golden.deinit();
     for ([_]u64{ 1, 4, 10 }) |seed| {
@@ -1411,7 +1402,6 @@ fn queuedReports(state: *server.ServerState, a: Allocator) ![]const u8 {
 }
 
 test "a paged load posts the owed reports a whole load posts, and they change no update of its page" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -1487,7 +1477,6 @@ test "a paged load posts the owed reports a whole load posts, and they change no
 }
 
 test "a paged load of a chat an older fx snapshotted reads its whole log twice the first time and not at all after (D114, D115)" {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);

@@ -26,50 +26,20 @@ const json_option = command_specs.OptionDoc{ .flag = "--json", .description = "E
 /// Options for local commands that only take `--json`.
 const json_only_option_docs = [_]command_specs.OptionDoc{json_option};
 
-/// Puts one doc for each catalog provider, keyed by its slug, in catalog order.
-fn inCatalogOrder(comptime docs: []const command_specs.SubcommandDoc) [provider_catalog.entries.len]command_specs.SubcommandDoc {
-    if (docs.len != provider_catalog.entries.len) @compileError("each catalog provider needs exactly one doc");
-    var ordered: [provider_catalog.entries.len]command_specs.SubcommandDoc = undefined;
-    for (&ordered, provider_catalog.entries) |*slot, entry| {
-        slot.* = for (docs) |doc| {
-            if (std.mem.eql(u8, doc.usage, entry.slug)) break doc;
-        } else @compileError("no doc for provider " ++ entry.slug);
-    }
-    return ordered;
-}
-
 pub const login_usage = "login [" ++ provider_catalog.slug_choices ++ "] [--api-key]";
 pub const logout_usage = "logout [" ++ provider_catalog.slug_choices ++ "] [--disconnect]";
 
-const upstream_login_providers = inCatalogOrder(&.{
-    .{ .usage = "vercel", .description = "Vercel AI Gateway (the default when fx can't ask in a terminal)", .options = &login_option_docs },
-    .{ .usage = "google", .description = "Sign in with Google (AI Ultra), or paste a Gemini API key with --api-key", .options = &google_login_options },
-    .{ .usage = "codex", .description = "ChatGPT subscription" },
-    .{ .usage = "grok", .description = "Grok subscription" },
-});
-
-const login_providers: []const command_specs.SubcommandDoc = if (fleet_profile.enabled) &.{} else &upstream_login_providers;
+const login_providers: []const command_specs.SubcommandDoc = &.{};
 
 const login_option_docs = [_]command_specs.OptionDoc{
-    .{ .flag = "--api-key", .description = if (fleet_profile.enabled) "Paste an API key instead of signing in through the browser" else "Paste an AI Gateway or Gemini API key instead of signing in through the browser" },
-};
-
-const google_login_options = [_]command_specs.OptionDoc{
-    .{ .flag = "--api-key", .description = if (fleet_profile.enabled) "Paste an API key" else "Paste a Gemini API key" },
+    .{ .flag = "--api-key", .description = "Paste an API key instead of signing in through the browser" },
 };
 
 const google_logout_option_docs = [_]command_specs.OptionDoc{
-    .{ .flag = "--disconnect", .description = if (fleet_profile.enabled) "Also disconnect the account from fx" else "Also disconnect your Google Account from fx" },
+    .{ .flag = "--disconnect", .description = "Also disconnect the account from fx" },
 };
 
-const upstream_logout_providers = inCatalogOrder(&.{
-    .{ .usage = "vercel", .description = "Vercel AI Gateway (the default)" },
-    .{ .usage = "google", .description = "Google AI Ultra plan or Gemini API key", .options = &google_logout_option_docs },
-    .{ .usage = "codex", .description = "ChatGPT subscription" },
-    .{ .usage = "grok", .description = "Grok subscription" },
-});
-
-const logout_providers: []const command_specs.SubcommandDoc = if (fleet_profile.enabled) &.{} else &upstream_logout_providers;
+const logout_providers: []const command_specs.SubcommandDoc = &.{};
 
 /// The most sessions one page of `fx sessions` returns. Its help, its parser,
 /// and the session store's page check read it from here.
@@ -127,11 +97,6 @@ fn capitalized(comptime text: []const u8) []const u8 {
         return &final;
     }
 }
-
-const upgrade_option_docs = [_]command_specs.OptionDoc{
-    .{ .flag = "--channel <stable|dev>", .description = "Select and remember the release channel" },
-    json_option,
-};
 
 const workspace_option_docs = [_]command_specs.OptionDoc{json_option};
 
@@ -208,7 +173,7 @@ const acp_option_docs = agentRunOptions("sessions this server starts", "", .with
     .{ .flag = "--log-file <path>", .description = "Write ACP logs to a file" },
 };
 
-pub const acp_usage = "acp " ++ agent_run_usage_base ++ " [--log-file <path>]" ++ (if (fleet_profile.enabled) "" else " [login]");
+pub const acp_usage = "acp " ++ agent_run_usage_base ++ " [--log-file <path>]";
 
 const pr_option_docs = agentRunOptions("this request", saved_choice, .with_provider_order) ++ [_]command_specs.OptionDoc{
     .{ .flag = "--create", .description = "Publish the drafted pull request via the GitHub CLI" },
@@ -367,23 +332,23 @@ fn agentRunOptions(comptime scope: []const u8, comptime kept: []const u8, compti
         .{ .flag = "--auto", .description = "Automatically review unresolved permission requests" },
         .{ .flag = "--full-access", .description = "Disable fx permission checks" },
         .{ .flag = "--yolo", .description = "Alias for --full-access" },
-        .{ .flag = "--provider <name>", .description = if (comptime fleet_profile.enabled) "Override the model provider for " ++ scope ++ " (a configured name)" ++ kept else "Override the model provider for " ++ scope ++ " (" ++ provider_catalog.provider_name_list ++ ", or a configured name)" ++ kept, .values = &builtin_providers },
+        .{ .flag = "--provider <name>", .description = "Override the model provider for " ++ scope ++ " (a configured name)" ++ kept , .values = &builtin_providers },
         .{ .flag = "--model <id>", .description = "Override the model for " ++ scope ++ kept },
         .{ .flag = "--effort <level>", .description = "Override the reasoning effort for " ++ scope ++ kept },
         .{ .flag = "--fast", .description = "Enable Fast mode for " ++ scope ++ " when the model supports it" ++ kept },
         .{ .flag = "--no-fast", .description = "Disable Fast mode for " ++ scope ++ kept },
-        .{ .flag = "--ultrafast", .description = if (comptime fleet_profile.enabled) "" else "Request Ultrafast mode for " ++ scope ++ " when the model supports it" ++ kept, .hidden = fleet_profile.enabled },
-        .{ .flag = "--no-ultrafast", .description = if (comptime fleet_profile.enabled) "" else "Disable Ultrafast mode for " ++ scope ++ kept, .hidden = fleet_profile.enabled },
-        .{ .flag = "--provider-order <a,b,...>", .description = if (comptime fleet_profile.enabled) "" else "Prefer these gateway providers in order for " ++ scope, .hidden = fleet_profile.enabled },
-        .{ .flag = "--provider-strict", .description = if (comptime fleet_profile.enabled) "" else "Restrict " ++ scope ++ " to only the providers in --provider-order", .hidden = fleet_profile.enabled },
-        .{ .flag = "--no-provider-strict", .description = if (comptime fleet_profile.enabled) "" else "Clear the provider restriction for " ++ scope, .hidden = fleet_profile.enabled },
+        .{ .flag = "--ultrafast", .description = "" , .hidden = true },
+        .{ .flag = "--no-ultrafast", .description = "" , .hidden = true },
+        .{ .flag = "--provider-order <a,b,...>", .description = "" , .hidden = true },
+        .{ .flag = "--provider-strict", .description = "" , .hidden = true },
+        .{ .flag = "--no-provider-strict", .description = "" , .hidden = true },
     };
     return if (provider_order == .with_provider_order) all else all[0..12].*;
 }
 
 /// The usage-line form of `agentRunOptions`.
-const agent_run_usage_base = if (fleet_profile.enabled) "[--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast]" else "[--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast]";
-const agent_run_usage = if (fleet_profile.enabled) agent_run_usage_base else agent_run_usage_base ++ " [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict]";
+const agent_run_usage_base = "[--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast]";
+const agent_run_usage = agent_run_usage_base;
 
 /// Options for `fx ask`. `cli_ask` parses against this list and its help is
 /// rendered from it, so the two can't disagree.
@@ -434,10 +399,7 @@ const top_level_specs_src = [_]TopLevelSpec{
         .usage = acp_usage,
         .summary = "Start an ACP server over stdio",
         .options = &acp_option_docs,
-        .details = if (fleet_profile.enabled) &.{} else &.{
-            "With login, fx runs the sign-in an ACP client's terminal auth method starts, then exits.",
-            "With Google selected, clients that support terminal authentication can run fx login google or fx login google --api-key.",
-        },
+        .details = &.{},
     },
     .{
         .kind = .pr,
@@ -621,14 +583,6 @@ const top_level_specs_src = [_]TopLevelSpec{
         },
     },
     .{
-        .kind = .upgrade,
-        .token = "upgrade",
-        .aliases = &.{"update"},
-        .usage = "upgrade [--channel <stable|dev>] [--json]",
-        .summary = "Upgrade 𝒇x on the selected release channel",
-        .options = &upgrade_option_docs,
-    },
-    .{
         .kind = .replay,
         .token = "replay",
         .usage = "replay <tape> [--frames] [--json] [--cells] [--golden <path>] [--frames-dir <path>]",
@@ -740,7 +694,6 @@ const top_level_help_groups_src = [_]TopLevelHelpGroup{
         .{ .kind = .workspace, .usage = "workspace" },
         .{ .kind = .config, .usage = "config" },
         .{ .kind = .theme, .usage = "theme" },
-        .{ .kind = .upgrade, .usage = "upgrade|update", .summary = "Upgrade fx on the selected release channel" },
         .{ .kind = .acp, .usage = "acp" },
         .{ .kind = .completion, .usage = "completion <shell>" },
         .{ .kind = .help, .usage = "help" },
@@ -762,15 +715,15 @@ const launch_wide_option_docs = [_]command_specs.OptionDoc{
 /// after a launch-flag mistake is built from this list.
 pub const launch_option_docs = launch_wide_option_docs ++ [_]command_specs.OptionDoc{
     .{ .flag = "--provider <name>", .description = "", .values = &builtin_providers },
-    .{ .flag = "--provider-order <a,b,...>", .description = "", .hidden = fleet_profile.enabled },
-    .{ .flag = "--provider-strict", .description = "", .hidden = fleet_profile.enabled },
-    .{ .flag = "--no-provider-strict", .description = "", .hidden = fleet_profile.enabled },
+    .{ .flag = "--provider-order <a,b,...>", .description = "", .hidden = true },
+    .{ .flag = "--provider-strict", .description = "", .hidden = true },
+    .{ .flag = "--no-provider-strict", .description = "", .hidden = true },
     .{ .flag = "--model <id>", .description = "" },
     .{ .flag = "--effort <level>", .description = "" },
     .{ .flag = "--fast", .description = "" },
     .{ .flag = "--no-fast", .description = "" },
-    .{ .flag = "--ultrafast", .description = "", .hidden = fleet_profile.enabled },
-    .{ .flag = "--no-ultrafast", .description = "", .hidden = fleet_profile.enabled },
+    .{ .flag = "--ultrafast", .description = "", .hidden = true },
+    .{ .flag = "--no-ultrafast", .description = "", .hidden = true },
     .{ .flag = "--permission-mode <mode>", .description = "", .values = &permission_modes },
     .{ .flag = "--ask", .description = "" },
     .{ .flag = "--auto", .description = "" },
@@ -821,11 +774,11 @@ const top_level_flags_src = [_]TopLevelFlag{
     },
     .{
         .usage = "--provider <name>",
-        .description = if (fleet_profile.enabled) "Override the model provider for an interactive session (a configured name)" ++ saved_choice else "Override the model provider for an interactive session (" ++ provider_catalog.provider_name_list ++ ", or a configured name)" ++ saved_choice,
+        .description = "Override the model provider for an interactive session (a configured name)" ++ saved_choice,
     },
     .{
         .usage = "--provider-order <a,b,...>",
-        .description = if (fleet_profile.enabled) "" else "Prefer these gateway providers in order for an interactive session",
+        .description = "",
     },
     .{
         .usage = "--provider-strict, --no-provider-strict",
@@ -889,17 +842,26 @@ const top_level_flags_src = [_]TopLevelFlag{
     },
 };
 
+const fleet_excluded_flags = [_][]const u8{ "--provider-order", "--provider-strict", "--no-provider-strict", "--ultrafast", "--no-ultrafast" };
+
+fn fleetExcludedFlag(usage: []const u8) bool {
+    for (fleet_excluded_flags) |prefix| {
+        if (std.mem.startsWith(u8, usage, prefix)) return true;
+    }
+    return false;
+}
+
 fn fleetFlags(comptime input: []const TopLevelFlag) []const TopLevelFlag {
     @setEvalBranchQuota(10000);
     comptime var list: []const TopLevelFlag = &.{};
     inline for (input) |flag| {
-        if (fleet_profile.enabled and (std.mem.startsWith(u8, flag.usage, "--provider-order") or std.mem.startsWith(u8, flag.usage, "--provider-strict") or std.mem.startsWith(u8, flag.usage, "--ultrafast"))) continue;
+        if (fleetExcludedFlag(flag.usage)) continue;
         list = list ++ [_]TopLevelFlag{flag};
     }
     return list;
 }
 
-const top_level_flags = if (fleet_profile.enabled) fleetFlags(&top_level_flags_src) else &top_level_flags_src;
+const top_level_flags = fleetFlags(&top_level_flags_src);
 
 const top_level_examples_src = [_]TopLevelExample{
     .{ .command = "fx", .description = "Start a fresh interactive session" },
@@ -936,7 +898,6 @@ const top_level_packed = command_specs.packCatalog(.{
     .sessions_convert = &sessions_convert_option_docs,
     .usage = &usage_option_docs,
     .doctor = &doctor_option_docs,
-    .upgrade = &upgrade_option_docs,
     .workspace = &workspace_option_docs,
     .config_parse = &config_parse_option_docs,
     .session = &session_option_docs,
@@ -971,7 +932,6 @@ pub const sessions_options = top_level_registry.optionRange(top_level_packed.ext
 pub const sessions_convert_options = top_level_registry.optionRange(top_level_packed.extra.sessions_convert);
 pub const usage_options = top_level_registry.optionRange(top_level_packed.extra.usage);
 pub const doctor_options = top_level_registry.optionRange(top_level_packed.extra.doctor);
-pub const upgrade_options = top_level_registry.optionRange(top_level_packed.extra.upgrade);
 pub const workspace_options = top_level_registry.optionRange(top_level_packed.extra.workspace);
 pub const config_parse_options = top_level_registry.optionRange(top_level_packed.extra.config_parse);
 pub const session_options = top_level_registry.optionRange(top_level_packed.extra.session);
@@ -1177,11 +1137,8 @@ test "built-in slash commands register exact active order" {
         "/agents",
         "/rename",
         "/fork",
-        "/login",
-        "/logout",
         "/provider",
         "/stats",
-        "/usage",
         "/status",
         "/image",
         "/images",
@@ -1195,20 +1152,16 @@ test "built-in slash commands register exact active order" {
         "/mods",
         "/skills",
         "/copy",
-        "/feedback",
         "/trace",
         "/compact",
         "/settings",
-        "/credits",
         "/paste",
         "/fast",
-        "/ultrafast",
         "/statusline",
         "/sound",
         "/theme",
         "/workspace",
         "/shell",
-        "/sandbox",
         "/monitor",
         "/trust",
         "/version",
@@ -1225,9 +1178,6 @@ test "built-in slash registry resolves primary commands and aliases" {
     const image = slash_registry.lookup("/img") orelse return error.TestExpectedEqual;
     try std.testing.expectEqual(SlashKind.image, image.kind);
 
-    const usage = slash_registry.lookup("/usage") orelse return error.TestExpectedEqual;
-    try std.testing.expectEqual(SlashKind.usage, usage.kind);
-
     const trust = slash_registry.lookup("/trust") orelse return error.TestExpectedEqual;
     try std.testing.expectEqual(SlashKind.trust, trust.kind);
 
@@ -1237,9 +1187,6 @@ test "built-in slash registry resolves primary commands and aliases" {
 
     const model = command_specs.matchedSlashPrefix(slash_registry, "/model\tmodel-id", .model) orelse return error.TestExpectedEqual;
     try std.testing.expectEqualStrings("/model", model);
-
-    const credits = slash_registry.lookup("/credits") orelse return error.TestExpectedEqual;
-    try std.testing.expect(credits.requires_prompt_credential);
 
     const model_command = slash_registry.lookup("/model") orelse return error.TestExpectedEqual;
     try std.testing.expect(!model_command.requires_prompt_credential);
@@ -1297,7 +1244,7 @@ test "every launch flag appears in fx --help" {
     const cli_flags = @import("../core/cli/cli_flags.zig");
     outer: for (0..launch_options.len()) |i| {
         const name = cli_flags.flagName(launch_options.flag(i));
-        if (std.mem.eql(u8, name, "--yolo")) continue;
+        if (std.mem.eql(u8, name, "--yolo") or fleetExcludedFlag(name)) continue;
         for (top_level_registry.flags) |flag| {
             var parts = std.mem.splitSequence(u8, flag.usage.slice(top_level_registry.blob), ", ");
             while (parts.next()) |part| {
@@ -1381,8 +1328,11 @@ fn expectPackedSubcommandsEqual(
 }
 
 test "packed command registries match source tables entry by entry" {
-    try std.testing.expectEqual(top_level_specs_src.len, top_level_registry.specs.len);
-    for (top_level_specs_src, top_level_registry.specs) |src, packed_spec| {
+    var top_level_index: usize = 0;
+    for (top_level_specs_src) |src| {
+        if (command_specs.fleetExcludedTopLevel(src.kind)) continue;
+        const packed_spec = top_level_registry.specs[top_level_index];
+        top_level_index += 1;
         try std.testing.expectEqual(src.kind, packed_spec.kind);
         try std.testing.expectEqualStrings(src.token, packed_spec.token.slice(top_level_registry.blob));
         try expectPackedWordsEqual(src.aliases, packed_spec.aliases.slice(top_level_registry.blob));
@@ -1403,11 +1353,25 @@ test "packed command registries match source tables entry by entry" {
         }
     }
 
-    try std.testing.expectEqual(top_level_help_groups_src.len, top_level_registry.help_groups.len);
-    for (top_level_help_groups_src, top_level_registry.help_groups) |src_group, packed_group| {
+    try std.testing.expectEqual(top_level_index, top_level_registry.specs.len);
+
+    var group_index: usize = 0;
+    for (top_level_help_groups_src) |src_group| {
+        var entry_index: usize = 0;
+        var kept: usize = 0;
+        for (src_group.entries) |src_entry| {
+            if (src_entry.kind) |kind| if (command_specs.fleetExcludedTopLevel(kind)) continue;
+            kept += 1;
+        }
+        if (kept == 0) continue;
+        const packed_group = top_level_registry.help_groups[group_index];
+        group_index += 1;
         const entries = top_level_registry.helpGroupEntries(packed_group);
-        try std.testing.expectEqual(src_group.entries.len, entries.len);
-        for (src_group.entries, entries) |src_entry, packed_entry| {
+        try std.testing.expectEqual(kept, entries.len);
+        for (src_group.entries) |src_entry| {
+            if (src_entry.kind) |kind| if (command_specs.fleetExcludedTopLevel(kind)) continue;
+            const packed_entry = entries[entry_index];
+            entry_index += 1;
             try std.testing.expectEqual(src_entry.kind, packed_entry.kind);
             try std.testing.expectEqualStrings(src_entry.usage, packed_entry.usage.slice(top_level_registry.blob));
             if (src_entry.summary) |s| {
@@ -1418,8 +1382,8 @@ test "packed command registries match source tables entry by entry" {
         }
     }
 
-    try std.testing.expectEqual(top_level_flags_src.len, top_level_registry.flags.len);
-    for (top_level_flags_src, top_level_registry.flags) |src_flag, packed_flag| {
+    try std.testing.expectEqual(top_level_flags.len, top_level_registry.flags.len);
+    for (top_level_flags, top_level_registry.flags) |src_flag, packed_flag| {
         try std.testing.expectEqualStrings(src_flag.usage, packed_flag.usage.slice(top_level_registry.blob));
         try std.testing.expectEqualStrings(src_flag.description, packed_flag.description.slice(top_level_registry.blob));
     }
@@ -1432,12 +1396,16 @@ test "packed command registries match source tables entry by entry" {
 
     try expectPackedLinesEqual(&top_level_notes_src, top_level_registry.notes.slice(top_level_registry.blob));
 
-    try std.testing.expectEqual(top_level_resources_src.len, top_level_registry.resources.len);
-    for (top_level_resources_src, top_level_registry.resources) |src_res, packed_res| {
+    var resource_index: usize = 0;
+    for (top_level_resources_src) |src_res| {
+        if (std.mem.find(u8, src_res.value, "feedback") != null) continue;
+        const packed_res = top_level_registry.resources[resource_index];
+        resource_index += 1;
         try std.testing.expectEqualStrings(src_res.label, packed_res.label.slice(top_level_registry.blob));
         try std.testing.expectEqualStrings(src_res.value, packed_res.value.slice(top_level_registry.blob));
         try std.testing.expectEqual(src_res.link, packed_res.link);
     }
+    try std.testing.expectEqual(resource_index, top_level_registry.resources.len);
 
     try expectPackedOptionsEqual(&ask_option_docs, ask_options);
     try expectPackedOptionsEqual(&launch_option_docs, launch_options);
@@ -1447,8 +1415,11 @@ test "packed command registries match source tables entry by entry" {
     try expectPackedOptionsEqual(&mcp_add_option_docs, mcp_add_options);
     try expectPackedOptionsEqual(&mod_option_docs, mod_options);
 
-    try std.testing.expectEqual(slash_specs_src.len, slash_registry.commands.len);
-    for (slash_specs_src, slash_registry.commands) |src, packed_spec| {
+    var slash_index: usize = 0;
+    for (slash_specs_src) |src| {
+        if (command_specs.fleetExcludedSlash(src.kind)) continue;
+        const packed_spec = slash_registry.commands[slash_index];
+        slash_index += 1;
         try std.testing.expectEqual(src.kind, packed_spec.kind);
         try std.testing.expectEqualStrings(src.command, slash_registry.commandText(packed_spec));
         try expectPackedWordsEqual(src.aliases, slash_registry.aliasesBytes(packed_spec));
@@ -1474,6 +1445,7 @@ test "packed command registries match source tables entry by entry" {
             try std.testing.expectEqual(src.kind, (slash_registry.lookup(alias) orelse return error.TestExpectedEqual).kind);
         }
     }
+    try std.testing.expectEqual(slash_index, slash_registry.commands.len);
 }
 
 test "--tool-placement help says always and on_demand, not the older words" {

@@ -238,8 +238,8 @@ pub const LateRest = struct {
         const dropped = self.dropped_bytes;
         debug_trace.logf(
             "input",
-            "{s} paste late input dropped bytes={d} reason={t}",
-            .{ ownerLabel(self.owner), dropped, reason },
+            "{s} paste late input dropped bytes={d} reason={s}",
+            .{ ownerLabel(self.owner), dropped, @tagName(reason) },
         );
         self.* = .{};
         return dropped;

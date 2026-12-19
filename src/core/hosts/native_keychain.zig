@@ -1,5 +1,4 @@
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const builtin = @import("builtin");
 const bounded_process = @import("../shared/bounded_process.zig");
@@ -79,7 +78,7 @@ const FindGenericPasswordFn = *const fn (
     item_ref: ?*?*anyopaque,
 ) callconv(.c) i32;
 
-pub const service_name = if (fleet_profile.enabled) "FX_PROVIDER_API_KEY" else "FX_AI_GATEWAY_API_KEY";
+pub const service_name = "FX_PROVIDER_API_KEY";
 pub const gemini_api_key_service_name = "FX_GEMINI_API_KEY";
 /// The sign-in credentials the MCP engine hands fx to keep, a different format.
 /// Not `FX_MCP_OAUTH_CREDENTIALS_V2`: fx builds that still run read and
@@ -1446,7 +1445,7 @@ test "Keychain store command has no secret argument" {
 }
 
 test "cancellable MCP Keychain runner interrupts and reaps a stalled child" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const Canceller = struct {
@@ -1476,7 +1475,7 @@ test "cancellable MCP Keychain runner interrupts and reaps a stalled child" {
 }
 
 test "default Keychain availability probe is cancellable" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const Canceller = struct {
@@ -1505,7 +1504,7 @@ test "default Keychain availability probe is cancellable" {
 }
 
 test "cancellable MCP Keychain store wait interrupts a stalled child" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const Canceller = struct {
@@ -1541,7 +1540,7 @@ test "cancellable MCP Keychain store wait interrupts a stalled child" {
 }
 
 test "a store value written to a child that doesn't read it ends at the deadline" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     var child = try std.process.spawn(std.testing.io, .{
@@ -1638,7 +1637,7 @@ test "a Keychain store kills a child it left running while the child is still li
 }
 
 test "Keychain store, read, and delete on the input loop stay inside the listed wait for a Keychain child" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var env = std.process.Environ.Map.init(alloc);
     defer env.deinit();

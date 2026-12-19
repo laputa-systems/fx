@@ -37,7 +37,6 @@ pub fn fromId(id: anytype) ?Flag {
 }
 
 pub fn fleetUnavailable(flag: Flag) bool {
-    if (comptime !fleet_profile.enabled) return false;
     return switch (flag) {
         .ultrafast, .no_ultrafast, .provider_order, .provider_strict, .no_provider_strict => true,
         else => false,
@@ -48,16 +47,14 @@ pub fn fleetUnavailable(flag: Flag) bool {
 /// global launch flag's and each command's alike, or null for a flag whose
 /// refusal names only the value.
 pub fn valueRule(flag: Flag) ?[]const u8 {
-    if (comptime fleet_profile.enabled) {
-        if (fleetUnavailable(flag)) return switch (flag) {
-            .ultrafast => "--ultrafast is unavailable in this build profile",
-            .no_ultrafast => "--no-ultrafast is unavailable in this build profile",
-            .provider_order => "--provider-order is unavailable in this build profile",
-            .provider_strict => "--provider-strict is unavailable in this build profile",
-            .no_provider_strict => "--no-provider-strict is unavailable in this build profile",
-            else => unreachable,
-        };
-    }
+    if (fleetUnavailable(flag)) return switch (flag) {
+        .ultrafast => "--ultrafast is unavailable in this build profile",
+        .no_ultrafast => "--no-ultrafast is unavailable in this build profile",
+        .provider_order => "--provider-order is unavailable in this build profile",
+        .provider_strict => "--provider-strict is unavailable in this build profile",
+        .no_provider_strict => "--no-provider-strict is unavailable in this build profile",
+        else => unreachable,
+    };
     return switch (flag) {
         .permission_mode => "--permission-mode accepts " ++ types.PermissionMode.names,
         .provider => "--provider accepts " ++ provider_catalog.provider_name_list ++ ", or a configured provider name",
@@ -88,9 +85,7 @@ pub const Overrides = struct {
     /// flag's argument, or empty for a switch. Fails with
     /// `InvalidAgentRunValue` for a value the flag can't take.
     pub fn apply(self: *Overrides, alloc: Allocator, flag: Flag, value: []const u8) !void {
-        if (comptime fleet_profile.enabled) {
-            if (fleetUnavailable(flag)) return error.InvalidAgentRunValue;
-        }
+        if (fleetUnavailable(flag)) return error.InvalidAgentRunValue;
         switch (flag) {
             .permission_mode => self.permission = types.PermissionMode.parse(value) orelse return error.InvalidAgentRunValue,
             .ask => self.permission = .ask,
@@ -142,20 +137,11 @@ test "agent-run flags keep the last value and keep Fast and Ultra apart" {
     try overrides.apply(alloc, .model, " first ");
     try overrides.apply(alloc, .model, "second");
     try std.testing.expectEqualStrings("second", overrides.model.?);
-    if (comptime !fleet_profile.enabled) {
-        try overrides.apply(alloc, .ultrafast, "");
-        try overrides.apply(alloc, .fast, "");
-        try std.testing.expect(overrides.fast.? and !overrides.ultrafast.?);
-        try overrides.apply(alloc, .provider_order, "a,b");
-        try overrides.apply(alloc, .provider_order, "c");
-        try std.testing.expectEqual(@as(usize, 1), overrides.provider_order.?.len);
-    } else {
-        for ([_]Flag{ .ultrafast, .no_ultrafast, .provider_order, .provider_strict, .no_provider_strict }) |flag| {
-            try std.testing.expectError(error.InvalidAgentRunValue, overrides.apply(alloc, flag, ""));
-        }
-        try overrides.apply(alloc, .fast, "");
-        try std.testing.expect(overrides.fast.? and !overrides.ultrafast.?);
+    for ([_]Flag{ .ultrafast, .no_ultrafast, .provider_order, .provider_strict, .no_provider_strict }) |flag| {
+        try std.testing.expectError(error.InvalidAgentRunValue, overrides.apply(alloc, flag, ""));
     }
+    try overrides.apply(alloc, .fast, "");
+    try std.testing.expect(overrides.fast.? and !overrides.ultrafast.?);
     try overrides.apply(alloc, .effort, "high");
     try overrides.apply(alloc, .provider, "codex");
     try std.testing.expectEqualStrings("codex", overrides.provider.?.label());
@@ -180,20 +166,15 @@ test "a flag's value rule starts with the flag it is for" {
         for (tag, name[0..tag.len]) |byte, *out| out.* = if (byte == '_') '-' else byte;
         try std.testing.expect(std.mem.startsWith(u8, rule, "--"));
         try std.testing.expect(std.mem.startsWith(u8, rule[2..], name[0..tag.len]));
-        if (comptime fleet_profile.enabled) {
-            try std.testing.expect(std.mem.startsWith(u8, rule[2 + tag.len ..], " is unavailable in this build profile"));
-        } else {
-            try std.testing.expect(std.mem.startsWith(u8, rule[2 + tag.len ..], " accepts "));
-        }
+        try std.testing.expectEqual(fleetUnavailable(flag), std.mem.startsWith(u8, rule[2 + tag.len ..], " is unavailable in this build profile"));
     }
-    try std.testing.expectEqual(@as(usize, if (comptime fleet_profile.enabled) 8 else 3), rules);
+    try std.testing.expectEqual(@as(usize, 7), rules);
 }
 
 test "fleet profile rejects retired provider flags and admits only approved connections" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const configured_provider = @import("../config/configured_provider.zig");
-    for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |name| {
+    for ([_][]const u8{ "google", "codex", "grok" }) |name| {
         var overrides: Overrides = .{};
         defer overrides.deinit(alloc);
         try overrides.apply(alloc, .provider, name);
@@ -201,7 +182,7 @@ test "fleet profile rejects retired provider flags and admits only approved conn
         try std.testing.expect(provider == .configured);
         try std.testing.expectEqualStrings(name, provider.label());
         try std.testing.expect(!fleet_profile.approvedConfiguredId(provider.label()));
-        try std.testing.expectError(error.FleetProviderUnavailable, provider.bind(.{ .definitions = &.{} }));
+        try std.testing.expectError(error.UnknownConfiguredProvider, provider.bind(.{ .definitions = &.{} }));
     }
     var registry = try configured_provider.Registry.parse_json(alloc,
         \\{"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"none"}}}

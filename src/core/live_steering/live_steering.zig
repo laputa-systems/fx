@@ -30,7 +30,7 @@
 //! the time it comes. An open question never holds a later input back. A
 //! close saves only the inputs the worker has not received, since the worker
 //! keeps what it took, and a resume restores them before any new input. The
-//! limits below match ACP's steering queue (`src/acp/libfx_steering.zig`).
+//! limits below match ACP's steering queue (`src/acp/steering.zig`).
 //!
 //! `tests/tla/live_steering/LiveSteering.tla` models the stages, and
 //! `tests/tla/drivers/live_steering/driver.ts` walks this file along it.

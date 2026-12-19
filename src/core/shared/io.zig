@@ -25,13 +25,8 @@ var fallback_phase: std.atomic.Value(FallbackPhase) = .init(.empty);
 var global_environ: ?*const std.process.Environ.Map = null;
 var global_environ_block: ?std.process.Environ.Block = null;
 var global_raw_environ: ?RawEnviron = null;
-// Set when another program owns the process environment and may change it,
-// as Node.js does for the N-API addon: the environment is read from libc at
-// each use and no pointer to it is kept.
-var global_libc_environ: bool = false;
 
-/// The `async_limit` of every process Io: the native binary's and the Node
-/// addon's. std's default, one less than the CPU count, lets only that many
+/// The `async_limit` of the native binary's process Io. std's default, one less than the CPU count, lets only that many
 /// `io.async` calls run on workers, and runs each one past it inline on its
 /// caller. `HostName.connect` starts one `io.async` for each address, so with
 /// a low limit it tries a host's addresses one at a time and waits on an
@@ -548,7 +543,7 @@ test "statFile returns NotDir when parent or ancestor is a regular file" {
     try std.testing.expectError(error.FileNotFound, statFile(std.Io.Dir.cwd(), dangling_path, .{ .follow_symlinks = true }));
 
     // Execute-only (0111) parent directory still allows statFile without +r.
-    if (comptime builtin.target.os.tag != .windows and builtin.target.os.tag != .wasi) {
+    if (comptime builtin.target.os.tag != .windows) {
         try tmp.dir.createDirPath(io, "exec_only");
         var secret = try tmp.dir.createFile(io, "exec_only/secret", .{});
         secret.close(io);
@@ -610,7 +605,7 @@ test "statFileWithIo returns Canceled when its task is canceled" {
 }
 
 test "statFile returns SymLinkLoop for a self-referencing symlink" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const io = getIo();
     var tmp = std.testing.tmpDir(.{});
@@ -628,7 +623,7 @@ test "statFile returns SymLinkLoop for a self-referencing symlink" {
 }
 
 test "statFile returns NotDir on a relative open Dir handle" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const io = getIo();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -645,7 +640,7 @@ test "statFile returns NotDir on a relative open Dir handle" {
 }
 
 test "statFile enforces the exact PATH_MAX boundary with short components" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -679,7 +674,7 @@ test "statFile enforces the exact PATH_MAX boundary with short components" {
 }
 
 test "statFile returns NameTooLong for one name past 255 bytes in a short path" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDir(getIo(), "dir", .default_dir);
@@ -709,7 +704,7 @@ pub fn openExistingRegularFile(
 /// link at that name is refused, never followed, and every write goes to the end of the file. A FIFO or
 /// other non-regular file fails with `error.DurablePathUnsafe` at once, without waiting for a reader.
 pub fn openAppendNoFollow(dir: std.Io.Dir, sub_path: []const u8) !std.Io.File {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.Unsupported;
+    if (comptime builtin.target.os.tag == .windows) return error.Unsupported;
     return openRegularFileForAppend(dir, sub_path, .no_follow);
 }
 
@@ -757,7 +752,7 @@ fn openExistingRegularFileWithPolicy(
     // read-only open accepts that snapshot as the check after the open does.
     try verifyOpenedRegularFileWithPolicy(initial, policy);
 
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         var file = try dir.openFile(getIo(), sub_path, .{
             .mode = policy.mode,
             .allow_directory = false,
@@ -933,7 +928,7 @@ fn openRegularFileForAppend(
         .hardlinks = .allow,
     };
 
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         if (final_symlink == .no_follow) {
             const link = dir.statFile(zio, sub_path, .{ .follow_symlinks = false }) catch |err| switch (err) {
                 error.FileNotFound => null,
@@ -1002,7 +997,7 @@ test "append open creates a missing regular file and appends to an existing one"
 }
 
 test "append open refuses a FIFO with no reader without blocking" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const alloc = std.testing.allocator;
@@ -1021,7 +1016,7 @@ test "append open refuses a FIFO with no reader without blocking" {
 }
 
 test "append open refuses a FIFO that has a reader, after the open" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const alloc = std.testing.allocator;
@@ -1044,7 +1039,7 @@ test "append open refuses a FIFO that has a reader, after the open" {
 }
 
 test "append open refuses a symlink to a FIFO under either policy, and refuses a directory" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const alloc = std.testing.allocator;
@@ -1071,7 +1066,7 @@ test "append open refuses a symlink to a FIFO under either policy, and refuses a
 }
 
 test "append open follows a symlink to a regular file, but not under no_follow" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const alloc = std.testing.allocator;
@@ -1097,7 +1092,7 @@ test "append open follows a symlink to a regular file, but not under no_follow" 
 }
 
 test "FXC-2689: openAppendNoFollow refuses a FIFO at once and never waits for a reader" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const alloc = std.testing.allocator;
@@ -1120,7 +1115,7 @@ test "FXC-2689: openAppendNoFollow refuses a FIFO at once and never waits for a 
 }
 
 test "FXC-2689: openAppendNoFollow creates a missing file with mode 0600 and appends to it" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const alloc = std.testing.allocator;
@@ -1145,7 +1140,7 @@ test "FXC-2689: openAppendNoFollow creates a missing file with mode 0600 and app
 }
 
 test "read-only regular files remain valid when atomic replacement unlinks the descriptor" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const alloc = std.testing.allocator;
@@ -1171,7 +1166,7 @@ test "read-only regular files remain valid when atomic replacement unlinks the d
 }
 
 test "read-only opens accept a file that a concurrent atomic replacement unlinks" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         return error.SkipZigTest;
     }
     var tmp = std.testing.tmpDir(.{});
@@ -1235,7 +1230,7 @@ test "opened file path evidence rejects a deleted handle" {
 }
 
 test "a failed open names EROFS, a device, a loop, a directory and a fault, and keeps the rest as std gives them" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const E = if (builtin.target.os.tag == .linux) std.os.linux.E else std.c.E;
     try std.testing.expectEqual(error.ReadOnlyFileSystem, openErrno(E.ROFS));
     try std.testing.expectEqual(error.NoDevice, openErrno(E.NXIO));
@@ -1253,7 +1248,7 @@ test "a failed open names EROFS, a device, a loop, a directory and a fault, and 
 }
 
 test "a Unix socket at a durable path is DurablePathUnsafe for read-only, read-write, and append opens" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const sys = std.posix.system;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1271,7 +1266,7 @@ test "a Unix socket at a durable path is DurablePathUnsafe for read-only, read-w
 }
 
 test "openat refuses a path with a NUL byte as BadPathName instead of trapping" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try std.testing.expectError(
@@ -1284,14 +1279,12 @@ pub fn setEnvironMap(m: *const std.process.Environ.Map) void {
     global_environ = m;
     global_environ_block = null;
     global_raw_environ = null;
-    global_libc_environ = false;
 }
 
 pub fn setEnvironBlock(block: std.process.Environ.Block) void {
     global_environ = null;
     global_environ_block = block;
     global_raw_environ = null;
-    global_libc_environ = false;
 }
 
 /// Installs the environment `main` received. libc never frees that array,
@@ -1300,18 +1293,6 @@ pub fn setRawEnviron(raw: RawEnviron) void {
     global_environ = null;
     global_environ_block = null;
     global_raw_environ = raw;
-    global_libc_environ = false;
-}
-
-/// Reads the environment from libc at each use, for a library loaded into a
-/// process whose host can change the environment at any time. Growing the
-/// environment lets libc move its array and free the old one, so no pointer
-/// to it is kept between uses.
-pub fn setLibcEnviron() void {
-    global_environ = null;
-    global_environ_block = null;
-    global_raw_environ = null;
-    global_libc_environ = true;
 }
 
 /// Test-only: removes the installed environment, returning to the state a
@@ -1324,19 +1305,12 @@ pub fn resetEnvironForTest() void {
     global_environ = null;
     global_environ_block = null;
     global_raw_environ = null;
-    global_libc_environ = false;
 }
 
 pub fn getenv(key: []const u8) ?[]const u8 {
     if (global_environ) |m| return m.get(key);
     if (global_environ_block) |block| return getenvFromBlock(block, key);
     if (global_raw_environ) |raw| return getenvFromLibc(key) orelse getenvFromRaw(raw, key);
-    if (global_libc_environ) {
-        if (getenvFromLibc(key)) |value| return value;
-        // getenvFromLibc copies the key into a 128-byte buffer.
-        if (key.len < 128) return null;
-        return getenvFromRaw(liveLibcEnviron() orelse return null, key);
-    }
     return null;
 }
 
@@ -1367,13 +1341,6 @@ pub fn getenvAbsolutePath(key: []const u8) ?[]const u8 {
 pub fn absolutePath(value: ?[]const u8) ?[]const u8 {
     const path = value orelse return null;
     return if (std.Io.Dir.path.isAbsolute(path)) path else null;
-}
-
-/// The environment array libc holds now, valid only until the process next
-/// changes its environment.
-fn liveLibcEnviron() ?RawEnviron {
-    if (comptime !builtin.link_libc) return null;
-    return @ptrCast(std.c.environ);
 }
 
 /// What fx tells the user when `homeDir` returns null, after a prefix such as
@@ -1414,7 +1381,6 @@ pub fn cloneEnvironMap(
         return std.process.Environ.createMap(.{ .block = block }, alloc);
     }
     if (global_raw_environ) |raw| return mapFromRaw(alloc, raw);
-    if (global_libc_environ) return mapFromRaw(alloc, liveLibcEnviron() orelse return error.EnvironmentUnavailable);
     if (comptime builtin.is_test) return std.process.Environ.createMap(std.testing.environ, alloc);
     return error.EnvironmentUnavailable;
 }
@@ -1434,7 +1400,7 @@ fn getenvFromBlock(block: std.process.Environ.Block, key: []const u8) ?[]const u
     if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .freestanding or builtin.target.os.tag == .other) {
         return null;
     }
-    if (comptime (builtin.target.os.tag == .wasi or builtin.target.os.tag == .emscripten) and !builtin.link_libc) {
+    if (comptime builtin.target.os.tag == .emscripten and !builtin.link_libc) {
         return null;
     }
 
@@ -2649,9 +2615,6 @@ pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []c
         const joined = try std.Io.Dir.path.join(alloc, &.{ dir_path, sub_path });
         defer alloc.free(joined);
         return realpathAlloc(alloc, joined);
-    } else if (comptime builtin.target.os.tag == .wasi) {
-        if (std.Io.Dir.path.isAbsolute(sub_path)) return alloc.dupe(u8, sub_path);
-        return std.Io.Dir.path.resolveAlloc(alloc, &.{sub_path});
     } else {
         @compileError("dirRealpathAlloc not implemented for this OS");
     }
@@ -2750,12 +2713,10 @@ test "resetEnvironForTest gives child processes the test runner environment agai
     const previous_map = global_environ;
     const previous_block = global_environ_block;
     const previous_raw = global_raw_environ;
-    const previous_libc = global_libc_environ;
     defer {
         global_environ = previous_map;
         global_environ_block = previous_block;
         global_raw_environ = previous_raw;
-        global_libc_environ = previous_libc;
     }
 
     var empty = std.process.Environ.Map.init(std.testing.allocator);
@@ -2836,46 +2797,6 @@ test "cloneEnvironMap copies installed raw environment state" {
     defer cloned.deinit();
     try std.testing.expectEqualStrings("/raw/bin", cloned.get("PATH").?);
     try std.testing.expectEqualStrings("/raw/home", cloned.get("HOME").?);
-}
-
-test "libc environment lookups follow a host that grows the environment" {
-    if (comptime !builtin.link_libc) return error.SkipZigTest;
-    const libc = struct {
-        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-    };
-    const previous_map = global_environ;
-    const previous_block = global_environ_block;
-    const previous_raw = global_raw_environ;
-    const previous_libc = global_libc_environ;
-    defer {
-        global_environ = previous_map;
-        global_environ_block = previous_block;
-        global_raw_environ = previous_raw;
-        global_libc_environ = previous_libc;
-    }
-    setLibcEnviron();
-
-    const count = 200;
-    var names: [count][32:0]u8 = undefined;
-    var set: usize = 0;
-    defer for (names[0..set]) |*name| {
-        _ = libc.unsetenv(name);
-    };
-    // Enough new names that libc moves its array, as a host's writes do.
-    while (set < count) : (set += 1) {
-        const written = try std.mem.print(names[set][0..31], "FX_IO_LIVE_ENV_{d}", .{set});
-        names[set][written.len] = 0;
-        try std.testing.expectEqual(@as(c_int, 0), libc.setenv(&names[set], "live", 1));
-    }
-
-    try std.testing.expectEqualStrings("live", getenv("FX_IO_LIVE_ENV_0").?);
-    try std.testing.expectEqualStrings("live", getenv("FX_IO_LIVE_ENV_199").?);
-    try std.testing.expect(getenv("FX_IO_LIVE_ENV_MISSING") == null);
-
-    var cloned = try cloneEnvironMap(std.testing.allocator);
-    defer cloned.deinit();
-    try std.testing.expectEqualStrings("live", cloned.get("FX_IO_LIVE_ENV_150").?);
 }
 
 test "only an absolute path counts as a path from the environment" {

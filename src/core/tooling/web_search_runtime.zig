@@ -42,7 +42,7 @@ pub const Config = struct {
     gateway_team: ?[]const u8 = null,
     worker_model: []const u8 = "",
     gateway_retry_count: usize = 3,
-    gateway_chat_url: []const u8 = if (fleet_profile.enabled) "" else "https://ai-gateway.vercel.sh/v4/ai/language-model",
+    gateway_chat_url: []const u8 = "",
 };
 
 pub const Inputs = web_search_provider.Inputs;

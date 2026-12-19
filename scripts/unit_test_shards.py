@@ -88,7 +88,7 @@ TEST_STEP_BUILDS: dict[str, tuple[str, tuple[str, ...]]] = {
         "core/session_manager/api.zig",
         (
             'root_source_file = b.path("src/core/session_manager/api.zig")',
-            "const session_manager_hook_tests = b.addTest(.{ .root_module = sessionManagerModule(b, target, optimize, null, true, fuzz_corpora), });",
+            "const session_manager_hook_tests = b.addTest(.{ .root_module = sessionManagerModule(b, target, optimize, true, fuzz_corpora), });",
             "const run_session_manager_hook_tests = runTests(b, session_manager_hook_tests);",
             "test_step.dependOn(&run_session_manager_hook_tests.step);",
         ),

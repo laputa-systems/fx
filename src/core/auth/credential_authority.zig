@@ -61,19 +61,3 @@ test "credential authority uses account identity for provider subscriptions" {
     try std.testing.expect(@sizeOf(Identity) == 32);
     _ = types.CredentialSource;
 }
-
-test "credential authority uses non-secret Gateway credential slots" {
-    const api_key = derive(.ai_gateway_api_key, null).?;
-    const same_slot = derive(.ai_gateway_api_key, "ignored-account").?;
-    const stored_key = derive(.stored_key, null).?;
-    const gemini_key = derive(.gemini_api_key, null).?;
-    const gemini_same_slot = derive(.gemini_api_key, "ignored-account").?;
-    try std.testing.expect(api_key.eql(same_slot));
-    try std.testing.expect(!api_key.eql(stored_key));
-    try std.testing.expect(gemini_key.eql(gemini_same_slot));
-    try std.testing.expect(!gemini_key.eql(api_key));
-    try std.testing.expect(!gemini_key.eql(stored_key));
-    try std.testing.expect(derive(.vercel_oidc_token, null) != null);
-    try std.testing.expect(derive(.fx_login, null) != null);
-    try std.testing.expect(derive(.host_managed, null) != null);
-}

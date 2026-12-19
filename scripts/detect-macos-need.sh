@@ -6,18 +6,17 @@
 # macOS runs only when a change touches behavior that can differ on macOS: a
 # change to a Zig file's macOS, BSD, or Linux code before or after the change
 # (scripts/zig_platform_code.py decides, from the changed lines), build.zig or
-# build.zig.zon, the macOS signing script, the native SDK addon, an E2E file
+# build.zig.zon, an E2E file
 # listed in tests/e2e/macos-platform-tests.json, a shared E2E helper that reads
 # the platform before or after the change, a TLA+ driver that only macOS runs (one
 # that macos.yml names) or a local file it imports or a model it checks, or
 # the macOS checks themselves. A Linux
 # branch counts because macOS takes its other path. A Windows-only branch does
 # not, because macOS and Linux share its other path. Set MACOS_REQUESTED to a
-# reason to force the checks, and SDK_NATIVE_REQUESTED=true to force the native
-# SDK addon check.
+# reason to force the checks.
 #
-# Writes needed=true|false and sdk_native=true|false to $GITHUB_OUTPUT and the
-# reasons to $GITHUB_STEP_SUMMARY when those files are set. Exits non-zero when
+# Writes needed=true|false to $GITHUB_OUTPUT and the reasons to
+# $GITHUB_STEP_SUMMARY when those files are set. Exits non-zero when
 # either revision cannot be read, so the macOS check fails instead of passing
 # without having looked at the change.
 set -euo pipefail
@@ -39,17 +38,11 @@ head="$2"
 platform_list=tests/e2e/macos-platform-tests.json
 
 needed=false
-sdk_native=false
 reasons=()
 
 require() {
   needed=true
   reasons+=("$1")
-}
-
-require_sdk_native() {
-  sdk_native=true
-  require "$1"
 }
 
 # Matches either side of the change, so removing a platform branch counts too.
@@ -157,24 +150,14 @@ zig_paths=()
 if [ -n "${MACOS_REQUESTED:-}" ]; then
   require "$MACOS_REQUESTED"
 fi
-if [ "${SDK_NATIVE_REQUESTED:-false}" = true ]; then
-  require_sdk_native "native SDK addon check requested"
-fi
 
 while IFS= read -r -d '' path; do
   [ -n "$path" ] || continue
   case "$path" in
     .github/workflows/macos.yml)
-      require_sdk_native "$path: the macOS checks changed" ;;
+      require "$path: the macOS checks changed" ;;
     scripts/detect-macos-need.sh | scripts/zig_platform_code.py | scripts/child_process.py | scripts/clean_git.py | scripts/clean-git.sh | scripts/zig_facts.py | scripts/zig_facts.zig | scripts/__init__.py | scripts/ci-diff-base.sh | scripts/smoke-binary.sh | scripts/unit_test_shards.py | scripts/unit_test_weights.json | scripts/zig_imports.py | scripts/zig_text.py | scripts/download-tla2tools.sh | scripts/download-verified.sh | .github/actions/setup-zig/action.yml | tests/e2e/ci-run-files.sh | tests/e2e/ci-retry-filter.ts | tests/e2e/ci-shards.ts | tests/e2e/e2e-part.ts | "$platform_list" | tests/e2e/macos-shard-weights.json)
       require "$path: the macOS checks changed" ;;
-    # The signing tests the unit job runs on macOS, and the files they load.
-    scripts/tests/test_macos_signing.py | scripts/tests/test_signed_macos.py | scripts/compare_signed_macos.py | \
-      scripts/tests/__init__.py | scripts/tests/workflow_text.py | scripts/zig_verbose.py | \
-      scripts/pgso/__init__.py | scripts/pgso/ir_cold_pre_minsize.py | scripts/pgso/linux.py | scripts/pgso/macos.py | \
-      scripts/pgso/model.py | scripts/pgso/outliner_suffix.py | scripts/pgso/pipeline.py | scripts/pgso/platforms.py | scripts/pgso/profile_supplement.py | \
-      scripts/pgso/qualify.py | scripts/pgso/runner.py | scripts/pgso/toolchain.py)
-      require "$path: the macOS signing tests run it" ;;
     # The build job runs the size report action's comparison script with macOS
     # bash 3.2, through the test that reads it and the modules that test imports.
     .github/actions/binary-size-report/action.yml | scripts/tests/test_binary_size.py | scripts/binary_size.py | \
@@ -182,10 +165,6 @@ while IFS= read -r -d '' path; do
       require "$path: the macOS build job runs it" ;;
     build.zig | build.zig.zon)
       require "$path: build configuration changed" ;;
-    scripts/sign-and-notarize-macos.sh)
-      require "$path: macOS signing changed" ;;
-    src/napi_*.zig | sdk/node.js | sdk/tests/test-node-napi.mjs)
-      require_sdk_native "$path: native SDK addon changed" ;;
     *.zig)
       zig_paths+=("$path") ;;
     tests/e2e/*.test.ts)
@@ -240,6 +219,5 @@ fi
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   {
     printf 'needed=%s\n' "$needed"
-    printf 'sdk_native=%s\n' "$sdk_native"
   } >>"$GITHUB_OUTPUT"
 fi

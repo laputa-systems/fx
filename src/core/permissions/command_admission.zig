@@ -120,7 +120,6 @@ pub const ShellAuthorizationSource = enum {
     auto_mode,
     auto_classifier,
     yolo,
-    js_host,
     /// A user's PreToolUse hook approved the call.
     hook,
 };

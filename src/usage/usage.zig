@@ -4,10 +4,6 @@
 //! read usage reports; a ChatGPT plan through Codex reads its limits, and a
 //! Grok plan its allowance and credits. All usage logic lives here.
 //!
-//! `Accounts` reads every connected account at once, without switching
-//! providers: one `Dashboard` for each built-in provider fx is signed in to,
-//! and a row for each configured connection, which is never fetched.
-//!
 //! Each account's report has one of four states (`Status`):
 //!   ready        the last fetch stored its report, or none has run yet
 //!   fetching     a fetch for the account is in flight
@@ -22,10 +18,10 @@
 //! a fetch starts or fails; the 15-minute timer runs only while open; Ctrl+R
 //! (`refresh`) skips the floor but never starts a second fetch. Nothing
 //! fetches before the first open. A switched sign-in starts over with its own
-//! floor, and a dropped one cancels its fetch. A reply that arrives after a
+//! floor. A reply that arrives after a
 //! switch, a sign-out, or a close is cached for its own sign-in and never
-//! shown for another. `tests/tla/usage/ConnectedAccounts.tla` models these
-//! rules, and `tests/tla/usage/LeanUsage.tla` the floor, timer and days.
+//! shown for another. `tests/tla/usage/LeanUsage.tla` models the floor, timer
+//! and days.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -46,13 +42,9 @@ const Io = std.Io;
 pub const Period = view.Period;
 pub const View = view.View;
 pub const Scope = report.Scope;
-pub const Accounts = accounts.Accounts;
 pub const Connections = accounts.Connections;
 pub const SignIn = accounts.SignIn;
 pub const Provider = accounts.Provider;
-pub const Account = accounts.Account;
-pub const Row = accounts.Row;
-pub const Overview = accounts.Overview;
 
 /// Which service a request goes to; fx resolves the origin.
 pub const Service = enum {
@@ -311,9 +303,6 @@ pub const Dashboard = struct {
     /// later request fails); never written to the shared cache file.
     partial: ?Partial = null,
     failure: ?Failure = null,
-    /// Bumps on every change the UI should redraw for. `usize` keeps it
-    /// atomic on wasm32; readers only compare it, so wrapping is harmless.
-    generation: std.atomic.Value(usize) = .init(0),
     worker: ?std.Thread = null,
     fetch_done: Io.Event = .unset,
     /// Runs each fetch inside `tick` and `waitForFetch` instead of on a worker
@@ -359,7 +348,6 @@ pub const Dashboard = struct {
         self.is_open = true;
         self.installCredentialLocked(credential);
         _ = self.maybeStartLocked(.open);
-        self.bump();
     }
 
     /// Enter on `/usage` when there is nothing to fetch with: shows why.
@@ -368,7 +356,6 @@ pub const Dashboard = struct {
         defer self.mutex.unlock(self.io());
         self.is_open = true;
         self.dropSessionLocked(reason);
-        self.bump();
     }
 
     pub fn close(self: *Dashboard) void {
@@ -377,27 +364,11 @@ pub const Dashboard = struct {
         self.is_open = false;
     }
 
-    /// The sign-in is gone: drops it and its numbers, and cancels its fetch,
-    /// whose answer then stores nothing. Never waits on the fetch. A later
-    /// `open` starts over, with a floor of its own.
-    pub fn forget(self: *Dashboard) void {
-        self.mutex.lockUncancelable(self.io());
-        defer self.mutex.unlock(self.io());
-        self.is_open = false;
-        self.dropSessionLocked(.no_gateway_sign_in);
-        if (self.fetch_state.in_flight) self.cancel.store(true, .release);
-        self.failure = null;
-        self.fetch_owed = false;
-        self.bump();
-    }
-
     /// `Ctrl+R`. Returns whether a fetch started.
     pub fn refresh(self: *Dashboard) bool {
         self.mutex.lockUncancelable(self.io());
         defer self.mutex.unlock(self.io());
-        const started = self.maybeStartLocked(.manual);
-        if (started) self.bump();
-        return started;
+        return self.maybeStartLocked(.manual);
     }
 
     /// Call from the event loop; starts the 15-minute refresh when due, and a
@@ -409,7 +380,7 @@ pub const Dashboard = struct {
         {
             self.mutex.lockUncancelable(self.io());
             defer self.mutex.unlock(self.io());
-            if (self.maybeStartLocked(if (self.fetch_owed) .open else .timer)) self.bump();
+            _ = self.maybeStartLocked(if (self.fetch_owed) .open else .timer);
         }
         self.runQueuedFetch();
     }
@@ -417,11 +388,6 @@ pub const Dashboard = struct {
     /// The host's clock, which snapshots are taken by.
     pub fn nowMs(self: *const Dashboard) i64 {
         return self.host.now_fn(self.host.ctx);
-    }
-
-    /// Changes whenever the snapshot may differ; redraw when it moves.
-    pub fn generationCount(self: *const Dashboard) u64 {
-        return self.generation.load(.acquire);
     }
 
     const PartialState = struct {
@@ -591,10 +557,6 @@ pub const Dashboard = struct {
             break :blk queued;
         };
         runJob(self, job);
-    }
-
-    fn bump(self: *Dashboard) void {
-        _ = self.generation.fetchAdd(1, .acq_rel);
     }
 
     fn joinWorker(self: *Dashboard) void {
@@ -803,7 +765,6 @@ pub const Dashboard = struct {
             },
             .cancelled => {},
         }
-        self.bump();
     }
 
     fn installOwnedLocked(self: *Dashboard, job: *const Job, owned: cache.Owned) void {
@@ -858,7 +819,6 @@ pub const Dashboard = struct {
         };
         self.failure = null;
         self.adoptRenewedBearerLocked(job);
-        self.bump();
     }
 
     /// Later fetches send the token a refused fetch renewed to, unless the

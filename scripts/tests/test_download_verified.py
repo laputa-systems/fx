@@ -45,7 +45,6 @@ TLA_PIN_READERS = {
     "tests/tla/drivers/mcp_call/lib.ts",
     "tests/tla/drivers/transcript_window/lib.ts",
     "tests/tla/README.md",
-    "tests/tla/sdk/check.sh",
     "tests/tla/session_manager/check.sh",
 }
 BENCH = REPO_ROOT / ".github" / "workflows" / "bench.yml"

@@ -17,7 +17,6 @@
     "core/shell_command": 8.6,
     "core/subagent": 15.9,
     "core/terminal": 11.6,
-    "core/upgrade": 6.1,
     "core/workspace": 499.8,
     "gateway/client": 19.0,
     "main": 12.0,

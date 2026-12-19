@@ -9,7 +9,6 @@
 //! controls, so test builds and the libfx artifacts leave them out.
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const hold_marker = @import("../shared/hold_marker.zig");
 
@@ -17,7 +16,7 @@ const max_hold_ms = 60_000;
 
 /// Called by a turn's start capture before it captures.
 pub fn holdStartCapture() void {
-    if (comptime build_options.libfx or builtin.is_test) return;
+    if (comptime builtin.is_test) return;
     const held = io_mod.getenvAbsolutePath("FX_TEST_WORKSPACE_CAPTURE_START_HELD") orelse return;
     const release = io_mod.getenvAbsolutePath("FX_TEST_WORKSPACE_CAPTURE_START_RELEASE") orelse return;
     // A marker that cannot be written skips the hold; the test that set the

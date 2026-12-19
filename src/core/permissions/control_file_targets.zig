@@ -40,8 +40,6 @@ pub const authority_keys = [_][]const u8{
     "credential_source",
     "sandbox_team",
     "sandbox_project",
-    "auto_upgrade",
-    "update_channel",
 };
 
 /// The files in fx's folder (`~/.fx`, or `$FX_HOME`) that every change to needs the person.
@@ -530,12 +528,12 @@ test "a settings change needs the person only when it changes an authority key" 
     ));
 }
 
-test "a settings change to where fx copies the repository, which credential it sends, or which build it installs needs the person" {
+test "a settings change to where fx copies the repository, or which credential it sends needs the person" {
     const alloc = std.testing.allocator;
     const base =
         \\{"theme":"dark","workspaces":{"/w":{"effort":"low"}}}
     ;
-    for ([_][]const u8{ "sandbox_team", "sandbox_project", "credential_source", "auto_upgrade", "update_channel" }) |key| {
+    for ([_][]const u8{ "sandbox_team", "sandbox_project", "credential_source" }) |key| {
         var top_buffer: [256]u8 = undefined;
         var top: std.Io.Writer = .fixed(&top_buffer);
         try top.print("{{\"theme\":\"dark\",\"{s}\":\"x\",\"workspaces\":{{\"/w\":{{\"effort\":\"low\"}}}}}}", .{key});

@@ -3,7 +3,6 @@ const fleet_profile = @import("../config/fleet_profile.zig");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
-const stored_login_testing = @import("../auth/stored_login_testing.zig");
 const credentials = @import("../auth/credentials.zig");
 const secret = @import("../auth/secret.zig");
 const collections = @import("../shared/collections.zig");
@@ -21,17 +20,8 @@ const list_window = @import("../shared/list_window.zig");
 const fuzzy_match = @import("../shared/fuzzy_match.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
-const test_builtin_gateway = if (@import("builtin").is_test)
-    @import("../../builtins/gateway.zig")
-else
-    struct {};
-const test_gateway_client = if (@import("builtin").is_test)
-    @import("../../gateway/client.zig")
-else
-    struct {};
 
 const Allocator = std.mem.Allocator;
-const e2e_gateway_models_url_env = "FX_TEST_GATEWAY_MODELS_URL";
 
 /// What asked for a catalog load. Every trigger is user activity, so an idle
 /// session never polls the models endpoint.
@@ -1696,31 +1686,6 @@ fn modelProvider(model: []const u8) []const u8 {
     return model[0..slash];
 }
 
-const TestEnv = struct {
-    alloc: Allocator,
-    map: std.process.Environ.Map,
-
-    fn install(alloc: Allocator, models_url: []const u8) !*TestEnv {
-        const self = try alloc.create(TestEnv);
-        errdefer alloc.destroy(self);
-        self.* = .{
-            .alloc = alloc,
-            .map = std.process.Environ.Map.init(alloc),
-        };
-        errdefer self.map.deinit();
-        try self.map.put(e2e_gateway_models_url_env, models_url);
-        io_mod.setEnvironMap(&self.map);
-        return self;
-    }
-
-    fn deinit(self: *TestEnv) void {
-        io_mod.resetEnvironForTest();
-        self.map.deinit();
-        const alloc = self.alloc;
-        alloc.destroy(self);
-    }
-};
-
 fn waitForFetchToSettle(runtime: *Runtime) !void {
     var remaining_ms: u64 = 5000;
     while (fetchInFlight(runtime) and remaining_ms > 0) : (remaining_ms -= 1) {
@@ -1742,13 +1707,6 @@ fn fetchInFlight(runtime: *Runtime) bool {
     runtime.mutex.lockUncancelable(io_mod.getIo());
     defer runtime.mutex.unlock(io_mod.getIo());
     return runtime.fetch_in_flight;
-}
-
-fn modelIdListContains(ids: []const []u8, needle: []const u8) bool {
-    for (ids) |id| {
-        if (std.mem.eql(u8, id, needle)) return true;
-    }
-    return false;
 }
 
 fn authenticatedCatalogAccess(credential: []const u8, team_context: ?[]const u8) credentials.CatalogAccess {
@@ -2737,101 +2695,6 @@ test "open model menu keeps its provider tab and selection when a revalidated ca
     try std.testing.expectEqual(@as(usize, 0), runtime.menu.window_start);
 }
 
-/// Lists `private/model` only for `accepted`, and `public/model` without a
-/// token. When `rotate_to` is set, the first authenticated fetch finds the
-/// login renewed by another fx process: the store gets that token, and the
-/// provider rejects the one sent.
-const SharedLoginCatalog = struct {
-    home: *stored_login_testing.StoredLoginHome,
-    accepted: []const u8,
-    rotate_to: ?[]const u8 = null,
-    sent: [3][32]u8 = undefined,
-    sent_len: [3]usize = .{ 0, 0, 0 },
-    calls: usize = 0,
-
-    fn fetch(raw: ?*anyopaque, alloc: Allocator, input: model_catalog.FetchInput) Allocator.Error!model_catalog.ProviderResult {
-        const self: *SharedLoginCatalog = @ptrCast(@alignCast(raw.?));
-        const token = input.access.authorizationCredential() orelse "";
-        std.debug.assert(self.calls < self.sent.len and token.len <= self.sent[0].len);
-        @memcpy(self.sent[self.calls][0..token.len], token);
-        self.sent_len[self.calls] = token.len;
-        self.calls += 1;
-        if (token.len == 0) return .{ .catalog = try testCatalog(alloc, "public/model") };
-        if (self.calls == 1) if (self.rotate_to) |rotated| self.home.store(rotated, "team-a", stored_login_testing.far_future_ms) catch unreachable;
-        if (std.mem.eql(u8, token, self.accepted)) return .{ .catalog = try testCatalog(alloc, "private/model") };
-        return .{ .failure = model_catalog.failureForHttpStatus(.unauthorized) };
-    }
-
-    fn provider(self: *SharedLoginCatalog) model_catalog.Provider {
-        return .{ .context = self, .fetch_fn = fetch };
-    }
-
-    fn sentToken(self: *const SharedLoginCatalog, index: usize) []const u8 {
-        return self.sent[index][0..self.sent_len[index]];
-    }
-};
-
-test "model cache fetches with the stored token of a shared sign-in and never refreshes it" {
-    const alloc = std.testing.allocator;
-    var home: stored_login_testing.StoredLoginHome = undefined;
-    try home.install(alloc);
-    defer home.deinit();
-    const access = credentials.catalogAccessForCredential(.fx_login, "launch-token", "team-a");
-    const sign_in: auth_runtime.SharedSignIn = .{ .source = .fx_login, .team = "team-a" };
-
-    // Another fx process refreshed the login after this one read it.
-    {
-        try home.store("other-fx-token", "team-a", stored_login_testing.far_future_ms);
-        var runtime = Runtime.init(alloc, "/v1/models");
-        defer runtime.deinit();
-        var catalog = SharedLoginCatalog{ .home = &home, .accepted = "other-fx-token" };
-        runtime.startWarmupWithSharedSignIn(catalog.provider(), access, .activity, sign_in);
-        try waitForWarmup(&runtime);
-        try std.testing.expectEqual(@as(usize, 1), catalog.calls);
-        try std.testing.expectEqualStrings("other-fx-token", catalog.sentToken(0));
-        try std.testing.expect(!runtime.outcome.loaded.?.anonymous_fallback_used);
-    }
-    // ...or between the read and the fetch: one more fetch with its token.
-    {
-        try home.store("read-token", "team-a", stored_login_testing.far_future_ms);
-        var runtime = Runtime.init(alloc, "/v1/models");
-        defer runtime.deinit();
-        var catalog = SharedLoginCatalog{ .home = &home, .accepted = "rotated-token", .rotate_to = "rotated-token" };
-        runtime.startWarmupWithSharedSignIn(catalog.provider(), access, .activity, sign_in);
-        try waitForWarmup(&runtime);
-        try std.testing.expectEqual(@as(usize, 2), catalog.calls);
-        try std.testing.expectEqualStrings("read-token", catalog.sentToken(0));
-        try std.testing.expectEqualStrings("rotated-token", catalog.sentToken(1));
-        try std.testing.expect(!runtime.outcome.loaded.?.anonymous_fallback_used);
-    }
-    // The store still holds the rejected token: the public list, with no
-    // refresh and no second authenticated fetch.
-    {
-        try home.store("revoked-token", "team-a", stored_login_testing.far_future_ms);
-        var runtime = Runtime.init(alloc, "/v1/models");
-        defer runtime.deinit();
-        var catalog = SharedLoginCatalog{ .home = &home, .accepted = "never" };
-        runtime.startWarmupWithSharedSignIn(catalog.provider(), access, .activity, sign_in);
-        try waitForWarmup(&runtime);
-        try std.testing.expectEqual(@as(usize, 2), catalog.calls);
-        try std.testing.expectEqualStrings("revoked-token", catalog.sentToken(0));
-        try std.testing.expectEqualStrings("", catalog.sentToken(1));
-        try std.testing.expect(runtime.outcome.loaded.?.anonymous_fallback_used);
-    }
-    // Another team's sign-in is kept beside this team's login, which the
-    // fetch still reads: the other team's token is never sent.
-    {
-        try home.store("team-b-token", "team-b", stored_login_testing.far_future_ms);
-        var runtime = Runtime.init(alloc, "/v1/models");
-        defer runtime.deinit();
-        var catalog = SharedLoginCatalog{ .home = &home, .accepted = "revoked-token" };
-        runtime.startWarmupWithSharedSignIn(catalog.provider(), access, .activity, sign_in);
-        try waitForWarmup(&runtime);
-        try std.testing.expectEqual(@as(usize, 1), catalog.calls);
-        try std.testing.expectEqualStrings("revoked-token", catalog.sentToken(0));
-    }
-}
-
 test "model cache projects anonymous fallback provenance for 401 and 403" {
     for ([_]std.http.Status{ .unauthorized, .forbidden }) |status| {
         var runtime = Runtime.init(std.testing.allocator, "/v1/models");
@@ -3167,68 +3030,6 @@ fn runRepeatedAuthChangeCycle(iteration: usize) !void {
 
 test "model cache repeated auth changes drop stale loads before publication" {
     for (0..128) |iteration| try runRepeatedAuthChangeCycle(iteration);
-}
-
-test "model cache warmup publishes a snapshot and filtered completion" {
-    var fixture = try test_gateway_client.TestModelCatalogFixture.initPrivate();
-    defer fixture.deinit();
-    try fixture.start();
-    try std.testing.expect(fixture.waitForAcceptStart(5000));
-
-    const models_url = try std.testing.allocator.print(
-        "http://127.0.0.1:{d}/v1/models",
-        .{fixture.port()},
-    );
-    defer std.testing.allocator.free(models_url);
-    const env = try TestEnv.install(std.testing.allocator, models_url);
-    defer env.deinit();
-
-    var runtime = Runtime.init(std.testing.allocator, "/v1/models");
-    defer runtime.deinit();
-    runtime.startWarmup(test_builtin_gateway.model_catalog_provider, authenticatedCatalogAccess("test-key", "team_123"), .activity);
-    try waitForWarmup(&runtime);
-
-    const provenance = runtime.outcome.loaded.?;
-    try std.testing.expectEqual(model_catalog.AccessLevel.authenticated, provenance.access.level);
-    try std.testing.expectEqual(credentials.Source.ai_gateway_api_key, provenance.access.source.?);
-    try std.testing.expect(!provenance.access.private_models_may_be_hidden);
-    try std.testing.expect(!provenance.anonymous_fallback_used);
-    try std.testing.expect(provenance.fallback_failure == null);
-    try std.testing.expect(runtime.outcome.last_failure == null);
-
-    var snapshot = (try runtime.snapshotCachedModelIds(std.testing.allocator)).?;
-    defer collections.freeStringList(std.testing.allocator, &snapshot);
-    try std.testing.expectEqual(@as(usize, 4), snapshot.items.len);
-    try std.testing.expectEqualStrings("openai/gpt-5", snapshot.items[0]);
-    try std.testing.expectEqualStrings("anthropic/claude-opus-4", snapshot.items[1]);
-    try std.testing.expect(modelIdListContains(snapshot.items, "anthropic/claude-sonnet-4"));
-    try std.testing.expect(modelIdListContains(snapshot.items, "private/blue-hornbill"));
-
-    const metadata = runtime.metadataForModel("openai/gpt-5").?;
-    try std.testing.expect(metadata.supports_tool_use);
-    try std.testing.expect(metadata.supports_reasoning);
-    try std.testing.expect(metadata.supports_vision);
-    try std.testing.expect(metadata.supports_file_input);
-    try std.testing.expect(metadata.supports_web_search);
-    try std.testing.expect(metadata.supports_explicit_caching);
-    try std.testing.expect(metadata.supports_implicit_caching);
-    try std.testing.expectEqual(@as(?u32, 256_000), metadata.context_window);
-    try std.testing.expectEqual(@as(?u32, 32_000), metadata.max_output_tokens);
-
-    var completions: [2][]const u8 = undefined;
-    const count = runtime.modelCompletions("OPUS", completions[0..]);
-    try std.testing.expectEqual(@as(usize, 1), count);
-    try std.testing.expectEqualStrings("anthropic/claude-opus-4", completions[0]);
-
-    var private_completions: [1][]const u8 = undefined;
-    const private_count = runtime.modelCompletions("blue", private_completions[0..]);
-    try std.testing.expectEqual(@as(usize, 1), private_count);
-    try std.testing.expectEqualStrings("private/blue-hornbill", private_completions[0]);
-    try std.testing.expectEqualStrings("private/blue-hornbill", runtime.catalogModelCompletion("private/blue-hornbill").?);
-    try std.testing.expect(runtime.catalogModelCompletion("private/blue") == null);
-
-    try std.testing.expectEqualStrings("team_123", fixture.capturedHeaderValue(test_gateway_client.vercel_ai_gateway_team_header).?);
-    if (fixture.failure()) |err| return err;
 }
 
 test "model menu shows Ultrafast only on an openai/ Gateway model" {
@@ -3577,47 +3378,6 @@ test "model menu snapshot construction cleans every allocation failure" {
     }
 }
 
-test "model cache completion hydrates an open menu and reports once" {
-    var fixture = try test_gateway_client.TestModelCatalogFixture.initPrivate();
-    defer fixture.deinit();
-    try fixture.start();
-    try std.testing.expect(fixture.waitForAcceptStart(5000));
-
-    const models_url = try std.testing.allocator.print(
-        "http://127.0.0.1:{d}/v1/models",
-        .{fixture.port()},
-    );
-    defer std.testing.allocator.free(models_url);
-    const env = try TestEnv.install(std.testing.allocator, models_url);
-    defer env.deinit();
-
-    var runtime = Runtime.init(std.testing.allocator, "/v1/models");
-    defer runtime.deinit();
-    runtime.startWarmup(test_builtin_gateway.model_catalog_provider, authenticatedCatalogAccess("test-key", "team_123"), .activity);
-    try runtime.openMenu();
-    try std.testing.expectEqual(ModelMenuLoadState.loading, runtime.menu.load_state);
-
-    var changed = false;
-    var remaining_ms: u64 = 5000;
-    while (!changed and remaining_ms > 0) : (remaining_ms -= 1) {
-        changed = try runtime.pollLoadTransition("");
-        if (!changed) io_mod.sleep(std.time.ns_per_ms);
-    }
-    try std.testing.expect(changed);
-    try std.testing.expectEqual(ModelMenuLoadState.ready, runtime.menu.load_state);
-    try std.testing.expectEqual(model_catalog.AccessLevel.authenticated, runtime.menu.catalog_state.access_level.?);
-    try std.testing.expect(runtime.menu.catalog_state.public_only_reason == null);
-    try std.testing.expect(!runtime.menu.catalog_state.private_models_hidden);
-    try std.testing.expect(runtime.menu.catalog_state.failure == null);
-    try std.testing.expectEqual(@as(usize, 4), runtime.menu.items.items.len);
-    try std.testing.expect(!(try runtime.pollLoadTransition("")));
-
-    runtime.reset();
-    try std.testing.expect(!runtime.menu.active);
-    try std.testing.expectEqual(ModelCacheState.idle, runtime.state);
-    if (fixture.failure()) |err| return err;
-}
-
 test "provider changes discard public catalog fallback without changing ordinary reset" {
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc, "/v1/models");
@@ -3641,62 +3401,6 @@ test "provider changes discard public catalog fallback without changing ordinary
     try std.testing.expectEqual(@as(usize, 0), runtime.catalog.items.len);
     try std.testing.expect(runtime.outcome.loaded == null);
     try std.testing.expectEqual(ModelCacheState.idle, runtime.state);
-}
-
-test "model cache reset replaces ready public catalog with team catalog" {
-    var runtime = Runtime.init(std.testing.allocator, "/v1/models");
-    defer runtime.deinit();
-
-    {
-        var fixture = try test_gateway_client.TestModelCatalogFixture.init();
-        defer fixture.deinit();
-        try fixture.start();
-        try std.testing.expect(fixture.waitForAcceptStart(5000));
-
-        const models_url = try std.testing.allocator.print(
-            "http://127.0.0.1:{d}/v1/models",
-            .{fixture.port()},
-        );
-        defer std.testing.allocator.free(models_url);
-        const env = try TestEnv.install(std.testing.allocator, models_url);
-        defer env.deinit();
-
-        runtime.startWarmup(test_builtin_gateway.model_catalog_provider, .{ .public_only = .no_credential }, .activity);
-        try waitForWarmup(&runtime);
-
-        var snapshot = (try runtime.snapshotCachedModelIds(std.testing.allocator)).?;
-        defer collections.freeStringList(std.testing.allocator, &snapshot);
-        try std.testing.expect(!modelIdListContains(snapshot.items, "private/blue-hornbill"));
-        try std.testing.expect(fixture.capturedHeaderValue("authorization") == null);
-        try std.testing.expect(fixture.capturedHeaderValue(test_gateway_client.vercel_ai_gateway_team_header) == null);
-        if (fixture.failure()) |err| return err;
-    }
-
-    runtime.reset();
-
-    {
-        var fixture = try test_gateway_client.TestModelCatalogFixture.initPrivate();
-        defer fixture.deinit();
-        try fixture.start();
-        try std.testing.expect(fixture.waitForAcceptStart(5000));
-
-        const models_url = try std.testing.allocator.print(
-            "http://127.0.0.1:{d}/v1/models",
-            .{fixture.port()},
-        );
-        defer std.testing.allocator.free(models_url);
-        const env = try TestEnv.install(std.testing.allocator, models_url);
-        defer env.deinit();
-
-        runtime.startWarmup(test_builtin_gateway.model_catalog_provider, authenticatedCatalogAccess("team-key", "team_123"), .activity);
-        try waitForWarmup(&runtime);
-
-        var snapshot = (try runtime.snapshotCachedModelIds(std.testing.allocator)).?;
-        defer collections.freeStringList(std.testing.allocator, &snapshot);
-        try std.testing.expect(modelIdListContains(snapshot.items, "private/blue-hornbill"));
-        try std.testing.expectEqualStrings("team_123", fixture.capturedHeaderValue(test_gateway_client.vercel_ai_gateway_team_header).?);
-        if (fixture.failure()) |err| return err;
-    }
 }
 
 test "model cache request resolution distinguishes readiness miss failure idle and cancellation" {

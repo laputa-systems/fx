@@ -18,7 +18,6 @@
 //! build without it does nothing at all.
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const end_test_controls = @import("end_test_controls.zig");
 const hold_marker = @import("../shared/hold_marker.zig");
@@ -36,7 +35,6 @@ pub var test_defer: if (builtin.is_test) ?*const fn (child_id: []const u8) bool 
 /// Whether the main loop leaves the waiting reports where they are this pass.
 /// `child_id` names the child of the first report waiting.
 pub fn deferred(child_id: []const u8) bool {
-    if (comptime build_options.libfx) return false;
     if (builtin.is_test) {
         const hook = test_defer orelse return false;
         return hook(child_id);

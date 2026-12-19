@@ -13,7 +13,6 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const config_runtime = @import("config_runtime.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
@@ -53,7 +52,6 @@ var test_answers: [experiment_count]bool = @splat(true);
 pub fn on(experiment: Experiment) bool {
     if (builtin.is_test) return test_answers[@backingInt(experiment)];
     // libfx has no profile, so nothing turns an experiment on there.
-    if (comptime build_options.libfx) return false;
     const slot = &answers[@backingInt(experiment)];
     switch (slot.load(.acquire)) {
         .on => return true,

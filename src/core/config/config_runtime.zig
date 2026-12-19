@@ -1,21 +1,17 @@
 const std = @import("std");
-const build_options = @import("build_options");
 const agent_steps = @import("agent_steps.zig");
 const auto_compact_percent = @import("auto_compact_percent.zig");
-const command_auth = if (build_options.libfx) struct {} else @import("../auth/command_auth.zig");
-const mods = if (build_options.libfx) struct {} else @import("../mods/mods.zig");
+const command_auth = @import("../auth/command_auth.zig");
+const mods = @import("../mods/mods.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const child_env = @import("../child_env/child_env.zig");
 const error_words = @import("../shared/error_words.zig");
 const experiments = @import("experiments.zig");
 const io_mod = @import("../shared/io.zig");
-const host_target = @import("../hosts/target.zig");
-const net_proxy = if (build_options.libfx) struct {} else @import("../shared/net_proxy.zig");
-const gateway_base_url = @import("../shared/gateway_base_url.zig");
+const net_proxy = @import("../shared/net_proxy.zig");
 const fleet_profile = @import("fleet_profile.zig");
 const provider_order = @import("../shared/provider_order.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
-const provider_catalog = @import("../auth/provider_catalog.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const tool_result_limits = @import("../tooling/tool_result_limits.zig");
@@ -26,10 +22,8 @@ const settings_store = @import("settings_store.zig");
 const settings_keys = @import("settings_keys.zig");
 const project_config = @import("../mcp/project_config.zig");
 const model_provider = @import("model_provider.zig");
-const google_gemini_models = @import("../../gateway/google_gemini_models.zig");
 const model_preferences = @import("model_preferences.zig");
 const configured_provider = @import("configured_provider.zig");
-const update_target = @import("../upgrade/update_target.zig");
 pub const context_limits = @import("context_limits.zig");
 const fast_talker = @import("fast_talker.zig");
 pub const tool_placement = @import("tool_placement.zig");
@@ -95,10 +89,8 @@ pub const Settings = struct {
     provider_strict: ?bool = null,
     slash_menu_categories: ?bool = null,
     collapse_tool_calls: ?bool = null,
-    auto_upgrade: ?bool = null,
     /// Whether fx adds its resume command to Rex. Profile-only.
     rex_resume_rule: ?bool = null,
-    update_channel: ?update_target.Channel = null,
     theme: ?[]const u8 = null,
     prompt_history_enabled: ?bool = null,
     experimental_hooks: ?bool = null,
@@ -593,86 +585,51 @@ pub const ModelSelectionError = error{
 };
 
 /// Chooses the provider and the model it persists as its preference. A saved
-/// model wins. Gateway falls back to `default_model`, and Google to its fixed
-/// default; `run_model` (--model or FX_MODEL) wins over the Google default for
-/// this run. Codex, Grok, and custom connections have no default and accept
-/// `run_model` only. The result borrows from its arguments.
+/// model wins; `run_model` (--model or FX_MODEL) is taken when none is saved.
+/// The result borrows from its arguments.
 pub fn selectProviderModel(
     default_model: []const u8,
     settings: *const Settings,
     provider_override: ?model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError!model_provider.ProviderSelection {
-    const provider = provider_override orelse settings.provider orelse blk: {
-        if (comptime fleet_profile.enabled) return error.FleetProviderUnavailable;
-        break :blk .gateway;
-    };
-    if (comptime fleet_profile.enabled) {
-        if (provider != .configured) return error.FleetProviderUnavailable;
-    }
+    const provider = provider_override orelse settings.provider orelse return error.FleetProviderUnavailable;
     return .{ .provider = provider, .model = try settingsModelFor(default_model, &settings.models, provider, run_model) };
 }
 
 /// The model a run on `provider` takes from `models`, the settings' model
-/// for each provider: its entry, else fx's own default for it (`default_model`
-/// for AI Gateway), else `run_model` for a provider with no default of fx's
-/// own, else the not-selected error that names the provider. A new run
-/// (`selectProviderModel`) and the resume of a session that saved no model
-/// (`model_provider.no_model`) both choose with it, so a session keeps its
-/// provider and takes the model a new run would for it.
+/// for each provider: its entry, else `run_model`, else the not-selected error.
+/// A new run (`selectProviderModel`) and the resume of a session that saved no
+/// model (`model_provider.no_model`) both choose with it.
 pub fn settingsModelFor(
     default_model: []const u8,
     models: *const model_preferences.Preferences,
     provider: model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError![]const u8 {
-    if (comptime fleet_profile.enabled) {
-        if (provider != .configured) return error.FleetProviderUnavailable;
-    }
-    return models.get(provider) orelse switch (provider) {
-        .gateway => default_model,
-        .google => run_model orelse google_gemini_models.default_model,
-        .codex, .grok, .configured => run_model orelse return modelNotSelectedError(provider).?,
+    return switch (provider) {
+        .gateway => models.get(provider) orelse run_model orelse default_model,
+        .configured => models.get(provider) orelse run_model orelse error.ConfiguredModelNotSelected,
+        .codex, .grok, .google => error.FleetProviderUnavailable,
     };
 }
 
-test "a run's model for a provider is its settings entry, else fx's default for it, else the run's, else the not-selected error" {
+test "a run's model for a configured connection is its settings entry, else the run's, else the not-selected error" {
     const alloc = std.testing.allocator;
     var models: model_preferences.Preferences = .{};
     defer models.deinit(alloc);
-    // fx's own default for a provider that has one, before the run's model.
-    try std.testing.expectEqualStrings("gateway/default", try settingsModelFor("gateway/default", &models, .gateway, "run/model"));
-    try std.testing.expectEqualStrings(google_gemini_models.default_model, try settingsModelFor("gateway/default", &models, .google, null));
-    // A provider with no default of fx's own takes the run's model, or none.
-    try std.testing.expectEqualStrings("run/model", try settingsModelFor("gateway/default", &models, .codex, "run/model"));
-    try std.testing.expectError(error.CodexModelNotSelected, settingsModelFor("gateway/default", &models, .codex, null));
-    try std.testing.expectError(error.SecondaryModelNotSelected, settingsModelFor("gateway/default", &models, .grok, null));
-    // The settings' entry wins over both.
-    try models.putCopy(alloc, .gateway, "settings/gateway");
-    try models.putCopy(alloc, .codex, "settings-codex");
-    try std.testing.expectEqualStrings("settings/gateway", try settingsModelFor("gateway/default", &models, .gateway, "run/model"));
-    try std.testing.expectEqualStrings("settings-codex", try settingsModelFor("gateway/default", &models, .codex, "run/model"));
-}
-
-/// Why a run on `provider` has no model when nothing names one, or null when
-/// fx has a model of its own for it (`model_provider.hasDefaultModel`).
-fn modelNotSelectedError(provider: model_provider.ProviderId) ?ModelSelectionError {
-    if (comptime fleet_profile.enabled) {
-        if (provider != .configured) return error.FleetProviderUnavailable;
-    }
-    if (model_provider.hasDefaultModel(provider)) return null;
-    return switch (provider) {
-        .codex => error.CodexModelNotSelected,
-        .grok => error.SecondaryModelNotSelected,
-        .gateway, .google, .configured => error.ConfiguredModelNotSelected,
-    };
+    const omlx = model_provider.parse("omlx").?;
+    try std.testing.expectEqualStrings("run/model", try settingsModelFor("unused", &models, omlx, "run/model"));
+    try std.testing.expectError(error.ConfiguredModelNotSelected, settingsModelFor("unused", &models, omlx, null));
+    try models.putCopy(alloc, omlx, "settings/omlx");
+    try std.testing.expectEqualStrings("settings/omlx", try settingsModelFor("unused", &models, omlx, "run/model"));
 }
 
 /// What fx says about a provider name that isn't built in and isn't defined
 /// under "providers". `fx provider` and `fx ask --provider` both print it.
 pub fn unknownProviderMessage(alloc: Allocator, name: []const u8) ![]u8 {
     return alloc.print(
-        "unknown provider {s}; expected " ++ provider_catalog.provider_name_list ++ ", or a name under \"providers\" in {s} or an installed mod",
+        "unknown provider {s}; expected a name under \"providers\" in {s} or an installed mod",
         .{ name, profile_paths.displayText("~/.fx/settings.json") },
     );
 }
@@ -689,18 +646,9 @@ pub fn connectionAuthHome(alloc: Allocator, definition: ?*const configured_provi
 /// User-facing guidance for a `ModelSelectionError`, or null for any other error.
 pub fn modelNotSelectedMessage(err: anyerror) ?[]const u8 {
     const for_this_run = "or set a model for this run with --model or FX_MODEL";
-    if (comptime fleet_profile.enabled) {
-        return switch (err) {
-            error.ConfiguredModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
-            error.FleetProviderUnavailable => "this build profile admits only configured opencode-go, openrouter, and omlx connections; set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json",
-            else => "no model is selected for this provider; run fx provider to choose one, " ++ for_this_run,
-        };
-    }
     return switch (err) {
-        error.CodexModelNotSelected => "no Codex model is selected; run `fx provider codex` to choose one, " ++ for_this_run,
-        error.SecondaryModelNotSelected => "no Grok model is selected; run `fx provider grok` to choose one, " ++ for_this_run,
-        error.ConfiguredModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
-        error.FleetProviderUnavailable => "this build profile admits only configured opencode-go, openrouter, and omlx connections; set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json",
+        error.ConfiguredModelNotSelected, error.CodexModelNotSelected, error.SecondaryModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
+        error.FleetProviderUnavailable => "fx runs gateway and the configured opencode-go, openrouter, and omlx connections; set \"provider\" in ~/.fx/settings.json, and define a configured connection under \"providers\"",
         else => null,
     };
 }
@@ -721,13 +669,7 @@ fn resolve_provider_selection(settings: *Settings, default_provider: DefaultProv
         settings.provider = model_provider.parse(raw) orelse return error.InvalidProviderValue;
     }
     if (settings.provider) |provider| {
-        if (comptime fleet_profile.enabled) {
-            if (provider != .configured) return error.FleetProviderUnavailable;
-        }
         settings.provider = try provider.bind(settings.providers orelse .{});
-    }
-    if (comptime fleet_profile.enabled) {
-        if (settings.provider) |provider| if (provider != .configured) return error.FleetProviderUnavailable;
     }
 }
 
@@ -755,7 +697,6 @@ pub fn loadConfiguredProviders(alloc: Allocator) !configured_provider.Registry {
             try settings_reg.?.requireFleetApproved();
         }
     }
-    if (comptime build_options.libfx) return settings_reg orelse .{};
     const mods_root = try modsDirFromPaths(alloc, paths);
     defer if (mods_root) |path| alloc.free(path);
     const merged = (try mergeProfileAndModProviders(alloc, settings_reg, mods_root, null)) orelse configured_provider.Registry{};
@@ -785,7 +726,6 @@ fn mergeProfileAndModProviders(
     mods_root_path: ?[]const u8,
     diagnostics: ?*std.ArrayList(ConfigDiagnostic),
 ) !?configured_provider.Registry {
-    if (comptime build_options.libfx) return settings_providers;
     var settings_reg = settings_providers;
     errdefer if (settings_reg) |*reg| reg.deinit(alloc);
 
@@ -982,15 +922,13 @@ pub fn switchConnectionNotice(err: anyerror) ?[]const u8 {
 /// settings again, so call it only on a failure. Caller owns the message.
 pub fn configuredProviderMessage(alloc: Allocator, err: anyerror) Allocator.Error!?[]u8 {
     if (sessionConnectionNotice(err)) |notice| return try alloc.dupe(u8, notice);
-    if (comptime fleet_profile.enabled) {
-        switch (err) {
-            error.FleetProviderUnavailable,
-            error.FleetConnectionNotApproved,
-            error.FleetProtocolNotApproved,
-            error.FleetEndpointNotApproved,
-            => if (configured_provider.failure_advice(err)) |advice| return try alloc.dupe(u8, advice),
-            else => {},
-        }
+    switch (err) {
+        error.FleetProviderUnavailable,
+        error.FleetConnectionNotApproved,
+        error.FleetProtocolNotApproved,
+        error.FleetEndpointNotApproved,
+        => if (configured_provider.failure_advice(err)) |advice| return try alloc.dupe(u8, advice),
+        else => {},
     }
     if (configured_provider.failure_advice(err)) |advice| {
         var at: configured_provider.FailurePath = .{};
@@ -1005,7 +943,6 @@ pub fn configuredProviderMessage(alloc: Allocator, err: anyerror) Allocator.Erro
         return try alloc.dupe(u8, "fx hit its custom-connection limit; restart fx to clear older connections");
     }
     if (err == error.ConfiguredCommandAuthFailed) {
-        if (comptime build_options.libfx) return null;
         return commandAuthFailureMessage(alloc);
     }
     return null;
@@ -1447,7 +1384,7 @@ pub fn loadMergedSettingsDetailedFor(
 
     if (user_root) |parsed| try appendOlderToolPlacementNote(alloc, &diagnostics, parsed.value, workspace_root);
 
-    if (comptime !build_options.libfx) {
+    {
         const mods_root = if (home_dir) |home| try profile_paths.modsDir(alloc, home) else null;
         defer if (mods_root) |path| alloc.free(path);
         settings.providers = try mergeProfileAndModProviders(alloc, settings.providers, mods_root, &diagnostics);
@@ -1495,17 +1432,9 @@ pub fn loadMergedSettingsDetailedFor(
     while (refused_overrides.next()) |override| {
         try diagnostics.append(alloc, .{ .layer = .user, .cause = refusedCause(override) });
     }
-    if (comptime !build_options.libfx) {
-        if (try net_proxy.ignoredProxyNote(alloc, io_mod.getenv)) |text| {
-            errdefer alloc.free(text);
-            try diagnostics.append(alloc, .{ .layer = .user, .cause = .unsupported_proxy, .message = text });
-        }
-        if (comptime !fleet_profile.enabled) {
-            if (try refusedGatewayBaseUrlWarning(alloc)) |text| {
-                errdefer alloc.free(text);
-                try diagnostics.append(alloc, .{ .layer = .user, .cause = .refused_gateway_base_url, .message = text });
-            }
-        }
+    if (try net_proxy.ignoredProxyNote(alloc, io_mod.getenv)) |text| {
+        errdefer alloc.free(text);
+        try diagnostics.append(alloc, .{ .layer = .user, .cause = .unsupported_proxy, .message = text });
     }
 
     return .{
@@ -1520,15 +1449,6 @@ pub fn loadMergedSettingsDetailedFor(
         .prompt_history_store_allowed = prompt_history_store_allowed,
         .additional_directories = additional_directories,
         .additional_directory_sources = additional_directory_sources,
-    };
-}
-
-/// The startup warning for a refused `FX_GATEWAY_BASE_URL`, or null when the variable is unset or accepted.
-fn refusedGatewayBaseUrlWarning(alloc: Allocator) error{OutOfMemory}!?[]u8 {
-    const value = io_mod.getenv(gateway_base_url.env_name);
-    return switch (gateway_base_url.decide(value)) {
-        .refused => |refusal| try gateway_base_url.warningText(alloc, value.?, refusal),
-        .unset, .accepted => null,
     };
 }
 
@@ -1831,9 +1751,6 @@ fn mergeDetailedSettingsLayer(
                 },
             }
         }
-        if (incoming.providers) |providers| {
-            try appendProviderWarnings(alloc, state.diagnostics, diagnostic_layer, providers);
-        }
         if (incoming.takeShortcutProblem()) |key| {
             errdefer alloc.free(key);
             try state.diagnostics.append(alloc, .{
@@ -1857,9 +1774,6 @@ fn mergeDetailedSettingsLayer(
                 error.InvalidProviderRouting => return err,
             };
             if (salvaged) state.layer_uses.record(source, .routing_only);
-            if (salvaged) if (state.settings.providers) |providers| {
-                try appendProviderWarnings(alloc, state.diagnostics, diagnostic_layer, providers);
-            };
         }
         if (diagnostic_layer == .user and err == error.InvalidModelValue) state.prompt_history_store_allowed.* = false;
         try state.diagnostics.append(alloc, .{
@@ -1909,23 +1823,6 @@ fn appendOlderToolPlacementNote(
 /// on_demand. ...", as startup's note and `fx doctor` say it.
 fn writeOlderToolPlacementProblem(writer: *std.Io.Writer, entries: anytype) std.Io.Writer.Error!void {
     try writer.print("tool_placement uses older words: {f}. They work the same, and keep working", .{entries});
-}
-
-fn appendProviderWarnings(
-    alloc: Allocator,
-    diagnostics: *std.ArrayList(ConfigDiagnostic),
-    layer: ConfigLayer,
-    providers: configured_provider.Registry,
-) Allocator.Error!void {
-    for (providers.warnings) |warning| {
-        const owned = try alloc.dupe(u8, warning);
-        errdefer alloc.free(owned);
-        try diagnostics.append(alloc, .{
-            .layer = layer,
-            .cause = .reserved_provider_id,
-            .setting_key = owned,
-        });
-    }
 }
 
 fn diagnosticCauseForParseError(err: anyerror) ConfigDiagnosticCause {
@@ -1988,27 +1885,14 @@ pub fn valueAsRead(key: []const u8, raw: std.json.Value) ?std.json.Value {
     if (eql(u8, key, "first_call_tool_choice")) return .{ .string = (readFirstCallToolChoice(text) orelse return null).label() };
     if (eql(u8, key, "permission_mode")) return .{ .string = (parsePermissionMode(text) orelse return null).label() };
     if (eql(u8, key, "provider")) {
-        const provider = model_provider.parse(text) orelse return null;
-        // A configured provider is named as written.
-        return .{ .string = if (provider == .configured) text else builtinProviderLabel(provider) };
+        _ = model_provider.parse(text) orelse return null;
+        return .{ .string = text };
     }
-    if (eql(u8, key, "review_model")) {
-        const model = readReviewModel(text);
-        return if (model.len == 0) null else .{ .string = model };
-    }
-    if (eql(u8, key, "update_channel")) return .{ .string = (update_target.Channel.parse(text) orelse return null).label() };
     if (tool_placement.toolOfKey(key) != null) return .{ .string = fleet_profile.tagName(tool_placement.Placement.parse(text) orelse return null) };
     return raw;
 }
 
 const auto_effort: types.ReasoningEffort = .auto;
-
-fn builtinProviderLabel(provider: model_provider.ProviderId) []const u8 {
-    return switch (provider) {
-        .configured => unreachable,
-        else => provider.label(),
-    };
-}
 
 pub fn parsePermissionMode(raw: []const u8) ?types.PermissionMode {
     return types.PermissionMode.parse(raw);
@@ -2283,7 +2167,7 @@ fn loadMergedSettingsFromPathsFor(alloc: Allocator, paths: Paths, default_provid
         try mergeSettingsFile(&settings, alloc, paths.workspace_settings);
     }
 
-    if (comptime !build_options.libfx) {
+    {
         const mods_root = try modsDirFromPaths(alloc, paths);
         defer if (mods_root) |path| alloc.free(path);
         settings.providers = try mergeProfileAndModProviders(alloc, settings.providers, mods_root, null);
@@ -2410,7 +2294,7 @@ fn mergeStartupStatusSettings(target: *StartupStatusSettings, incoming: *Startup
 /// off. The merge drops them (`dropWorkspaceEntryUnread`, and the workspace
 /// parse leaves out `status_line.workspace`), so `fx config` names no
 /// workspace entry as their origin.
-const workspace_entry_unread_keys = [_][]const u8{ "update_channel", "status_line.workspace", "experimental.intercom" };
+const workspace_entry_unread_keys = [_][]const u8{ "status_line.workspace", "experimental.intercom" };
 
 /// Whether a profile's workspace entry sets `key`, as the merge reads it.
 fn workspaceEntrySets(key: []const u8) bool {
@@ -2421,7 +2305,6 @@ fn workspaceEntrySets(key: []const u8) bool {
 }
 
 fn dropWorkspaceEntryUnread(settings: *Settings) void {
-    settings.update_channel = null;
     settings.statusline_workspace = null;
     settings.experimental_intercom = null;
     settings.intercom_ignored = null;
@@ -2752,9 +2635,7 @@ fn parseSettingsValueForLayer(
         if (root.object.get("shortcuts")) |value| try parseShortcutsSetting(alloc, &settings, value);
         // libfx has no profile and never turns on live steering
         // (`experiments.on`), so it leaves the Fast Talker settings out.
-        if (!build_options.libfx) {
-            if (root.object.get(fast_talker.key)) |value| settings.fast_talker = try fast_talker.parse(alloc, value);
-        }
+        if (root.object.get(fast_talker.key)) |value| settings.fast_talker = try fast_talker.parse(alloc, value);
     }
     if (layer != .project) try parseProfileOnlyFields(
         &settings,
@@ -2809,21 +2690,7 @@ fn parseProfileOnlyFields(
             return error.InvalidProviderValue;
     }
 
-    if (comptime !fleet_profile.enabled) {
-        if (root.object.get("codex_model")) |model_value| {
-            if (model_value != .string) return error.InvalidCodexModelType;
-            settings_store.validateModel(model_value.string) catch return error.InvalidCodexModelValue;
-            try settings.models.putCopy(alloc, .codex, model_value.string);
-        }
-    }
 
-    if (comptime !fleet_profile.enabled) {
-        if (root.object.get("grok_model")) |model_value| {
-            if (model_value != .string) return error.InvalidSecondaryModelType;
-            settings_store.validateModel(model_value.string) catch return error.InvalidSecondaryModelValue;
-            try settings.models.putCopy(alloc, .grok, model_value.string);
-        }
-    }
 
     if (root.object.get("models")) |models_value| {
         if (models_value != .object) return error.InvalidModelType;
@@ -2947,22 +2814,9 @@ fn parseProfileOnlyFields(
         settings.message_background = value.bool;
     }
 
-    if (root.object.get("auto_upgrade")) |auto_upgrade_value| {
-        const value = auto_upgrade_value;
-        if (value != .bool) return error.InvalidAutoUpgradeType;
-        settings.auto_upgrade = value.bool;
-    }
-
     if (root.object.get("rex_resume_rule")) |value| {
         if (value != .bool) return error.InvalidRexResumeRuleType;
         settings.rex_resume_rule = value.bool;
-    }
-
-    if (root.object.get("update_channel")) |update_channel_value| {
-        const value = update_channel_value;
-        if (value != .string) return error.InvalidUpdateChannelType;
-        settings.update_channel = update_target.Channel.parse(value.string) orelse
-            return error.InvalidUpdateChannelValue;
     }
 
     if (root.object.get("theme")) |theme_value| {
@@ -3099,11 +2953,9 @@ fn parseProfileOnlyFields(
                 settings.experimental_respond_style_short = value.bool;
             }
             // The browser build has no monitor tool, so it reads no such setting.
-            if (comptime !host_target.is_wasm) {
-                if (experimental_value.object.get("monitor")) |value| {
-                    if (value != .bool) return error.InvalidExperimentalMonitorType;
-                    settings.experimental_monitor = value.bool;
-                }
+            if (experimental_value.object.get("monitor")) |value| {
+                if (value != .bool) return error.InvalidExperimentalMonitorType;
+                settings.experimental_monitor = value.bool;
             }
         }
     }
@@ -3332,9 +3184,7 @@ fn mergeSettings(target: *Settings, incoming: *Settings, alloc: Allocator) !void
     if (incoming.cache_warming) |value| target.cache_warming = value;
     if (incoming.rex_session_rename) |value| target.rex_session_rename = value;
     if (incoming.message_background) |value| target.message_background = value;
-    if (incoming.auto_upgrade) |value| target.auto_upgrade = value;
     if (incoming.rex_resume_rule) |value| target.rex_resume_rule = value;
-    if (incoming.update_channel) |value| target.update_channel = value;
     if (incoming.theme) |value| {
         if (target.theme) |old| alloc.free(old);
         target.theme = value;
@@ -3895,24 +3745,18 @@ test "max_agent_steps absence and explicit values resolve distinctly" {
 }
 
 test "provider settings keep independent provider models" {
+    const omlx = model_provider.parse("omlx").?;
+    const openrouter = model_provider.parse("openrouter").?;
+    const opencode_go = model_provider.parse("opencode-go").?;
     var settings = try parseSettingsJson(
         std.testing.allocator,
-        "{\"provider\":\"grok\",\"model\":\"gateway/model\",\"codex_model\":\"gpt-5.4-mini\",\"grok_model\":\"grok-4.20-0309-non-reasoning\"}",
+        "{\"provider\":\"openrouter\",\"models\":{\"omlx\":\"local-model\",\"openrouter\":\"zdr/model\",\"opencode-go\":\"go-model\"}}",
     );
     defer settings.deinit(std.testing.allocator);
-    try std.testing.expectEqual(model_provider.ProviderId.grok, settings.provider.?);
-    try std.testing.expectEqualStrings("gateway/model", settings.models.get(.gateway).?);
-    try std.testing.expectEqualStrings("gpt-5.4-mini", settings.models.get(.codex).?);
-    try std.testing.expectEqualStrings("grok-4.20-0309-non-reasoning", settings.models.get(.grok).?);
-
-    var current = try parseSettingsJson(
-        std.testing.allocator,
-        "{\"model\":\"legacy/gateway\",\"codex_model\":\"legacy-codex\",\"models\":{\"gateway\":\"current/gateway\",\"codex\":\"current-codex\",\"grok\":\"current-grok\"}}",
-    );
-    defer current.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("current/gateway", current.models.get(.gateway).?);
-    try std.testing.expectEqualStrings("current-codex", current.models.get(.codex).?);
-    try std.testing.expectEqualStrings("current-grok", current.models.get(.grok).?);
+    try std.testing.expect(settings.provider.?.eql(openrouter));
+    try std.testing.expectEqualStrings("local-model", settings.models.get(omlx).?);
+    try std.testing.expectEqualStrings("zdr/model", settings.models.get(openrouter).?);
+    try std.testing.expectEqualStrings("go-model", settings.models.get(opencode_go).?);
 }
 
 test "max_tool_result_bytes parses resolves and merges" {
@@ -4152,48 +3996,6 @@ test "invalid env_allow reports a specific diagnostic" {
     try std.testing.expect(found);
 }
 
-test "late reserved custom connection keeps loading sibling connections with a warning" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace_root);
-    try writeFixtureFile(
-        tmp.dir,
-        "home/.fx/settings.json",
-        \\{"effort":"high","providers":{"google":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"none"}},"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:11434/v1","auth":{"type":"none"}}}}
-        ,
-    );
-
-    var detailed = try loadMergedSettingsDetailedFromHome(alloc, home_root, workspace_root);
-    defer detailed.deinit(alloc);
-    try std.testing.expectEqualStrings("high", detailed.settings.effort.?.label());
-    const registry = detailed.settings.providers.?;
-    try std.testing.expectEqual(@as(usize, 1), registry.definitions.len);
-    try std.testing.expect(registry.get("local") != null);
-    try std.testing.expect(registry.get("google") == null);
-
-    var found = false;
-    for (detailed.diagnostics) |diagnostic| {
-        if (diagnostic.layer != .user or diagnostic.cause != .reserved_provider_id) continue;
-        found = true;
-        var buffer: [512]u8 = undefined;
-        var writer = std.Io.Writer.fixed(&buffer);
-        try writeDiagnosticLine(&writer, diagnostic);
-        try std.testing.expect(std.mem.find(
-            u8,
-            writer.buffered(),
-            "providers.google: google is now fx's own provider; rename this connection to keep using it",
-        ) != null);
-    }
-    try std.testing.expect(found);
-}
-
 test "collapse tool calls parses merges and rejects invalid types" {
     var absent = try parseSettingsJson(std.testing.allocator, "{}");
     defer absent.deinit(std.testing.allocator);
@@ -4377,15 +4179,11 @@ test "valueAsRead gives the value each reader takes from a layer's text, or null
         .{ .key = "first_call_tool_choice", .raw = .{ .string = " None\n" }, .read = "none" },
         .{ .key = "first_call_tool_choice", .raw = .{ .string = "sometimes" }, .read = null },
         .{ .key = "permission_mode", .raw = .{ .string = "yolo" }, .read = "full-access" },
-        .{ .key = "provider", .raw = .{ .string = "GATEWAY" }, .read = "gateway" },
+        .{ .key = "provider", .raw = .{ .string = "OMLX" }, .read = "OMLX" },
         .{ .key = "provider", .raw = .{ .string = "bad provider!" }, .read = null },
-        .{ .key = "review_model", .raw = .{ .string = "\topenai/gpt-5 " }, .read = "openai/gpt-5" },
-        .{ .key = "review_model", .raw = .{ .string = "  " }, .read = null },
-        .{ .key = "update_channel", .raw = .{ .string = "Dev" }, .read = "dev" },
         .{ .key = "tool_placement.shell", .raw = .{ .string = "Direct" }, .read = "always" },
         // Read as written.
         .{ .key = "theme", .raw = .{ .string = "Light" }, .read = "Light" },
-        .{ .key = settings_keys.sandbox_team_key, .raw = .{ .string = "acme" }, .read = "acme" },
     }) |case| {
         const read = valueAsRead(case.key, case.raw);
         if (case.read) |expected| {
@@ -4430,28 +4228,6 @@ test "sandbox_team and sandbox_project parse, merge, and refuse what is not a Ve
 
     try std.testing.expectError(error.InvalidSandboxProjectType, parseSettingsJson(alloc, "{\"sandbox_project\":true}"));
     try std.testing.expectError(error.InvalidSandboxProjectValue, parseSettingsJson(alloc, "{\"sandbox_project\":\"a$b\"}"));
-}
-
-test "sandbox names in a project .fx.json are ignored with the profile-only warning" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"sandbox_team\":\"acme\"}\n");
-    try writeFixtureFile(tmp.dir, "workspace/.fx.json", "{\"sandbox_team\":\"other\",\"sandbox_project\":\"x y\"}\n");
-
-    const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
-    defer std.testing.allocator.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
-    defer std.testing.allocator.free(workspace_root);
-
-    var result = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
-    defer result.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("acme", result.settings.sandbox_team.?);
-    try std.testing.expect(result.settings.sandbox_project == null);
-    try std.testing.expectEqual(@as(usize, 2), result.diagnostics.len);
-    try expectIgnoredProjectKey(result.diagnostics, "sandbox_team");
-    try expectIgnoredProjectKey(result.diagnostics, "sandbox_project");
 }
 
 test "loadProfileSettings ignores malformed .fx.json and merges profile workspace overrides" {
@@ -5349,12 +5125,12 @@ test "project profile-only settings are ignored and diagnosed by key" {
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"model\":\"profile/model\",\"permission_mode\":\"auto\",\"permission\":{\"bash\":{\"profile *\":\"allow\"}},\"prompt_history\":{\"enabled\":true},\"status_line\":{\"sandbox\":true,\"context\":false},\"first_call_tool_choice\":\"none\",\"review_model\":\"profile/review\",\"auto_upgrade\":false,\"rex_resume_rule\":false,\"update_channel\":\"dev\",\"fast_mode\":false,\"input_appearance\":\"tint\",\"maxxing_mode\":\"minimal\",\"slash_menu_categories\":false,\"effort\":\"high\",\"output_level\":\"quiet\"}\n",
+        "{\"permission_mode\":\"auto\",\"permission\":{\"bash\":{\"profile *\":\"allow\"}},\"prompt_history\":{\"enabled\":true},\"status_line\":{\"sandbox\":true,\"context\":false},\"first_call_tool_choice\":\"none\",\"rex_resume_rule\":false,\"fast_mode\":false,\"input_appearance\":\"tint\",\"maxxing_mode\":\"minimal\",\"slash_menu_categories\":false,\"effort\":\"high\",\"output_level\":\"quiet\"}\n",
     );
     try writeFixtureFile(
         tmp.dir,
         "workspace/.fx.json",
-        "{\"model\":\"project/model\",\"permission_mode\":\"ask\",\"permission\":\"deny\",\"prompt_history\":{\"enabled\":false},\"status_line\":{\"sandbox\":false,\"context\":true},\"skill_match_fuzzy\":true,\"first_call_tool_choice\":\"auto\",\"review_model\":\"project/review\",\"auto_upgrade\":true,\"rex_resume_rule\":true,\"update_channel\":\"stable\",\"fast_mode\":true,\"input_appearance\":\"lines\",\"maxxing_mode\":\"normal\",\"slash_menu_categories\":true,\"effort\":\"low\",\"output_level\":\"normal\",\"max_agent_steps\":17}\n",
+        "{\"permission_mode\":\"ask\",\"permission\":\"deny\",\"prompt_history\":{\"enabled\":false},\"status_line\":{\"sandbox\":false,\"context\":true},\"skill_match_fuzzy\":true,\"first_call_tool_choice\":\"auto\",\"rex_resume_rule\":true,\"fast_mode\":true,\"input_appearance\":\"lines\",\"maxxing_mode\":\"normal\",\"slash_menu_categories\":true,\"effort\":\"low\",\"output_level\":\"normal\",\"max_agent_steps\":17}\n",
     );
 
     const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
@@ -5365,35 +5141,27 @@ test "project profile-only settings are ignored and diagnosed by key" {
     var result = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
     defer result.deinit(std.testing.allocator);
 
-    try std.testing.expectEqualStrings("profile/model", result.settings.models.get(.gateway).?);
     try std.testing.expectEqual(types.PermissionMode.auto, result.settings.permission_mode.?);
     try std.testing.expectEqual(@as(usize, 17), result.settings.max_agent_steps.?);
     try std.testing.expectEqual(true, result.settings.prompt_history_enabled.?);
     try std.testing.expectEqual(false, result.settings.statusline_context.?);
     try std.testing.expectEqual(types.ToolChoice.none, result.settings.first_call_tool_choice.?);
-    try std.testing.expectEqualStrings("profile/review", result.settings.review_model.?);
-    try std.testing.expectEqual(false, result.settings.auto_upgrade.?);
     try std.testing.expectEqual(false, result.settings.rex_resume_rule.?);
-    try std.testing.expectEqual(update_target.Channel.dev, result.settings.update_channel.?);
     try std.testing.expectEqual(false, result.settings.fast_mode.?);
     try std.testing.expectEqual(false, result.settings.slash_menu_categories.?);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), result.settings.effort.?);
     try std.testing.expectEqual(@as(usize, 1), result.settings.permission_rules.rules.len);
     try expectPermissionRule(result.settings.permission_rules.rules[0], "bash", "profile *", .allow);
 
-    try std.testing.expectEqual(@as(usize, 14), result.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 10), result.diagnostics.len);
     inline for (&.{
-        "model",
         "permission_mode",
         "permission",
         "prompt_history",
         "status_line",
         "skill_match_fuzzy",
         "first_call_tool_choice",
-        "review_model",
-        "auto_upgrade",
         "rex_resume_rule",
-        "update_channel",
         "fast_mode",
         "slash_menu_categories",
         "effort",
@@ -5490,12 +5258,12 @@ test "malformed project profile-only settings are ignored before value parsing" 
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"model\":\"profile/model\",\"permission_mode\":\"ask\",\"fast_mode\":false}\n",
+        "{\"permission_mode\":\"ask\",\"fast_mode\":false}\n",
     );
     try writeFixtureFile(
         tmp.dir,
         "workspace/.fx.json",
-        "{\"model\":123,\"permission_mode\":\"danger\",\"permission\":{\"bash\":true},\"status_line\":7,\"fast_mode\":\"yes\",\"max_agent_steps\":12}\n",
+        "{\"permission_mode\":\"danger\",\"permission\":{\"bash\":true},\"status_line\":7,\"fast_mode\":\"yes\",\"max_agent_steps\":12}\n",
     );
 
     const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
@@ -5505,19 +5273,18 @@ test "malformed project profile-only settings are ignored before value parsing" 
 
     var result = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
     defer result.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("profile/model", result.settings.models.get(.gateway).?);
     try std.testing.expectEqual(types.PermissionMode.ask, result.settings.permission_mode.?);
     try std.testing.expectEqual(false, result.settings.fast_mode.?);
     try std.testing.expectEqual(@as(usize, 12), result.settings.max_agent_steps.?);
-    try std.testing.expectEqual(@as(usize, 5), result.diagnostics.len);
-    inline for (&.{ "model", "permission_mode", "permission", "status_line", "fast_mode" }) |key| {
+    try std.testing.expectEqual(@as(usize, 4), result.diagnostics.len);
+    inline for (&.{ "permission_mode", "permission", "status_line", "fast_mode" }) |key| {
         try expectIgnoredProjectKey(result.diagnostics, key);
     }
 
     try writeFixtureFile(
         tmp.dir,
         "workspace/.fx.json",
-        "{\"model\":123,\"max_agent_steps\":\"many\"}\n",
+        "{\"max_agent_steps\":\"many\"}\n",
     );
     try std.testing.expectError(
         error.InvalidMaxAgentStepsType,
@@ -5624,7 +5391,7 @@ test "a workspace entry never sets the keys workspaceEntrySets refuses, in ordin
     const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(workspace_root);
     const user_settings = try alloc.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"update_channel\":\"dev\",\"status_line\":{{\"workspace\":false}},\"provider\":\"codex\"}}}}}}\n",
+        "{{\"providers\":{{\"omlx\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{{\"type\":\"none\"}}}}}},\"workspaces\":{{\"{s}\":{{\"status_line\":{{\"workspace\":false}},\"provider\":\"omlx\"}}}}}}\n",
         .{workspace_root},
     );
     defer alloc.free(user_settings);
@@ -5635,15 +5402,13 @@ test "a workspace entry never sets the keys workspaceEntrySets refuses, in ordin
 
     var ordinary = try loadMergedSettingsFor(alloc, home_root, workspace_root, .resolve);
     defer ordinary.deinit(alloc);
-    try std.testing.expect(ordinary.update_channel == null);
     try std.testing.expect(ordinary.statusline_workspace == null);
-    try std.testing.expect(std.meta.activeTag(ordinary.provider.?) == .codex);
+    try std.testing.expectEqualStrings("omlx", ordinary.provider.?.label());
 
     var detailed = try loadMergedSettingsDetailedFromHome(alloc, home_root, workspace_root);
     defer detailed.deinit(alloc);
-    try std.testing.expect(detailed.settings.update_channel == null);
     try std.testing.expect(detailed.settings.statusline_workspace == null);
-    try std.testing.expect(std.meta.activeTag(detailed.settings.provider.?) == .codex);
+    try std.testing.expectEqualStrings("omlx", detailed.settings.provider.?.label());
 }
 
 test "experimental.intercom is read only as a boolean at the profile's top level and stays off by default" {
@@ -5717,7 +5482,7 @@ test "neither a workspace entry nor .fx.json changes experimental.intercom, in o
         defer detailed.deinit(alloc);
         try std.testing.expectEqual(case.expected, detailed.settings.experimental_intercom);
         // fx tells the person that .fx.json can't set it; the workspace entry
-        // needs no notice, as for update_channel.
+        // needs no notice, as for status_line.workspace.
         try std.testing.expectEqual(@as(usize, 1) + @intFromBool(case.notice), detailed.diagnostics.len);
         try std.testing.expectEqual(ConfigDiagnosticCause.ignored_project_user_only_setting, detailed.diagnostics[0].cause);
         try std.testing.expectEqualStrings("experimental", detailed.diagnostics[0].setting_key.?);
@@ -5767,7 +5532,7 @@ test "layer_uses records the loader's decision for the top level and the workspa
         // A refused top level, nothing to salvage: its workspace entry is still merged.
         .{ .top = "\"permission_mode\":\"bogus\"", .entry = "\"effort\":\"high\"", .uses = .{ .user_global = .none, .user_workspace = .merged } },
         // A refused top level with a provider: the loader salvages its routing.
-        .{ .top = "\"provider\":\"codex\",\"permission_mode\":\"bogus\"", .entry = "\"effort\":\"high\"", .uses = .{ .user_global = .routing_only, .user_workspace = .merged } },
+        .{ .top = "\"provider\":\"omlx\",\"providers\":{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}},\"permission_mode\":\"bogus\"", .entry = "\"effort\":\"high\"", .uses = .{ .user_global = .routing_only, .user_workspace = .merged } },
         // A refused workspace entry beside a merged top level.
         .{ .top = "\"effort\":\"high\"", .entry = "\"permission_mode\":\"bogus\"", .uses = .{ .user_global = .merged, .user_workspace = .none } },
         .{ .top = "\"effort\":\"high\"", .entry = "\"effort\":\"low\"", .uses = .{ .user_global = .merged, .user_workspace = .merged } },
@@ -5789,7 +5554,7 @@ test "layer_uses records the loader's decision for the top level and the workspa
     const salvaged: LayerUses = .{ .user_global = .routing_only };
     try std.testing.expect(salvaged.sets(.user_global, "provider"));
     try std.testing.expect(!salvaged.sets(.user_global, "effort"));
-    try std.testing.expect(!LayerUses.all_merged.sets(.user_workspace, "update_channel"));
+    try std.testing.expect(!LayerUses.all_merged.sets(.user_workspace, "status_line.workspace"));
     try std.testing.expect(LayerUses.all_merged.sets(.user_workspace, "effort"));
 }
 
@@ -6092,7 +5857,7 @@ test "provider routing stays fail-closed only when provider fields are broken" {
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"providers\":{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{\"type\":\"none\"}}},\"provider\":\"local\",\"models\":{\"local\":\"local-model\"},\"effort\":42}\n",
+        "{\"providers\":{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}},\"provider\":\"omlx\",\"models\":{\"omlx\":\"omlx-model\"},\"effort\":42}\n",
     );
 
     var result = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
@@ -6101,8 +5866,8 @@ test "provider routing stays fail-closed only when provider fields are broken" {
     // Unrelated malformed fields downgrade to diagnostics; the valid provider
     // routing triple (connection, selection, model) survives.
     try std.testing.expect(result.settings.provider.? == .configured);
-    try std.testing.expectEqualStrings("local", result.settings.provider.?.label());
-    try std.testing.expectEqualStrings("local-model", result.settings.models.get(model_provider.parse("local").?).?);
+    try std.testing.expectEqualStrings("omlx", result.settings.provider.?.label());
+    try std.testing.expectEqualStrings("omlx-model", result.settings.models.get(model_provider.parse("omlx").?).?);
     var saw_user_diagnostic = false;
     for (result.diagnostics) |diagnostic| {
         if (diagnostic.layer == .user and diagnostic.cause == .malformed_settings) saw_user_diagnostic = true;
@@ -6123,7 +5888,7 @@ test "broken provider definitions in the profile still fail the load" {
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"providers\":{\"local\":{\"protocol\":\"bogus\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{\"type\":\"none\"}}},\"provider\":\"local\"}\n",
+        "{\"providers\":{\"omlx\":{\"protocol\":\"bogus\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}},\"provider\":\"omlx\"}\n",
     );
 
     try std.testing.expectError(error.InvalidProtocol, loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root));
@@ -6143,7 +5908,7 @@ test "workspace provider definitions stay ignored when a sibling workspace field
     var json: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer json.deinit();
     try json.writer.print(
-        "{{\"providers\":{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"provider\":\"local\",\"models\":{{\"local\":\"local-model\"}},\"workspaces\":{{\"{s}\":{{\"providers\":{{\"shadow\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11435/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"effort\":42}}}}}}\n",
+        "{{\"providers\":{{\"omlx\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{{\"type\":\"none\"}}}}}},\"provider\":\"omlx\",\"models\":{{\"omlx\":\"omlx-model\"}},\"workspaces\":{{\"{s}\":{{\"providers\":{{\"opencode-go\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{{\"type\":\"none\"}}}}}},\"effort\":42}}}}}}\n",
         .{workspace_root},
     );
     const user_settings = try json.toOwnedSlice();
@@ -6157,9 +5922,9 @@ test "workspace provider definitions stay ignored when a sibling workspace field
     // override provider definitions are ignored, so the global connection
     // survives the malformed sibling field.
     try std.testing.expect(result.settings.provider.? == .configured);
-    try std.testing.expectEqualStrings("local", result.settings.provider.?.label());
-    try std.testing.expectEqualStrings("http://localhost:11434/v1", result.settings.providers.?.get("local").?.base_url);
-    try std.testing.expect(result.settings.providers.?.get("shadow") == null);
+    try std.testing.expectEqualStrings("omlx", result.settings.provider.?.label());
+    try std.testing.expectEqualStrings("http://127.0.0.1:8000/v1", result.settings.providers.?.get("omlx").?.base_url);
+    try std.testing.expect(result.settings.providers.?.get("opencode-go") == null);
     var saw_user_diagnostic = false;
     for (result.diagnostics) |diagnostic| {
         if (diagnostic.layer == .user and diagnostic.cause == .malformed_settings) saw_user_diagnostic = true;
@@ -6181,7 +5946,7 @@ test "ignored workspace provider definitions with broken protocols stay inert du
     var json: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer json.deinit();
     try json.writer.print(
-        "{{\"providers\":{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"provider\":\"local\",\"models\":{{\"local\":\"local-model\"}},\"workspaces\":{{\"{s}\":{{\"providers\":{{\"shadow\":{{\"protocol\":\"bogus\",\"base_url\":\"http://localhost:11435/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"effort\":42}}}}}}\n",
+        "{{\"providers\":{{\"omlx\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{{\"type\":\"none\"}}}}}},\"provider\":\"omlx\",\"models\":{{\"omlx\":\"omlx-model\"}},\"workspaces\":{{\"{s}\":{{\"providers\":{{\"opencode-go\":{{\"protocol\":\"bogus\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{{\"type\":\"none\"}}}}}},\"effort\":42}}}}}}\n",
         .{workspace_root},
     );
     const user_settings = try json.toOwnedSlice();
@@ -6191,8 +5956,8 @@ test "ignored workspace provider definitions with broken protocols stay inert du
     var result = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
     defer result.deinit(std.testing.allocator);
 
-    try std.testing.expectEqualStrings("http://localhost:11434/v1", result.settings.providers.?.get("local").?.base_url);
-    try std.testing.expect(result.settings.providers.?.get("shadow") == null);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8000/v1", result.settings.providers.?.get("omlx").?.base_url);
+    try std.testing.expect(result.settings.providers.?.get("opencode-go") == null);
 }
 
 test "empty FX_PROVIDER is ignored like an empty FX_MODEL" {
@@ -6234,8 +5999,8 @@ test "invalid user model emits typed diagnostic and project model is ignored" {
     defer result.deinit(std.testing.allocator);
     try std.testing.expect(result.settings.models.get(.gateway) == null);
     try std.testing.expectEqual(ModelSource.compiled_default, result.model_source.?);
-    try expectIgnoredProjectKey(result.diagnostics, "model");
-    try std.testing.expectEqual(ConfigDiagnosticCause.invalid_model_id, result.diagnostics[1].cause);
+    try std.testing.expectEqual(@as(usize, 1), result.diagnostics.len);
+    try std.testing.expectEqual(ConfigDiagnosticCause.invalid_model_id, result.diagnostics[0].cause);
     try std.testing.expect(!result.prompt_history_store_allowed);
 }
 
@@ -6325,35 +6090,10 @@ test "invalid user settings report newest valid manual recovery backup" {
     try std.testing.expect(result.settings.models.get(.gateway) == null);
 }
 
-test "update channel resolves only from the global user profile" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-
-    const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace_root);
-    const user_settings = try alloc.print(
-        "{{\"update_channel\":\"dev\",\"workspaces\":{{\"{s}\":{{\"update_channel\":\"stable\"}}}}}}",
-        .{workspace_root},
-    );
-    defer alloc.free(user_settings);
-
-    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
-    try writeFixtureFile(tmp.dir, "workspace/.fx.json", "{\"update_channel\":\"stable\"}");
-
-    var settings = try loadMergedSettingsFor(alloc, home_root, workspace_root, .resolve);
-    defer settings.deinit(alloc);
-    try std.testing.expectEqual(update_target.Channel.dev, settings.update_channel.?);
-}
-
 test "all currently parsed read-only settings survive detailed loading" {
     var parsed = try parseSettingsJson(
         std.testing.allocator,
-        "{\"permission_mode\":\"yolo\",\"yolo_acknowledged\":true,\"max_agent_steps\":0,\"max_tool_result_bytes\":65536,\"first_call_tool_choice\":\"none\",\"context\":false,\"auto_upgrade\":false,\"update_channel\":\"dev\"}",
+        "{\"permission_mode\":\"yolo\",\"yolo_acknowledged\":true,\"max_agent_steps\":0,\"max_tool_result_bytes\":65536,\"first_call_tool_choice\":\"none\",\"context\":false}",
     );
     defer parsed.deinit(std.testing.allocator);
 
@@ -6363,8 +6103,6 @@ test "all currently parsed read-only settings survive detailed loading" {
     try std.testing.expectEqual(@as(usize, 65536), parsed.max_tool_result_bytes.?);
     try std.testing.expectEqual(types.ToolChoice.none, parsed.first_call_tool_choice.?);
     try std.testing.expectEqual(false, parsed.context.?);
-    try std.testing.expectEqual(false, parsed.auto_upgrade.?);
-    try std.testing.expectEqual(update_target.Channel.dev, parsed.update_channel.?);
 }
 
 test "rex_resume_rule reads true and false from the profile" {
@@ -6548,103 +6286,61 @@ test "auto compaction percent is a profile setting between 10 and 80" {
 }
 
 test "selectProviderModel chooses only its provider-scoped model" {
-    var gateway_settings = Settings{ .provider = .gateway };
-    defer gateway_settings.deinit(std.testing.allocator);
-    try gateway_settings.models.putCopy(std.testing.allocator, .gateway, "gateway/model");
-    try gateway_settings.models.putCopy(std.testing.allocator, .codex, "gpt-model");
-    const gateway = try selectProviderModel("default/model", &gateway_settings, null, null);
-    try std.testing.expectEqual(model_provider.ProviderId.gateway, gateway.provider);
-    try std.testing.expectEqualStrings("gateway/model", gateway.model);
+    const alloc = std.testing.allocator;
+    const omlx = model_provider.parse("omlx").?;
+    const openrouter = model_provider.parse("openrouter").?;
+    var omlx_settings = Settings{ .provider = omlx };
+    defer omlx_settings.deinit(alloc);
+    try omlx_settings.models.putCopy(alloc, omlx, "omlx-model");
+    try omlx_settings.models.putCopy(alloc, openrouter, "openrouter-model");
+    const chosen = try selectProviderModel("default/model", &omlx_settings, null, null);
+    try std.testing.expectEqualStrings("omlx", chosen.provider.label());
+    try std.testing.expectEqualStrings("omlx-model", chosen.model);
 
-    var codex_settings = Settings{ .provider = .codex };
-    defer codex_settings.deinit(std.testing.allocator);
-    try codex_settings.models.putCopy(std.testing.allocator, .gateway, "gateway/model");
-    try codex_settings.models.putCopy(std.testing.allocator, .codex, "gpt-model");
-    const codex = try selectProviderModel("default/model", &codex_settings, null, null);
-    try std.testing.expectEqual(model_provider.ProviderId.codex, codex.provider);
-    try std.testing.expectEqualStrings("gpt-model", codex.model);
-
-    const missing_codex = Settings{ .provider = .codex };
-    try std.testing.expectError(
-        error.CodexModelNotSelected,
-        selectProviderModel("default/model", &missing_codex, null, null),
-    );
-
-    var grok_settings = Settings{ .provider = .grok };
-    defer grok_settings.deinit(std.testing.allocator);
-    try grok_settings.models.putCopy(std.testing.allocator, .grok, "grok-model");
-    const grok = try selectProviderModel("default/model", &grok_settings, null, null);
-    try std.testing.expectEqual(model_provider.ProviderId.grok, grok.provider);
-    try std.testing.expectEqualStrings("grok-model", grok.model);
+    const missing = Settings{ .provider = openrouter };
+    try std.testing.expectError(error.ConfiguredModelNotSelected, selectProviderModel("default/model", &missing, null, null));
 
     // A launch --provider override selects that provider and its saved model.
-    try gateway_settings.models.putCopy(std.testing.allocator, .grok, "grok-model");
-    const overridden = try selectProviderModel("default/model", &gateway_settings, .grok, null);
-    try std.testing.expectEqual(model_provider.ProviderId.grok, overridden.provider);
-    try std.testing.expectEqualStrings("grok-model", overridden.model);
+    const overridden = try selectProviderModel("default/model", &omlx_settings, openrouter, null);
+    try std.testing.expectEqualStrings("openrouter", overridden.provider.label());
+    try std.testing.expectEqualStrings("openrouter-model", overridden.model);
     try std.testing.expectError(
-        error.CodexModelNotSelected,
-        selectProviderModel("default/model", &grok_settings, .codex, null),
+        error.ConfiguredModelNotSelected,
+        selectProviderModel("default/model", &missing, model_provider.parse("opencode-go").?, null),
     );
-    const overridden_gateway = try selectProviderModel("default/model", &codex_settings, .gateway, null);
-    try std.testing.expectEqualStrings("gateway/model", overridden_gateway.model);
 }
 
 test "selectProviderModel accepts the run model when the provider has none saved" {
-    // FX_PROVIDER=codex FX_MODEL=... in a profile that never saved a Codex model.
-    const missing_codex = Settings{ .provider = .codex };
-    const env_codex = try selectProviderModel("default/model", &missing_codex, null, "gpt-env");
-    try std.testing.expectEqual(model_provider.ProviderId.codex, env_codex.provider);
-    try std.testing.expectEqualStrings("gpt-env", env_codex.model);
+    const alloc = std.testing.allocator;
+    const omlx = model_provider.parse("omlx").?;
+    const missing = Settings{ .provider = omlx };
+    try std.testing.expectError(error.ConfiguredModelNotSelected, selectProviderModel("default/model", &missing, null, null));
+    const env = try selectProviderModel("default/model", &missing, null, "omlx-env");
+    try std.testing.expectEqualStrings("omlx-env", env.model);
 
-    const missing_grok = Settings{ .provider = .grok };
-    const env_grok = try selectProviderModel("default/model", &missing_grok, null, "grok-env");
-    try std.testing.expectEqualStrings("grok-env", env_grok.model);
-
-    // FX_PROVIDER=local names a custom connection, which has no default either.
-    const missing_local = Settings{ .provider = model_provider.parse("local").? };
-    try std.testing.expectError(error.ConfiguredModelNotSelected, selectProviderModel("default/model", &missing_local, null, null));
-    const env_local = try selectProviderModel("default/model", &missing_local, null, "local-env");
-    try std.testing.expectEqualStrings("local-env", env_local.model);
-
-    // --provider codex with FX_MODEL from a Gateway-only profile.
-    const gateway_only = Settings{ .provider = .gateway };
-    const launched = try selectProviderModel("default/model", &gateway_only, .codex, "gpt-env");
-    try std.testing.expectEqual(model_provider.ProviderId.codex, launched.provider);
-    try std.testing.expectEqualStrings("gpt-env", launched.model);
+    // --provider with FX_MODEL from a profile that never saved a model for it.
+    const other = Settings{ .provider = model_provider.parse("openrouter").? };
+    const launched = try selectProviderModel("default/model", &other, omlx, "omlx-env");
+    try std.testing.expectEqualStrings("omlx", launched.provider.label());
+    try std.testing.expectEqualStrings("omlx-env", launched.model);
 
     // A saved model remains the persisted preference; FX_MODEL applies on top of it later.
-    var saved_codex = Settings{ .provider = .codex };
-    defer saved_codex.deinit(std.testing.allocator);
-    try saved_codex.models.putCopy(std.testing.allocator, .codex, "gpt-saved");
-    const saved = try selectProviderModel("default/model", &saved_codex, null, "gpt-env");
-    try std.testing.expectEqualStrings("gpt-saved", saved.model);
-
-    // Gateway keeps its compiled default as the persisted preference.
-    const gateway = try selectProviderModel("default/model", &gateway_only, null, "gpt-env");
-    try std.testing.expectEqualStrings("default/model", gateway.model);
+    var saved = Settings{ .provider = omlx };
+    defer saved.deinit(alloc);
+    try saved.models.putCopy(alloc, omlx, "omlx-saved");
+    const kept = try selectProviderModel("default/model", &saved, null, "omlx-env");
+    try std.testing.expectEqualStrings("omlx-saved", kept.model);
 }
 
-test "selectProviderModel picks the Google default model when none is saved" {
-    const missing_google = Settings{ .provider = .google };
-    const selection = try selectProviderModel("default/model", &missing_google, null, null);
-    try std.testing.expectEqual(model_provider.ProviderId.google, selection.provider);
-    try std.testing.expectEqualStrings("gemini-4-hydrogen", selection.model);
-}
-
-test "modelNotSelectedMessage names the provider and both ways to recover" {
-    const codex = modelNotSelectedMessage(error.CodexModelNotSelected).?;
-    try std.testing.expect(std.mem.find(u8, codex, "`fx provider codex`") != null);
-    try std.testing.expect(std.mem.find(u8, codex, "--model or FX_MODEL") != null);
-    try std.testing.expect(std.mem.find(u8, modelNotSelectedMessage(error.SecondaryModelNotSelected).?, "`fx provider grok`") != null);
+test "modelNotSelectedMessage names the connection and both ways to recover" {
     const configured = modelNotSelectedMessage(error.ConfiguredModelNotSelected).?;
     try std.testing.expect(std.mem.find(u8, configured, "\"models\" in ~/.fx/settings.json") != null);
+    try std.testing.expect(std.mem.find(u8, configured, "--model or FX_MODEL") != null);
     try std.testing.expect(std.mem.find(u8, configured, "/model") == null);
     try std.testing.expect(modelNotSelectedMessage(error.OutOfMemory) == null);
 }
 
 test "a mod connection's unset header names the header, its connection, and the mod to fix" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -6654,18 +6350,17 @@ test "a mod connection's unset header names the header, its connection, and the 
     const mods_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home/.fx/mods");
     defer alloc.free(mods_root);
     try installFixtureMod(alloc, &tmp, mods_root, "demo-kit",
-        \\{"name":"demo-kit","version":"1","providers":{"demo":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"none"},"model_metadata":{"demo-model":{}},"headers":{"X-Team":{"env":"FX_TEST_MOD_HEADER_UNSET"}}}}}
+        \\{"name":"demo-kit","version":"1","providers":{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"model_metadata":{"omlx-model":{}},"headers":{"X-Team":{"env":"FX_TEST_MOD_HEADER_UNSET"}}}}}
     );
 
     const home = try TestHome.install(alloc, home_root);
     defer home.deinit();
     const msg = (try configuredProviderMessage(alloc, error.MissingConfiguredProviderHeader)).?;
     defer alloc.free(msg);
-    try std.testing.expectEqualStrings("the header X-Team of connection demo reads FX_TEST_MOD_HEADER_UNSET, which is not set; set it, or remove the header from mod demo-kit", msg);
+    try std.testing.expectEqualStrings("the header X-Team of connection omlx reads FX_TEST_MOD_HEADER_UNSET, which is not set; set it, or remove the header from mod demo-kit", msg);
 }
 
 test "headers on a settings and a mod connection name settings.json or its mod, and FX_HOME moves the name" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -6678,10 +6373,10 @@ test "headers on a settings and a mod connection name settings.json or its mod, 
     const mods_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "fx-home/mods");
     defer alloc.free(mods_root);
     try writeFixtureFile(tmp.dir, "fx-home/settings.json",
-        \\{"providers":{"local":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"none"},"model_metadata":{"local-model":{}},"headers":{"X-Org":{"env":"FX_TEST_HDR_SETTINGS_UNSET"}}}}}
+        \\{"providers":{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"},"model_metadata":{"go-model":{}},"headers":{"X-Org":{"env":"FX_TEST_HDR_SETTINGS_UNSET"}}}}}
     );
     try installFixtureMod(alloc, &tmp, mods_root, "demo-kit",
-        \\{"name":"demo-kit","version":"1","providers":{"demo":{"protocol":"openai-chat-completions","base_url":"https://example.com/v2","auth":{"type":"none"},"model_metadata":{"demo-model":{}},"headers":{"X-Team":{"env":"FX_TEST_HDR_MOD_UNSET"}}}}}
+        \\{"name":"demo-kit","version":"1","providers":{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"model_metadata":{"omlx-model":{}},"headers":{"X-Team":{"env":"FX_TEST_HDR_MOD_UNSET"}}}}}
     );
 
     try profile_paths.useFxHome(fx_home, home_root);
@@ -6703,7 +6398,7 @@ test "two failed sign-in commands in settings name settings.json or its mod in t
     const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
     defer alloc.free(home_root);
     const settings_json =
-        \\{"providers":{"glm":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["/bin/sh","-c","exit 3"]}},"glm2":{"protocol":"openai-chat-completions","base_url":"https://example.com/v2","auth":{"type":"command","command":["/bin/sh","-c","exit 3"]}}}}
+        \\{"providers":{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"command","command":["/bin/sh","-c","exit 3"]}},"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"command","command":["/bin/sh","-c","exit 3"]}}}}
     ;
     try writeFixtureFile(tmp.dir, ".fx/settings.json", settings_json);
     const home = try TestHome.install(alloc, home_root);
@@ -6714,7 +6409,7 @@ test "two failed sign-in commands in settings name settings.json or its mod in t
     command_auth.resetForTest();
     defer command_auth.resetForTest();
     const cancel = std.atomic.Value(bool).init(false);
-    for ([_][]const u8{ "glm", "glm2" }) |id| {
+    for ([_][]const u8{ "opencode-go", "openrouter" }) |id| {
         const definition = registry.get(id).?;
         try std.testing.expectError(error.HelperFailed, command_auth.token(alloc, .{
             .identity = definition.binding_identity(),
@@ -6733,7 +6428,7 @@ test "unknown provider names settings.json and installed mods, and FX_HOME moves
     const msg = try unknownProviderMessage(alloc, "remte");
     defer alloc.free(msg);
     try std.testing.expectEqualStrings(
-        "unknown provider remte; expected gateway, google, codex, grok, or a name under \"providers\" in ~/.fx/settings.json or an installed mod",
+        "unknown provider remte; expected a name under \"providers\" in ~/.fx/settings.json or an installed mod",
         msg,
     );
     try profile_paths.useFxHome("/Users/example/fx-home", "/Users/example");
@@ -6741,26 +6436,26 @@ test "unknown provider names settings.json and installed mods, and FX_HOME moves
     const moved = try unknownProviderMessage(alloc, "remte");
     defer alloc.free(moved);
     try std.testing.expectEqualStrings(
-        "unknown provider remte; expected gateway, google, codex, grok, or a name under \"providers\" in $FX_HOME/settings.json or an installed mod",
+        "unknown provider remte; expected a name under \"providers\" in $FX_HOME/settings.json or an installed mod",
         moved,
     );
 }
 
 test "a connection's auth location names its mod, settings.json, or both when its source is not known" {
     const alloc = std.testing.allocator;
-    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"settings_conn\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
+    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
     defer settings_parsed.deinit();
     var settings_registry = try configured_provider.Registry.parse_located(alloc, settings_parsed.value, null);
     defer settings_registry.deinit(alloc);
-    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"mod_conn\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v2\",\"auth\":{\"type\":\"none\"}}}", .{});
+    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}", .{});
     defer mod_parsed.deinit();
     var mod_registry = try configured_provider.Registry.parse_located_for_mod(alloc, mod_parsed.value, null, .{ .name = "demo-kit", .dir = "/Users/example/mods/demo-kit" });
     defer mod_registry.deinit(alloc);
 
-    const from_mod = try connectionAuthHome(alloc, mod_registry.get("mod_conn"));
+    const from_mod = try connectionAuthHome(alloc, mod_registry.get("omlx"));
     defer alloc.free(from_mod);
     try std.testing.expectEqualStrings("mod demo-kit", from_mod);
-    const from_settings = try connectionAuthHome(alloc, settings_registry.get("settings_conn"));
+    const from_settings = try connectionAuthHome(alloc, settings_registry.get("opencode-go"));
     defer alloc.free(from_settings);
     try std.testing.expectEqualStrings("~/.fx/settings.json", from_settings);
     const unknown = try connectionAuthHome(alloc, null);
@@ -6780,7 +6475,7 @@ test "configuredProviderMessage names failed sign-in command without arguments a
     const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
     defer alloc.free(home_root);
     const settings_json =
-        \\{"providers":{"glm":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["/bin/sh","-c","printf 'no session\\n' >&2; exit 3","--secret-arg"]}}}}
+        \\{"providers":{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"command","command":["/bin/sh","-c","printf 'no session\\n' >&2; exit 3","--secret-arg"]}}}}
     ;
     try writeFixtureFile(tmp.dir, ".fx/settings.json", settings_json);
 
@@ -6789,7 +6484,7 @@ test "configuredProviderMessage names failed sign-in command without arguments a
 
     var registry = try loadConfiguredProviders(alloc);
     defer registry.deinit(alloc);
-    const glm = registry.get("glm").?;
+    const glm = registry.get("opencode-go").?;
 
     command_auth.resetForTest();
     defer command_auth.resetForTest();
@@ -6801,20 +6496,20 @@ test "configuredProviderMessage names failed sign-in command without arguments a
 
     const msg = (try configuredProviderMessage(alloc, error.ConfiguredCommandAuthFailed)).?;
     defer alloc.free(msg);
-    try std.testing.expect(std.mem.find(u8, msg, "connection glm (/bin/sh) failed: the helper exited with status 3;") != null);
+    try std.testing.expect(std.mem.find(u8, msg, "connection opencode-go (/bin/sh) failed: the helper exited with status 3;") != null);
     try std.testing.expect(std.mem.find(u8, msg, "no session") == null);
-    try std.testing.expect(std.mem.find(u8, msg, "providers.glm.auth.command") != null);
+    try std.testing.expect(std.mem.find(u8, msg, "providers.opencode-go.auth.command") != null);
     try std.testing.expect(std.mem.find(u8, msg, "~/.fx/settings.json") != null);
     try std.testing.expect(std.mem.find(u8, msg, "--secret-arg") == null);
 
     command_auth.resetForTest();
     const esc_json =
-        \\{"providers":{"esc":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["/nonexistent/bad\u001b[31mprog","--secret-arg"]}}}}
+        \\{"providers":{"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"command","command":["/nonexistent/bad\u001b[31mprog","--secret-arg"]}}}}
     ;
     try writeFixtureFile(tmp.dir, ".fx/settings.json", esc_json);
     var esc_registry = try loadConfiguredProviders(alloc);
     defer esc_registry.deinit(alloc);
-    const esc = esc_registry.get("esc").?;
+    const esc = esc_registry.get("openrouter").?;
     try std.testing.expectError(error.HelperFailed, command_auth.token(alloc, .{
         .identity = esc.binding_identity(),
         .argv = esc.auth.command,
@@ -7084,20 +6779,9 @@ test "the settings list gives the types, values, and bounds the settings parser 
         const layer: SettingsLayer = if (key.where == .project_safe) .project else .profile;
         // A bad `gateway_endpoint` fails only itself: the Gateway credential
         // says why, and the rest of the profile still loads.
-        if (comptime !fleet_profile.enabled) {
-            if (std.mem.eql(u8, key.name, "gateway_endpoint")) {
-                try expectSettingForTest(layer, key.name, "\"wrong\"", true);
-                try expectSettingForTest(layer, key.name, "{}", true);
-                continue;
-            }
-        }
-        // A bad `fast_talker` value fails only itself: `fast_talker.parse`
-        // keeps it as a problem for fx doctor, and the rest still loads.
-        if (std.mem.eql(u8, key.name, fast_talker.key)) {
+        if (std.mem.eql(u8, key.name, "gateway_endpoint")) {
             try expectSettingForTest(layer, key.name, "\"wrong\"", true);
-            try expectSettingForTest(layer, key.name, "{\"codex\":{\"effort\":7}}", true);
             try expectSettingForTest(layer, key.name, "{}", true);
-            try expectSettingForTest(.project, key.name, "\"wrong\"", true);
             continue;
         }
         const wrong = switch (key.kind) {
@@ -7177,7 +6861,6 @@ test "the settings list names every value the settings enums accept" {
         }
     };
     for (std.meta.tags(types.PermissionMode)) |mode| try std.testing.expect(listed.has("permission_mode", mode.label()));
-    for (std.meta.tags(update_target.Channel)) |channel| try std.testing.expect(listed.has("update_channel", channel.label()));
     for (std.meta.tags(types.ToolChoice)) |choice| {
         if (types.ToolChoice.parse(fleet_profile.tagName(choice)) != null) try std.testing.expect(listed.has("first_call_tool_choice", fleet_profile.tagName(choice)));
     }
@@ -7385,25 +7068,24 @@ test "fast_talker is read from the profile top level only, and a bad entry keeps
     defer alloc.free(workspace_root);
 
     const user_settings = try alloc.print(
-        \\{{"theme":"light","fast_talker":{{"codex":{{"model":"gpt-5.4-mini","effort":"low"}},"grok":3}},
-        \\ "workspaces":{{"{s}":{{"fast_talker":{{"gateway":{{"model":"workspace/model"}}}}}}}}}}
+        \\{{"theme":"light","fast_talker":{{"omlx":{{"model":"local-mini","effort":"low"}},"openrouter":3}},
+        \\ "workspaces":{{"{s}":{{"fast_talker":{{"opencode-go":{{"model":"workspace/model"}}}}}}}}}}
     , .{workspace_root});
     defer alloc.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
-    try writeFixtureFile(tmp.dir, "workspace/.fx.json", "{\"fast_talker\":{\"gateway\":{\"effort\":\"high\"}}}");
+    try writeFixtureFile(tmp.dir, "workspace/.fx.json", "{\"fast_talker\":{\"opencode-go\":{\"effort\":\"high\"}}}");
 
     var detailed = try loadMergedSettingsDetailedFromHome(alloc, home_root, workspace_root);
     defer detailed.deinit(alloc);
     const talker = &detailed.settings.fast_talker;
-    try std.testing.expectEqualStrings("gpt-5.4-mini", talker.entryFor(.codex).model.id);
-    try std.testing.expectEqualStrings("low", talker.entryFor(.codex).effort.named.label());
-    try std.testing.expect(talker.entryFor(.grok).model == .invalid);
-    try std.testing.expectEqualStrings("fast_talker.grok", talker.problems.items[0].path);
+    try std.testing.expectEqualStrings("local-mini", talker.entryFor(model_provider.parse("omlx").?).model.id);
+    try std.testing.expectEqualStrings("low", talker.entryFor(model_provider.parse("omlx").?).effort.named.label());
+    try std.testing.expect(talker.entryFor(model_provider.parse("openrouter").?).model == .invalid);
+    try std.testing.expectEqualStrings("fast_talker.openrouter", talker.problems.items[0].path);
     // Neither the workspace entry nor the project file reaches the map.
-    const gateway = talker.entryFor(.gateway);
-    try std.testing.expect(gateway.model == .main and gateway.effort == .lowest);
+    const go = talker.entryFor(model_provider.parse("opencode-go").?);
+    try std.testing.expect(go.model == .main and go.effort == .lowest);
     try std.testing.expectEqualStrings("light", detailed.settings.theme.?);
-    try expectIgnoredProjectKey(detailed.diagnostics, "fast_talker");
 }
 
 test "shortcuts are read from the profile top level only" {
@@ -7426,13 +7108,20 @@ test "shortcuts are read from the profile top level only" {
 test "a bad shortcut is named by its field and leaves theme and permission_mode loaded" {
     const alloc = std.testing.allocator;
     var settings = try parseSettingsJson(alloc,
-        \\{"theme":"light","permission_mode":"ask","shortcuts":{"ctrl+1":{"provider":"gateway","model":"openai/gpt-5","effort":"high"}}}
+        \\{"theme":"light","permission_mode":"ask","shortcuts":{"ctrl+1":{"provider":"omlx","model":"openai/gpt-5","effort":"high"}}}
     );
     defer settings.deinit(alloc);
     try std.testing.expectEqualStrings("light", settings.theme.?);
     try std.testing.expect(settings.permission_mode != null);
     try std.testing.expect(settings.shortcuts == null);
     try std.testing.expectEqualStrings("shortcuts.ctrl+1.fast_mode", settings.shortcut_problem.?);
+
+    var retired = try parseSettingsJson(alloc,
+        \\{"shortcuts":{"ctrl+1":{"provider":"gateway","model":"openai/gpt-5","effort":"high","fast_mode":true}}}
+    );
+    defer retired.deinit(alloc);
+    try std.testing.expect(retired.shortcuts == null);
+    try std.testing.expectEqualStrings("shortcuts.ctrl+1.provider", retired.shortcut_problem.?);
 }
 
 test "a shortcuts value that is not an object is named as the whole key" {
@@ -7523,7 +7212,6 @@ fn hasDiagnosticContaining(diagnostics: []const ConfigDiagnostic, needle: []cons
 }
 
 test "mods merge with settings: settings win, two-mod clash drops both, off/broken/.. skipped, and all loaders agree" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7540,31 +7228,29 @@ test "mods merge with settings: settings win, two-mod clash drops both, off/brok
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"providers\":{\"winner\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://settings.example.com/v1\",\"auth\":{\"type\":\"none\"}}}}",
+        "{\"providers\":{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"none\"}}}}",
     );
 
-    // Mod `mod-win` clashes with settings on `winner` and also provides `from-rel`, `from-bare`, `from-abs`.
+    // Mod `mod-win` clashes with settings on `opencode-go` and also provides `openrouter`.
     try installFixtureMod(alloc, &tmp, mods_root, "mod-win",
         \\{"name":"mod-win","version":"1",
         \\ "providers":{
-        \\   "winner":{"protocol":"openai-chat-completions","base_url":"https://mod.example.com/v1","auth":{"type":"none"}},
-        \\   "from-rel":{"protocol":"openai-chat-completions","base_url":"https://rel.example.com/v1","auth":{"type":"command","command":["bin/auth","--ok"]}},
-        \\   "from-bare":{"protocol":"openai-chat-completions","base_url":"https://bare.example.com/v1","auth":{"type":"command","command":["my-helper"]}},
-        \\   "from-abs":{"protocol":"openai-chat-completions","base_url":"https://abs.example.com/v1","auth":{"type":"command","command":["/usr/bin/env"]}}
+        \\   "opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}},
+        \\   "openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"command","command":["bin/auth","--ok"]}}
         \\ }}
     );
 
-    // Two mods defining `clash`: neither loads it, diagnostic names both.
+    // Two mods defining `omlx`: neither loads it, diagnostic names both.
     try installFixtureMod(alloc, &tmp, mods_root, "clash-a",
-        \\{"name":"clash-a","version":"1","providers":{"clash":{"protocol":"openai-chat-completions","base_url":"https://a.example.com/v1","auth":{"type":"none"}}}}
+        \\{"name":"clash-a","version":"1","providers":{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}}}}
     );
     try installFixtureMod(alloc, &tmp, mods_root, "clash-b",
-        \\{"name":"clash-b","version":"1","providers":{"clash":{"protocol":"openai-chat-completions","base_url":"https://b.example.com/v1","auth":{"type":"none"}}}}
+        \\{"name":"clash-b","version":"1","providers":{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}}}}
     );
 
-    // Disabled mod contributes nothing and produces no diagnostic.
+    // Disabled mod contributes nothing and produces no diagnostic; were it read, its `openrouter` would clash with mod-win's.
     try installFixtureMod(alloc, &tmp, mods_root, "off-mod",
-        \\{"name":"off-mod","version":"1","providers":{"off-prov":{"protocol":"openai-chat-completions","base_url":"https://off.example.com/v1","auth":{"type":"none"}}}}
+        \\{"name":"off-mod","version":"1","providers":{"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"none"}}}}
     );
     try std.testing.expectEqual(mods.Outcome.ok, try mods.setOn(alloc, mods_root, "off-mod", false));
 
@@ -7574,7 +7260,7 @@ test "mods merge with settings: settings win, two-mod clash drops both, off/brok
     try mods_dir.symLink(io_mod.getIo(), ".store/dangling-0000000000000001", "broken-mod", .{ .is_directory = true });
 
     try installFixtureMod(alloc, &tmp, mods_root, "escape-mod",
-        \\{"name":"escape-mod","version":"1","providers":{"bad-rel":{"protocol":"openai-chat-completions","base_url":"https://esc.example.com/v1","auth":{"type":"command","command":["../escape"]}}}}
+        \\{"name":"escape-mod","version":"1","providers":{"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"command","command":["../escape"]}}}}
     );
 
     const home = try TestHome.install(alloc, home_root);
@@ -7588,34 +7274,24 @@ test "mods merge with settings: settings win, two-mod clash drops both, off/brok
     defer direct.deinit(alloc);
 
     for ([_]configured_provider.Registry{ detailed.settings.providers.?, merged_settings.providers.?, direct }) |reg| {
-        try std.testing.expectEqual(@as(usize, 4), reg.definitions.len);
-        try std.testing.expectEqualStrings("https://settings.example.com/v1", reg.get("winner").?.base_url);
-        try std.testing.expect(reg.get("winner").?.mod_name == null);
-        try std.testing.expect(reg.get("clash") == null);
-        try std.testing.expect(reg.get("off-prov") == null);
-        try std.testing.expect(reg.get("bad-rel") == null);
+        try std.testing.expectEqual(@as(usize, 2), reg.definitions.len);
+        try std.testing.expectEqualStrings("https://opencode.ai/inference/go/openai/v1", reg.get("opencode-go").?.base_url);
+        try std.testing.expect(reg.get("opencode-go").?.mod_name == null);
+        try std.testing.expect(reg.get("omlx") == null);
 
         const mod_win_link = try std.Io.Dir.path.join(alloc, &.{ mods_root, "mod-win" });
         defer alloc.free(mod_win_link);
         const expected_rel = try std.Io.Dir.path.join(alloc, &.{ mod_win_link, "bin/auth" });
         defer alloc.free(expected_rel);
 
-        const rel = reg.get("from-rel").?;
+        const rel = reg.get("openrouter").?;
         try std.testing.expectEqualStrings(expected_rel, rel.auth.command[0]);
         try std.testing.expectEqualStrings(mod_win_link, rel.working_dir.?);
         try std.testing.expectEqualStrings("mod-win", rel.mod_name.?);
-
-        const bare = reg.get("from-bare").?;
-        try std.testing.expectEqualStrings("my-helper", bare.auth.command[0]);
-        try std.testing.expectEqualStrings(mod_win_link, bare.working_dir.?);
-
-        const abs = reg.get("from-abs").?;
-        try std.testing.expectEqualStrings("/usr/bin/env", abs.auth.command[0]);
-        try std.testing.expectEqualStrings(mod_win_link, abs.working_dir.?);
     }
 
     try std.testing.expect(hasDiagnosticContaining(detailed.diagnostics, "mod-win"));
-    try std.testing.expect(hasDiagnosticContaining(detailed.diagnostics, "winner"));
+    try std.testing.expect(hasDiagnosticContaining(detailed.diagnostics, "opencode-go"));
     try std.testing.expect(hasDiagnosticContaining(detailed.diagnostics, "clash-a"));
     try std.testing.expect(hasDiagnosticContaining(detailed.diagnostics, "clash-b"));
     try std.testing.expect(hasDiagnosticContaining(detailed.diagnostics, "broken-mod"));
@@ -7624,8 +7300,36 @@ test "mods merge with settings: settings win, two-mod clash drops both, off/brok
     try std.testing.expect(!hasDiagnosticContaining(detailed.diagnostics, "off-mod"));
 }
 
+test "a mod's bare and absolute helper commands keep their text and run in the mod's folder" {
+    const alloc = std.testing.allocator;
+    for ([_][]const u8{ "my-helper", "/usr/bin/env" }) |command| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx/mods");
+        const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
+        defer alloc.free(home_root);
+        const mods_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home/.fx/mods");
+        defer alloc.free(mods_root);
+        const manifest = try alloc.print(
+            "{{\"name\":\"mod-cmd\",\"version\":\"1\",\"providers\":{{\"openrouter\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{{\"type\":\"command\",\"command\":[\"{s}\"]}}}}}}}}",
+            .{command},
+        );
+        defer alloc.free(manifest);
+        try installFixtureMod(alloc, &tmp, mods_root, "mod-cmd", manifest);
+
+        const home = try TestHome.install(alloc, home_root);
+        defer home.deinit();
+        var direct = try loadConfiguredProviders(alloc);
+        defer direct.deinit(alloc);
+        const mod_link = try std.Io.Dir.path.join(alloc, &.{ mods_root, "mod-cmd" });
+        defer alloc.free(mod_link);
+        const definition = direct.get("openrouter").?;
+        try std.testing.expectEqualStrings(command, definition.auth.command[0]);
+        try std.testing.expectEqualStrings(mod_link, definition.working_dir.?);
+    }
+}
+
 test "with experimental.mods off, every loader keeps the settings providers and no mod provider or mod diagnostic" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7642,10 +7346,10 @@ test "with experimental.mods off, every loader keeps the settings providers and 
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"providers\":{\"winner\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://settings.example.com/v1\",\"auth\":{\"type\":\"none\"}}}}",
+        "{\"providers\":{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"none\"}}}}",
     );
     try installFixtureMod(alloc, &tmp, mods_root, "mod-win",
-        \\{"name":"mod-win","version":"1","providers":{"from-mod":{"protocol":"openai-chat-completions","base_url":"https://mod.example.com/v1","auth":{"type":"none"}}}}
+        \\{"name":"mod-win","version":"1","providers":{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}}}}
     );
     var mods_dir = try tmp.dir.openDir(io_mod.getIo(), "home/.fx/mods", .{});
     defer mods_dir.close(io_mod.getIo());
@@ -7666,15 +7370,14 @@ test "with experimental.mods off, every loader keeps the settings providers and 
 
     for ([_]configured_provider.Registry{ detailed.settings.providers.?, merged_settings.providers.?, direct }) |reg| {
         try std.testing.expectEqual(@as(usize, 1), reg.definitions.len);
-        try std.testing.expectEqualStrings("https://settings.example.com/v1", reg.get("winner").?.base_url);
-        try std.testing.expect(reg.get("from-mod") == null);
+        try std.testing.expectEqualStrings("https://opencode.ai/inference/go/openai/v1", reg.get("opencode-go").?.base_url);
+        try std.testing.expect(reg.get("omlx") == null);
     }
     try std.testing.expect(!hasDiagnosticContaining(detailed.diagnostics, "broken-mod"));
     try std.testing.expect(!hasDiagnosticContaining(detailed.diagnostics, "mod-win"));
 }
 
 test "mod provider binding_identity stays stable across unchanged update and changes when provider changes" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7686,13 +7389,13 @@ test "mod provider binding_identity stays stable across unchanged update and cha
     defer alloc.free(mods_root);
 
     const v1_json =
-        \\{"name":"glm","version":"1.0.0","providers":{"glm":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["bin/auth"]}}}}
+        \\{"name":"glm","version":"1.0.0","providers":{"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"command","command":["bin/auth"]}}}}
     ;
     const v2_same_json =
-        \\{"name":"glm","version":"2.0.0","providers":{"glm":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["bin/auth"]}}}}
+        \\{"name":"glm","version":"2.0.0","providers":{"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"command","command":["bin/auth"]}}}}
     ;
     const v3_changed_json =
-        \\{"name":"glm","version":"3.0.0","providers":{"glm":{"protocol":"openai-chat-completions","base_url":"https://example.com/v2","auth":{"type":"command","command":["bin/auth"]}}}}
+        \\{"name":"glm","version":"3.0.0","providers":{"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"command","command":["bin/auth-changed"]}}}}
     ;
 
     try installFixtureMod(alloc, &tmp, mods_root, "glm", v1_json);
@@ -7701,7 +7404,7 @@ test "mod provider binding_identity stays stable across unchanged update and cha
 
     var reg1 = try loadConfiguredProviders(alloc);
     defer reg1.deinit(alloc);
-    const id1 = reg1.get("glm").?.binding_identity();
+    const id1 = reg1.get("openrouter").?.binding_identity();
 
     try tmp.dir.createDirPath(io_mod.getIo(), "src-v2");
     const src_v2 = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "src-v2");
@@ -7711,7 +7414,7 @@ test "mod provider binding_identity stays stable across unchanged update and cha
 
     var reg2 = try loadConfiguredProviders(alloc);
     defer reg2.deinit(alloc);
-    try std.testing.expectEqual(id1, reg2.get("glm").?.binding_identity());
+    try std.testing.expectEqual(id1, reg2.get("openrouter").?.binding_identity());
 
     try tmp.dir.createDirPath(io_mod.getIo(), "src-v3");
     const src_v3 = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "src-v3");
@@ -7721,53 +7424,7 @@ test "mod provider binding_identity stays stable across unchanged update and cha
 
     var reg3 = try loadConfiguredProviders(alloc);
     defer reg3.deinit(alloc);
-    try std.testing.expect(!std.mem.eql(u8, &id1, &reg3.get("glm").?.binding_identity()));
-}
-
-test "merged settings and mod providers stay bounded by max_providers" {
-    if (comptime build_options.libfx) return;
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx/mods");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home_root);
-    const mods_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home/.fx/mods");
-    defer alloc.free(mods_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace_root);
-
-    // 31 providers in settings + 2 in mods -> total capped at 32, second mod provider skipped with diagnostic.
-    var settings_buf: std.Io.Writer.Allocating = .init(alloc);
-    defer settings_buf.deinit();
-    try settings_buf.writer.writeAll("{\"providers\":{");
-    for (0..configured_provider.max_providers - 1) |i| {
-        if (i > 0) try settings_buf.writer.writeByte(',');
-        try settings_buf.writer.print("\"s{d}\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"none\"}}}}", .{i});
-    }
-    try settings_buf.writer.writeAll("}}");
-    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", settings_buf.written());
-
-    try installFixtureMod(alloc, &tmp, mods_root, "m1",
-        \\{"name":"m1","version":"1","providers":{"mod-p1":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"none"}}}}
-    );
-    try installFixtureMod(alloc, &tmp, mods_root, "m2",
-        \\{"name":"m2","version":"1","providers":{"mod-p2":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"none"}}}}
-    );
-
-    const home = try TestHome.install(alloc, home_root);
-    defer home.deinit();
-
-    var detailed = try loadMergedSettingsDetailedFromHome(alloc, home_root, workspace_root);
-    defer detailed.deinit(alloc);
-    const reg = detailed.settings.providers.?;
-    try std.testing.expectEqual(configured_provider.max_providers, reg.definitions.len);
-    try std.testing.expect(reg.get("mod-p1") != null);
-    try std.testing.expect(reg.get("mod-p2") == null);
-    try std.testing.expect(hasDiagnosticContaining(detailed.diagnostics, "m2"));
-    try std.testing.expect(hasDiagnosticContaining(detailed.diagnostics, "mod-p2"));
+    try std.testing.expect(!std.mem.eql(u8, &id1, &reg3.get("openrouter").?.binding_identity()));
 }
 
 test "changed connection notices name the mod as well as settings.json" {
@@ -7824,22 +7481,28 @@ test "a mods folder fx can't read says why in words, not by its error's name" {
 }
 
 
-test "fleet profile refuses an unset or built-in provider and admits a configured connection" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
+test "fleet profile refuses an unset or retired provider and admits gateway and a configured connection" {
     const alloc = std.testing.allocator;
     var settings: Settings = .{};
     defer settings.deinit(alloc);
     try std.testing.expectError(error.FleetProviderUnavailable, selectProviderModel("gateway/default", &settings, null, null));
-    for ([_]model_provider.ProviderId{ .gateway, .codex, .grok, .google }) |retired| {
+    try std.testing.expectEqualStrings("gateway/default", (try selectProviderModel("gateway/default", &settings, .gateway, null)).model);
+    try std.testing.expectEqualStrings("override/model", (try selectProviderModel("gateway/default", &settings, .gateway, "override/model")).model);
+    var gateway_settings = try parseSettingsJson(alloc, "{\"provider\":\"gateway\",\"credential_source\":\"ai_gateway_api_key\"}");
+    defer gateway_settings.deinit(alloc);
+    try resolve_provider_selection(&gateway_settings, .resolve);
+    try std.testing.expectEqual(model_provider.ProviderId.gateway, gateway_settings.provider.?);
+    try std.testing.expectEqual(types.CredentialSource.ai_gateway_api_key, gateway_settings.credential_source.?);
+    for ([_]model_provider.ProviderId{ .codex, .grok, .google }) |retired| {
         try std.testing.expectError(error.FleetProviderUnavailable, selectProviderModel("gateway/default", &settings, retired, "override/model"));
         try std.testing.expectError(error.FleetProviderUnavailable, settingsModelFor("gateway/default", &settings.models, retired, null));
     }
-    for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |name| {
+    for ([_][]const u8{ "google", "codex", "grok" }) |name| {
         const json = try alloc.print("{{\"provider\":\"{s}\"}}", .{name});
         defer alloc.free(json);
         var configured = try parseSettingsJson(alloc, json);
         defer configured.deinit(alloc);
-        try std.testing.expectError(error.FleetProviderUnavailable, resolve_provider_selection(&configured, .resolve));
+        try std.testing.expectError(error.UnknownConfiguredProvider, resolve_provider_selection(&configured, .resolve));
     }
     const openrouter = model_provider.parse("openrouter").?;
     try settings.models.putCopy(alloc, openrouter, "zdr/model");

@@ -497,7 +497,7 @@ pub fn publishTurnPhase(stream_ctx: *StreamChunkContext, phase: types.TurnPhase)
 /// calls runs here: the attempt failed, or its reply ended with no call for
 /// fx to run, as when the provider ran its tool. A steer then cuts the turn
 /// short again, as in a reply with no tool call (worker_runtime.zig
-/// `applyToolBoundaryPhaseLocked`, libfx_steering.zig `noteToolsPhaseEnded`).
+/// `applyToolBoundaryPhaseLocked`, steering.zig `noteToolsPhaseEnded`).
 pub fn endToolsPhase(stream_ctx: *StreamChunkContext) void {
     if (stream_ctx.holds_tools_phase) publishTurnPhase(stream_ctx, .working);
 }
@@ -798,7 +798,6 @@ fn publishAssistantChunkResolved(stream_ctx: *StreamChunkContext, chunk: []const
 }
 
 fn pushStagedAssistantTail(stream_ctx: *StreamChunkContext, chunk: []const u8) !void {
-    if (comptime !assistant_presentation.builds_previews) return;
     if (!stream_ctx.hooks.render_assistant_text) return;
     const sink = stream_ctx.semantic_presentation orelse return;
     if (sink.assistant_tail == null) return;
@@ -973,7 +972,6 @@ pub fn flushAssistantStream(stream_ctx: *StreamChunkContext) !void {
 
 /// Ends the tail of this stream. The empty tail replaces the last one sent.
 pub fn finishAssistantTail(stream_ctx: *StreamChunkContext) !void {
-    if (comptime !assistant_presentation.builds_previews) return;
     const sink = stream_ctx.semantic_presentation orelse return;
     if (sink.assistant_tail == null) return;
     const empty = try stream_ctx.alloc.alloc(assistant_presentation.Event, 0);
@@ -983,7 +981,6 @@ pub fn finishAssistantTail(stream_ctx: *StreamChunkContext) !void {
 /// Sends the rendered tail when it differs from the one sent last. A sink
 /// with no tail consumer gets no preview built.
 fn sendAssistantTail(stream_ctx: *StreamChunkContext) !void {
-    if (comptime !assistant_presentation.builds_previews) return;
     const sink = stream_ctx.semantic_presentation orelse return;
     if (sink.assistant_tail == null) return;
     const alloc = stream_ctx.alloc;

@@ -19,34 +19,19 @@ const skill_contract = @import("../skills/skill_contract.zig");
 const tool_dispatch = @import("tool_dispatch.zig");
 const tool_args = @import("tool_args.zig");
 const json_depth = @import("../shared/json_depth.zig");
-const build_options = @import("build_options");
 
 const Allocator = std.mem.Allocator;
-
-/// Whether this build has the toolbox tool. libfx builds have none of fx's
-/// own tools.
-pub const built = build_options.builtin_tools;
 
 /// The name of the tool that opens and runs what the menu lists.
 pub const tool_name = "toolbox";
 
-/// The name a call has when it is the toolbox tool, or null in a build
-/// without it, where a host's own tool may have the name. Code that cannot
-/// import this file, such as the compactor, is handed it; every other reader
-/// of a call's name asks `isCall`.
-pub const call_name: ?[]const u8 = if (built) tool_name else null;
-
-/// Whether a call or tool named `name` is the toolbox tool. Never in a build
-/// without it, where a host's own tool may have the name: there this is false
-/// at compile time, so every toolbox branch after it drops out of the build.
+/// Whether a call or tool named `name` is the toolbox tool.
 pub inline fn isCall(name: []const u8) bool {
-    if (comptime call_name == null) return false;
-    return std.mem.eql(u8, name, call_name.?);
+    return std.mem.eql(u8, name, tool_name);
 }
 
 /// Whether a request's advertised tools include toolbox.
 pub inline fn isAdvertised(advertised_names: []const []const u8) bool {
-    if (comptime !built) return false;
     for (advertised_names) |name| if (isCall(name)) return true;
     return false;
 }
@@ -199,13 +184,6 @@ fn skillNamed(arena: Allocator, locations: ?*const skill_contract.Locations, tar
     };
     for (catalog.skills) |skill| if (std.mem.eql(u8, skill.path, path)) return skill.name;
     return target;
-}
-
-/// Whether toolbox runs `tool` for the model. A host's own tool is called
-/// directly instead: a durable session reruns it by its name after a crash,
-/// under the host's rerun policy.
-pub fn runs(tool: tool_dispatch.Tool) bool {
-    return tool.executor_kind != .host;
 }
 
 pub const Carried = struct {
@@ -407,13 +385,12 @@ test "the MCP tool a call runs is its own name or the one its toolbox run carrie
 /// start to end, live and after a resume. Null for any other call, which
 /// keeps toolbox's own rows: an open or a search, a run of an MCP tool,
 /// whose row already reads as a direct call of it, and a run of a name
-/// `registry` doesn't hold or that toolbox doesn't run. The result borrows
+/// `registry` doesn't hold. The result borrows
 /// `call` and `arena`.
 pub fn shownBuiltinRun(arena: Allocator, registry: tool_dispatch.Registry, call: core_types.ToolCall) Allocator.Error!?core_types.ToolCall {
     const run = (try carriedCall(arena, call.name, call.arguments_json)) orelse return null;
     if (isCall(run.name) or core_types.isMcpToolName(run.name)) return null;
     const tool = registry.lookup(run.name) orelse return null;
-    if (!runs(tool.*)) return null;
     var shown = call;
     shown.name = tool.name;
     shown.arguments_json = run.arguments_json;

@@ -14,7 +14,6 @@
 //! controls, so the libfx artifacts leave them out.
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const io_mod = @import("../shared/io.zig");
 const hold_marker = @import("../shared/hold_marker.zig");
 
@@ -43,7 +42,6 @@ pub fn holdCancelScan() void {
 
 /// Called by `Session.write` with the batch passed to the session manager.
 pub fn recordWriteBatch(events: anytype) void {
-    if (comptime build_options.libfx) return;
     if (builtin.is_test) {
         if (test_write_sink) |sink| sink(if (events.len > 0) @ptrCast(events.ptr) else null, events.len);
     }
@@ -51,7 +49,6 @@ pub fn recordWriteBatch(events: anytype) void {
 
 /// Called by a write that took `count` due records, before it appends them.
 pub fn holdDueRecords(count: usize) void {
-    if (comptime build_options.libfx) return;
     if (builtin.is_test) {
         if (test_hold) |hold| hold(count);
         return;
@@ -76,7 +73,7 @@ pub fn holdDueRecords(count: usize) void {
 /// With `FX_TEST_CANCEL_MARK_SYNCED` set, writes that file, so a test can
 /// end fx in the moment after the sync and before the turn's own end.
 pub fn noteCancelMarkSynced() void {
-    if (comptime build_options.libfx or builtin.is_test) return;
+    if (comptime builtin.is_test) return;
     const path = io_mod.getenvAbsolutePath("FX_TEST_CANCEL_MARK_SYNCED") orelse return;
     // A test that finds no file fails on its own wait.
     hold_marker.write(path, "cancel_mark_synced") catch {};
@@ -85,7 +82,7 @@ pub fn noteCancelMarkSynced() void {
 /// With `FX_TEST_CANCEL_MARK_DEFERRED=1`, the cancel marker leaves every mark
 /// to the close, so a test can close fx between the cancel and its mark.
 pub fn cancelMarkDeferred() bool {
-    if (comptime build_options.libfx or builtin.is_test) return false;
+    if (comptime builtin.is_test) return false;
     const value = io_mod.getenv("FX_TEST_CANCEL_MARK_DEFERRED") orelse return false;
     return std.mem.eql(u8, value, "1");
 }
@@ -95,7 +92,7 @@ pub fn cancelMarkDeferred() bool {
 /// no tool runs without its saved intent (`tests/e2e/cli.test.ts` and
 /// `tests/e2e/acp.test.ts`, "a refused tool-call write runs no tool").
 pub fn toolCallsWriteFails() bool {
-    if (comptime build_options.libfx or builtin.is_test) return false;
+    if (comptime builtin.is_test) return false;
     const value = io_mod.getenv("FX_TEST_SESSION_TOOL_CALLS_FAIL") orelse return false;
     return std.mem.eql(u8, value, "1");
 }

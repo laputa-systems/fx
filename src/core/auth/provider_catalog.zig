@@ -1,6 +1,5 @@
 const std = @import("std");
 const model_provider = @import("../config/model_provider.zig");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const types = @import("../shared/types.zig");
 
 pub const Entry = struct {
@@ -15,45 +14,7 @@ pub const Entry = struct {
 };
 
 /// The order here is the order of every list of providers to choose from.
-pub const entries: []const Entry = if (fleet_profile.enabled) &.{} else &[_]Entry{
-    .{
-        .id = .gateway,
-        .slug = "vercel",
-        .aliases = &.{ "gateway", "ai-gateway" },
-        .name = "Vercel AI Gateway",
-        .route_name = "Vercel AI Gateway",
-        .description = "Vercel account or AI Gateway billing",
-        .subscription = false,
-        .login_source = .fx_login,
-    },
-    .{
-        .id = .google,
-        .slug = "google",
-        .name = "Google",
-        .route_name = "Google",
-        .description = "Google AI Ultra plan or Gemini API key",
-        .subscription = false,
-        .login_source = .gemini_api_key,
-    },
-    .{
-        .id = .codex,
-        .slug = "codex",
-        .name = "Codex",
-        .route_name = "Codex subscription",
-        .description = "ChatGPT Plus, Pro, Business, Enterprise, or Edu subscription",
-        .subscription = true,
-        .login_source = .chatgpt_subscription,
-    },
-    .{
-        .id = .grok,
-        .slug = "grok",
-        .name = "Grok",
-        .route_name = "Grok subscription",
-        .description = "SuperGrok or X Premium subscription",
-        .subscription = true,
-        .login_source = .grok_subscription,
-    },
-};
+pub const entries: []const Entry = &.{};
 
 /// The sign-in names joined with `|`, as `fx login` and `/logout` usage shows them.
 pub const slug_choices: []const u8 = blk: {
@@ -94,6 +55,17 @@ const configured_entry = Entry{
     .login_source = .configured,
 };
 
+const gateway_entry = Entry{
+    .id = .gateway,
+    .slug = "vercel",
+    .aliases = &.{ "gateway", "ai-gateway" },
+    .name = "Vercel AI Gateway",
+    .route_name = "Vercel AI Gateway",
+    .description = "AI Gateway billing through AI_GATEWAY_API_KEY",
+    .subscription = false,
+    .login_source = .ai_gateway_api_key,
+};
+
 const unavailable_entry = Entry{
     .id = .gateway,
     .slug = "unavailable",
@@ -105,45 +77,21 @@ const unavailable_entry = Entry{
 };
 
 pub fn find(id: model_provider.ProviderId) *const Entry {
-    if (id == .configured) return &configured_entry;
-    if (comptime fleet_profile.enabled) return &unavailable_entry;
-    for (entries) |*entry| if (entry.id.eql(id)) return entry;
-    unreachable;
+    return switch (id) {
+        .gateway => &gateway_entry,
+        .configured => &configured_entry,
+        .codex, .grok, .google => &unavailable_entry,
+    };
 }
 
 pub fn label(id: model_provider.ProviderId) []const u8 {
     return find(id).route_name;
 }
 
-test "auth provider catalog uses the model provider identity and explicit aliases" {
-    try std.testing.expectEqual(model_provider.ProviderId.gateway, parse("vercel").?);
-    try std.testing.expectEqual(model_provider.ProviderId.gateway, parse("gateway").?);
-    try std.testing.expectEqual(model_provider.ProviderId.codex, parse("codex").?);
-    try std.testing.expectEqual(model_provider.ProviderId.grok, parse("grok").?);
-    try std.testing.expectEqual(model_provider.ProviderId.google, parse("google").?);
-    try std.testing.expectEqual(model_provider.ProviderId.google, parse("GOOGLE").?);
-    try std.testing.expect(parse("openai-codex") == null);
-    try std.testing.expect(parse("chatgpt") == null);
-    try std.testing.expect(parse("unknown") == null);
-    try std.testing.expect(find(.codex).subscription);
-    try std.testing.expect(find(.grok).subscription);
-    const google = find(.google);
-    try std.testing.expectEqualStrings("google", google.slug);
-    try std.testing.expectEqualStrings("Google", google.name);
-    try std.testing.expectEqualStrings("Google", google.route_name);
-    try std.testing.expectEqualStrings("Google AI Ultra plan or Gemini API key", google.description);
-    try std.testing.expect(!google.subscription);
-    try std.testing.expectEqual(types.CredentialSource.gemini_api_key, google.login_source);
-}
-
-test "catalog lists Vercel first, then Google, Codex, and Grok" {
-    const expected = [_]model_provider.ProviderId{ .gateway, .google, .codex, .grok };
-    try std.testing.expectEqual(expected.len, entries.len);
-    for (expected, entries) |id, entry| try std.testing.expect(entry.id.eql(id));
-}
-
-test "the catalog names its providers in its own order" {
-    try std.testing.expectEqualStrings("vercel|google|codex|grok", slug_choices);
-    try std.testing.expectEqualStrings("gateway, google, codex, grok", provider_name_list);
-    for (provider_names, entries) |name, entry| try std.testing.expect(model_provider.parse(name).?.eql(entry.id));
+test "the catalog parses no retired provider name" {
+    for ([_][]const u8{ "vercel", "gateway", "codex", "grok", "google" }) |name| {
+        try std.testing.expect(parse(name) == null);
+    }
+    try std.testing.expectEqual(@as(usize, 0), entries.len);
+    try std.testing.expectEqualStrings("Configured provider", label(model_provider.parse("configured").?));
 }

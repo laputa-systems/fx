@@ -35,8 +35,6 @@ const signal_disposition = @import("../shared/signal_disposition.zig");
 const diff_mod = @import("../output/diff.zig");
 const file_mutation = @import("../tooling/file_mutation.zig");
 const gateway_error_format = @import("../shared/gateway_error_format.zig");
-const http_pool = @import("../shared/http_pool.zig");
-const gateway_client = @import("../../gateway/client.zig");
 const image_attachments = @import("../images/image_attachments.zig");
 const hooks = @import("../hooks/hooks.zig");
 const io_mod = @import("../shared/io.zig");
@@ -44,9 +42,7 @@ const hooks_host = @import("../hooks_host/hooks_host.zig");
 const closer = @import("../agent/runtime/closer.zig");
 const select_watch = @import("../shared/select_watch.zig");
 const shell_snapshot = @import("../terminal/shell_snapshot.zig");
-const session_title_generation = @import("../session/session_title_generation.zig");
 const config_runtime = @import("../config/config_runtime.zig");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const terminal_env = @import("../shared/terminal_env.zig");
 const cli_config = @import("cli_config.zig");
 const command_specs = @import("../slash_commands/command_specs.zig");
@@ -55,9 +51,6 @@ const flag_placement = @import("flag_placement.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const model_provider = @import("../config/model_provider.zig");
 const configured_provider = @import("../config/configured_provider.zig");
-const token_pass = @import("../gateway/token_pass.zig");
-const token_pass_team = @import("../gateway/token_pass_team.zig");
-const token_pass_check = @import("../gateway/token_pass_check.zig");
 const builtin_commands = @import("../../builtins/commands.zig");
 const cli_flags = @import("cli_flags.zig");
 const output_contracts = @import("../output/output_contracts.zig");
@@ -116,10 +109,8 @@ const tool_runtime = @import("../tooling/tool_runtime.zig");
 const mcp_call_capability = @import("../tool_bridge/tool_bridge.zig").capability;
 const mcp_call_bridge = @import("../tool_bridge/tool_bridge.zig").bridge;
 const sandbox_policy = @import("../runner/runner.zig");
-const host_target = @import("../hosts/target.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");
 const web_fetch_runtime = @import("../tooling/web_fetch_runtime.zig");
-const web_search_runtime = @import("../tooling/web_search_runtime.zig");
 const types = @import("../shared/types.zig");
 const history_range = @import("../shared/history_range.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
@@ -836,12 +827,8 @@ const StdinSource = union(enum) {
 
 const stdin_prompt_resource_byte_limit: usize = 8 * 1024 * 1024;
 
-/// The sign-in one ask subagent run owns. A parent refresh replaces the key
-/// `AskContext` points at and frees the one it held, while the child still
-/// runs, so the child copies the three values under `credential_mutex`, which
-/// `adoptRefreshedAskCredential` holds while it replaces and frees them
-/// (`src/core/cli/cli_ask.zig` "an ask subagent keeps the sign-in a refresh
-/// replaces").
+/// The sign-in one ask subagent run owns: the child copies the key and its
+/// account fields under `credential_mutex`.
 const ChildSignIn = struct {
     api_key: []u8,
     credential_source: ?types.CredentialSource,
@@ -909,7 +896,6 @@ const AskContext = struct {
     gateway_team: ?[]const u8 = null,
     credential_source: ?types.CredentialSource = null,
     account_id: ?[]const u8 = null,
-    refreshed_credential: ?credentials.Credential = null,
     provider: model_provider.ProviderId = .gateway,
     model_catalog_access: credentials.CatalogAccess = .{ .public_only = .no_credential },
     model: []const u8 = "",
@@ -1040,14 +1026,13 @@ const AskContext = struct {
     /// (`observeToolResult`); set up by `toolResultObserver`.
     tool_result_observer: observation.Observer = undefined,
     stream_events_mutex: std.Io.Mutex = .init,
-    web_search_progress_mutex: std.Io.Mutex = .init,
+    web_fetch_progress_mutex: std.Io.Mutex = .init,
     step_count: usize = 0,
     /// The usage of every main turn that has ended. The agent keeps only the
     /// running turn's, and each turn starts it over, so the run's total is
     /// kept here (`takeTurnUsage`).
     usage_total: types.Usage = .{},
     web_fetch_runtime: web_fetch_runtime.Runtime = web_fetch_runtime.Runtime.init(.{}),
-    web_search_runtime: web_search_runtime.Runtime,
     capability_resolver: gateway_provider.CapabilityResolver = .{},
     lifecycle_runtime: hooks.Runtime,
     lifecycle_view: hooks.RuntimeView,
@@ -1078,9 +1063,6 @@ const AskContext = struct {
             .seed_model = cfg.default_model,
             .mode_id = cfg.mode_registry.default_mode_id,
             .session = session_runtime.SessionRuntime.init(cfg.max_history_turns),
-            .web_search_runtime = web_search_runtime.Runtime.init(.{
-                .provider = cfg.provider_set.gateway.fx_search,
-            }),
             .terminal_client = terminal_client_runtime.Runtime.init(
                 cfg.process_provider,
             ),
@@ -1124,8 +1106,6 @@ const AskContext = struct {
         // `fx ask` is the whole process: retention's maintenance ends here.
         if (comptime turn_capture.supported) turn_capture.finishMaintenance();
         self.web_fetch_runtime.deinit(self.alloc);
-        self.web_search_runtime.deinit();
-        if (self.refreshed_credential) |*credential| credential.deinit(self.alloc);
         self.capability_resolver.deinit(self.alloc);
         self.lifecycle_runtime.deinit();
         if (self.user_hooks) |*rt| rt.deinit();
@@ -1438,16 +1418,6 @@ const AskContext = struct {
 
     fn toolContext(self: *AskContext) tool_runtime.Context {
         const provider_capabilities = self.cfg.provider_set.select(self.provider).capabilities;
-        if (provider_capabilities.fx_search) {
-            self.web_search_runtime.configure(.{
-                .api_key = self.api_key,
-                .credential_source = self.credential_source,
-                .gateway_team = self.gateway_team,
-                .worker_model = self.model,
-                .gateway_retry_count = self.cfg.gateway_retry_count,
-                .gateway_chat_url = self.cfg.gateway_chat_url,
-            });
-        }
         var tc: tool_runtime.Context = .{
             .workspace_root = self.workspace_root,
             .sandbox_policy = self.sandbox_policy,
@@ -1502,9 +1472,6 @@ const AskContext = struct {
             .web_fetch_artifact_store = self.session.webFetchArtifactStore(),
             .web_fetch_artifact_error = self.session.webFetchArtifactError(),
             .web_fetch_progress = .{ .context = @ptrCast(self), .on_progress = onWebFetchProgress },
-            .web_search_runtime_ready = false,
-            .web_search_backend = if (provider_capabilities.fx_search) self.web_search_runtime.dispatchBackend() else null,
-            .web_search_progress = .{ .context = @ptrCast(self), .on_progress = onWebSearchProgress },
             .model_capability_resolver = .{
                 .ctx = @ptrCast(self),
                 .resolve_fn = resolveModelCapabilities,
@@ -2305,7 +2272,6 @@ const AskExitScope = struct {
     owned_prompt: ?[]u8 = null,
     startup: ?*startup_state.StartupState = null,
     shutdown_command_auth: bool = false,
-    gateway_pool: ?*http_pool.HttpPool = null,
     owned_resumed_model: ?[]u8 = null,
     presenter: ?*?ask_presentation.Runtime = null,
     ctx: ?*AskContext = null,
@@ -2313,14 +2279,12 @@ const AskExitScope = struct {
     /// The launch credential read that runs beside the setup, until the
     /// step that needs the credential takes it.
     startup_read: ?*startup_credential_read.Read = null,
-    token_pass_run: ?*?token_pass_check.Check = null,
     restored_image_catalog: ?[]types.ImageAttachment = null,
     current_images: ?[]types.ImageAttachment = null,
     delete_unreferenced_images: bool = false,
     authorized_image_catalog: ?[]types.ImageAttachment = null,
     tool_projection: ?*tool_projection_mod.EffectiveToolProjection = null,
     context_history: ?[]types.HistoryTurn = null,
-    title_task: ?*session_title_generation.Task = null,
     toolbox_arena_state: ?*std.heap.ArenaAllocator = null,
 
     noinline fn release(self: *const AskExitScope) void {
@@ -2330,7 +2294,6 @@ const AskExitScope = struct {
         // Next: it reads with the run's startup transport.
         if (self.startup_read) |read| read.deinit();
         if (self.toolbox_arena_state) |arena| arena.deinit();
-        if (self.title_task) |task| completeAskTitleTask(self.ctx.?, task);
         if (self.context_history) |h| types.freeHistoryTurnSlice(self.alloc, h);
         if (self.tool_projection) |proj| proj.deinit(self.alloc);
         if (self.authorized_image_catalog) |cat| types.freeImageAttachmentSlice(self.alloc, cat);
@@ -2339,9 +2302,6 @@ const AskExitScope = struct {
         }
         if (self.current_images) |imgs| types.freeImageAttachmentSlice(self.alloc, imgs);
         if (self.restored_image_catalog) |cat| types.freeImageAttachmentSlice(self.alloc, cat);
-        if (self.token_pass_run) |tp_ptr| {
-            if (tp_ptr.*) |*check| check.finish(self.alloc, "ask_finished");
-        }
         if (self.routed_credential) |cred_ptr| {
             if (cred_ptr.*) |*cred| cred.deinit(self.alloc);
         }
@@ -2350,9 +2310,6 @@ const AskExitScope = struct {
             if (p_ptr.*) |*value| value.deinit();
         }
         if (self.owned_resumed_model) |m| self.alloc.free(m);
-        if (self.gateway_pool) |pool| {
-            if (pool.deinit() == .destroyed) self.alloc.destroy(pool);
-        }
         if (self.shutdown_command_auth) command_auth.shutdown();
         if (self.startup) |s| s.deinit(self.alloc);
         if (self.owned_prompt) |p| self.alloc.free(p);
@@ -2451,20 +2408,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     try checkHeadlessCancellation(options.deps);
     applyAskThemeChoice(startup.theme);
     cfg.provider_set.definitions = startup.configured_providers.definitions;
-    // Bind gateway chat traffic to a per-process connection pool whatever
-    // provider the run starts on, as the terminal does: a resumed session can
-    // still be on AI Gateway. Warm one connection in the background only when
-    // the run starts there.
-    if (io_mod.getenv("FX_BENCH") == null) {
-        if (alloc.create(http_pool.HttpPool)) |pool| {
-            pool.init(alloc);
-            scope.gateway_pool = pool;
-            cfg.provider_set.useGatewayHttpPool(pool);
-            if (startup.provider == .gateway) {
-                if (gateway_client.resolveChatUrlForWarmup(cfg.gateway_chat_url)) |url| pool.warmAsync(url);
-            }
-        } else |_| {}
-    }
 
     var permission_mode = toCorePermissionMode(startup.permission_mode);
     const mode_id: []const u8 = cfg.mode_registry.default_mode_id;
@@ -2510,10 +2453,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         options.resume_target == null and startup.credential == null and scope.startup_read == null)
     {
         if (startup.credential_load_failure) |failure| {
-            if (failure.err == error.GoogleSignInRequired) return error.GoogleSignInRequired;
-            if (failure.source == .google_subscription and auth_runtime.isGoogleSessionDamagedError(failure.err)) {
-                return error.GoogleSessionDamaged;
-            }
             if (auth_runtime.preparationError(auth_runtime.classifyCredentialFailure(failure.source, failure.err))) |err| return err;
         }
         return missingCredentialResult(alloc, options, startup.provider, startup.credential_source_preference, startup.configured_providers.definitions);
@@ -2577,9 +2516,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         debug_trace.logf("hooks", "could not start hooks: {s}", .{@errorName(err)});
         break :blk null;
     };
-    if (comptime !host_target.is_wasm) {
-        if (startup.sandbox_execution) ctx.sandbox_policy = sandbox_policy.loadForProcess(alloc);
-    }
+    if (startup.sandbox_execution) ctx.sandbox_policy = sandbox_policy.loadForProcess(alloc);
     ctx.session.setConversationLanguageFromUserMessage(owned_prompt);
     if (options.save_session) {
         try ctx.checkCancellation();
@@ -2709,12 +2646,10 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         ctx.account_id = null;
         ctx.model_catalog_access = .host_managed;
     } else {
-        const startup_matches_final_model = if (startup.credential) |credential|
+        const startup_credential_is_final = if (startup.credential) |credential|
             startup.provider.same_authority(ctx.provider) and model_provider.authorizesCredential(ctx.provider, credential.source)
         else
             false;
-        const startup_credential_is_final = startup_matches_final_model and
-            !credentials.sourceRefreshable(startup.credential.?.source);
         const credential: *const credentials.Credential = if (startup_credential_is_final)
             &startup.credential.?
         else routed: {
@@ -2750,7 +2685,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
             break :routed &routed_credential.?;
         };
         // A Ctrl-C after the resumed session's refresh sent ends the run here,
-        // before the Token Pass check or the image catalog starts.
+        // before the image catalog starts.
         try ctx.checkCancellation();
         ctx.api_key = credential.token;
         ctx.gateway_team = credential.gatewayTeam();
@@ -2764,60 +2699,8 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         );
     }
 
-    // A team with Token Pass starts a new session on the Token Pass default
-    // when nothing chose the model. The check refreshes the saved answer
-    // while the turn runs, and waits for it only when fx has none.
-    var token_pass_run: ?token_pass_check.Check = null;
-    scope.token_pass_run = &token_pass_run;
-    var token_pass_start = false;
-    // Unit tests share the real provider bundles, so a test's check would ask
-    // AI Gateway, and a request it walked away from frees into the test
-    // allocator after the test ended.
-    const token_pass_source: ?credentials.Source = if (comptime std_builtin.is_test)
-        null
-    else if (ctx.provider == .gateway and cfg.auth_mode != .host_managed)
-        ctx.credential_source
-    else
-        null;
-    if (token_pass_source) |source| {
-        if (token_pass_check.name(alloc, source, ctx.api_key, ctx.account_id, ctx.gateway_team)) |named| {
-            token_pass_run = .{
-                .named = named,
-                .home = io_mod.homeDir(),
-                // A run that saves nothing (`--no-save`) leaves the saved answer as it was.
-                .use = if (options.save_session) .read_and_save else .read_only,
-            };
-            token_pass_run.?.begin(
-                alloc,
-                cfg.provider_set.select(.gateway).credits orelse gateway_provider.unavailable_credits_provider,
-                .{ .credential = ctx.api_key, .credential_source = source, .tenant = ctx.gateway_team },
-            );
-            const nothing_chose_model = startup.model_source == .compiled_default and
-                options.model_override == null and
-                ctx.requested_resume == null and
-                ctx.session.agent.history.items.len == 0;
-            if (nothing_chose_model) token_pass_run.?.awaitAnswer(alloc, null);
-            // Without an answer, the catalog's Token Pass marks can answer for
-            // the team; the turn reuses the catalog this loads.
-            if (nothing_chose_model and !token_pass_run.?.has_pass and !token_pass_run.?.answered) {
-                _ = resolveModelCapabilities(&ctx, alloc, ctx.model) catch |err| {
-                    debug_trace.logf("token_pass", "catalog not loaded for the start model err={s}", .{@errorName(err)});
-                };
-                _ = token_pass_run.?.observeCatalog(alloc);
-            }
-            if (token_pass_run.?.has_pass and nothing_chose_model) {
-                debug_trace.logf("token_pass", "start model={s}", .{token_pass.default_model});
-                ctx.model = token_pass.default_model;
-                token_pass_start = true;
-                // Token Pass credit pays only for standard speed.
-                if (options.fast_override == null) ctx.turn_settings.fast_mode = false;
-                if (options.ultrafast_override == null) ctx.turn_settings.ultrafast_mode = false;
-            }
-        }
-    }
-
     // The one point where the run's model and its catalog access are final:
-    // after sign-in and Token Pass, and before the first request. The effort
+    // after sign-in, and before the first request. The effort
     // check reads the model's real catalog here, and the run's choices are
     // saved only once the run goes ahead.
     if (options.effort_override orelse profile.effort) |effort| {
@@ -2835,11 +2718,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
             ctx.session_write_mutex.lockUncancelable(io_mod.getIo());
             defer ctx.session_write_mutex.unlock(io_mod.getIo());
             try saveRunChoices(alloc, v2, run_choices);
-        }
-        if (token_pass_start) {
-            ctx.session_write_mutex.lockUncancelable(io_mod.getIo());
-            defer ctx.session_write_mutex.unlock(io_mod.getIo());
-            try saveStartModel(alloc, v2, ctx.model);
         }
         if (run_choices.provider_not_kept) |not_kept| {
             const line = try not_kept.text(alloc);
@@ -2954,13 +2832,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     const deps = agentRuntimeDeps(&ctx);
     const semantic_presentation = if (ctx.presenter) |value| value.semanticSink() else null;
     try ctx.checkCancellation();
-    const title_task = maybeStartAskTitleTask(
-        &ctx,
-        startup.session_title_generation,
-        owned_prompt,
-        options.save_session and ctx.requested_resume == null,
-    );
-    scope.title_task = title_task;
     var toolbox_arena_state = std.heap.ArenaAllocator.init(alloc);
     scope.toolbox_arena_state = &toolbox_arena_state;
     const toolbox_mcp_servers = try toolboxMcpServerNames(toolbox_arena_state.allocator(), &ctx);
@@ -3141,96 +3012,6 @@ fn runAskTurn(
         },
     };
     return null;
-}
-
-/// Starts background title generation for a fresh saved session. The task runs
-/// concurrently with the first turn and is applied by `completeAskTitleTask`
-/// on every exit path. The locally derived title remains when generation is
-/// skipped or unavailable.
-fn maybeStartAskTitleTask(
-    ctx: *AskContext,
-    setting_enabled: bool,
-    prompt: []const u8,
-    fresh_session: bool,
-) ?*session_title_generation.Task {
-    // Unit tests share the real provider bundles; never spawn network side
-    // calls from a test process. Wiring is covered by e2e mock servers.
-    if (comptime @import("builtin").is_test) return null;
-    if (comptime @import("builtin").target.os.tag == .wasi) return null;
-    if (!setting_enabled or !fresh_session) return null;
-    if (ctx.session.agent.history.items.len != 0) return null;
-    const session_id = ctx.activeSessionId() orelse return null;
-    const bundle = ctx.cfg.provider_set.select(ctx.provider);
-    const provider_title_model = bundle.title_model orelse return null;
-    // A Token Pass session of a team with Token Pass titles itself with a
-    // Token Pass model the catalog marks, so the title waits for the catalog
-    // the turn would load anyway.
-    const title_model = if (ctx.provider == .gateway) title: {
-        _ = resolveModelCapabilities(ctx, ctx.alloc, ctx.model) catch |err| {
-            debug_trace.logf("token_pass", "catalog not loaded for the title model err={s}", .{@errorName(err)});
-        };
-        break :title token_pass_team.modelForSideCall(.title, ctx.model, provider_title_model);
-    } else provider_title_model;
-    const agent_stream = bundle.agent_stream orelse return null;
-    const excerpt = session_title_generation.promptExcerpt(prompt) orelse return null;
-    // A custom connection may need no key; its adapter checks the one it gets.
-    if (ctx.credential_source != .host_managed and ctx.credential_source != .configured and ctx.api_key.len == 0) return null;
-    const task = session_title_generation.Task.create(.{
-        .session_id = session_id,
-        .model = title_model,
-        .provider = ctx.provider,
-        .prompt_excerpt = excerpt,
-        .api_key = if (ctx.api_key.len > 0) ctx.api_key else null,
-        .gateway_team = ctx.gateway_team,
-        .account_id = ctx.account_id,
-        .credential_source = ctx.credential_source,
-        .reads_shared_sign_in = true,
-        .stream_provider = agent_stream,
-        .gateway_routing = .on(ctx.provider, ctx.turn_settings.provider_order, ctx.turn_settings.provider_strict),
-    }) catch return null;
-    task.spawn() catch |err| {
-        debug_trace.logf("session", "event=title_generation result=unavailable reason=spawn err={s}", .{@errorName(err)});
-        task.destroy();
-        return null;
-    };
-    return task;
-}
-
-/// `fx ask` exits as soon as its turn ends without waiting for title generation.
-const title_exit_grace_ms: u32 = 0;
-
-/// Installs a generated title if the task finished before the turn ended, and
-/// otherwise cancels it immediately with no exit wait. A pending title is
-/// dropped and traced, and the session keeps the title derived from its first
-/// prompt.
-fn completeAskTitleTask(ctx: *AskContext, task: *session_title_generation.Task) void {
-    defer task.destroy();
-    task.joinOrCancel(ctx.cancelFlag(), title_exit_grace_ms);
-    if (task.takeReply()) |reply| {
-        if (ctx.v2 != null and std.mem.eql(u8, ctx.activeSessionId() orelse "", task.session_id)) {
-            SessionCallbacks.replyUsage(@ptrCast(ctx), reply) catch |err| {
-                debug_trace.logf("session", "event=title_usage_record_failed surface=ask err={s}", .{@errorName(err)});
-            };
-        } else {
-            const reason = if (ctx.v2 == null) "no_session" else "session_changed";
-            debug_trace.logf("session", "event=title_usage_not_saved reason={s} surface=ask session={s}", .{ reason, task.session_id });
-        }
-    }
-    const title = task.takeTitle() orelse return;
-    defer std.heap.c_allocator.free(title);
-    ctx.session_write_mutex.lockUncancelable(io_mod.getIo());
-    defer ctx.session_write_mutex.unlock(io_mod.getIo());
-    if (ctx.v2) |v2| {
-        if (!std.mem.eql(u8, v2.id(), task.session_id)) {
-            debug_trace.logf("session", "event=title_generation_apply result=dropped reason=session_changed session={s}", .{task.session_id});
-            return;
-        }
-        const installed = v2.installGeneratedTitle(ctx.session.agent.history.items, title) catch |err| {
-            debug_trace.logf("session", "event=title_generation_apply result=failed session={s} err={s}", .{ task.session_id, @errorName(err) });
-            return;
-        };
-        if (installed) debug_trace.logf("session", "event=title_generation_apply result=installed session={s}", .{task.session_id});
-    }
 }
 
 /// Reports a pending shell snapshot fallback once.
@@ -3484,7 +3265,6 @@ fn agentRuntimeDeps(ctx: *AskContext) agent_runtime.AgentRuntimeDeps {
         .begin_route_recovery_request = beginRouteRecoveryRequest,
         .push_command_output_complete = pushCommandOutputComplete,
         .push_http_error = pushHttpError,
-        .refresh_gateway_credential = refreshGatewayCredential,
         .available_model_capabilities = availableModelCapabilities,
         .resolve_model_capabilities = resolveModelCapabilities,
         .model_catalog_failure = modelCatalogFailure,
@@ -3502,79 +3282,6 @@ fn modelCatalogFailure(raw_ctx: *anyopaque) ?model_catalog.FailureCategory {
 fn releaseAgentTerminalLease(raw_ctx: *anyopaque, session_id: []const u8) !void {
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
     return tool_runtime.release_agent_terminal_lease(ctx.toolContext(), session_id);
-}
-
-fn refreshGatewayCredential(
-    raw_ctx: *anyopaque,
-    alloc: Allocator,
-    source: credentials.Source,
-    mode: auth_runtime.CredentialRefreshMode,
-    expected_account_id: ?[]const u8,
-    rejected_token: ?[]const u8,
-) !?agent_runtime.RefreshedGatewayCredential {
-    const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
-    if (mode == .if_needed and auth_runtime.requestPathCredentialVerifiedRecently(source)) {
-        debug_trace.logf("auth", "credential refresh skipped source={t} reason=verified_recently", .{source});
-        return null;
-    }
-    var transport: oauth_transport.Cancellable = .{
-        .inner = ctx.cfg.gateway_provider.oauth_transport,
-        .cancel_flag = ctx.cancelFlag(),
-        .cancel_until_sent = true,
-    };
-    var refreshed = (try auth_runtime.refreshCredentialForAccount(
-        transport.provider(),
-        ctx.alloc,
-        source,
-        mode,
-        expected_account_id,
-        rejected_token,
-    )) orelse return null;
-    defer refreshed.deinit(ctx.alloc);
-    // A team change is refused above, so the request keeps its team.
-    return .{ .token = try adoptRefreshedAskCredential(ctx, alloc, &refreshed) };
-}
-
-fn adoptRefreshedAskCredential(
-    ctx: *AskContext,
-    worker_alloc: Allocator,
-    refreshed: *credentials.Credential,
-) ![]u8 {
-    ctx.credential_mutex.lockUncancelable(io_mod.getIo());
-    defer ctx.credential_mutex.unlock(io_mod.getIo());
-    if (ctx.credential_source != refreshed.source) return error.CredentialAuthorityChanged;
-    if (!optionalCredentialFieldEqual(ctx.account_id, refreshed.accountId()) or
-        !optionalCredentialFieldEqual(ctx.gateway_team, refreshed.gatewayTeam()))
-    {
-        return error.CredentialAuthorityChanged;
-    }
-
-    const worker_token = try worker_alloc.dupe(u8, refreshed.token);
-    errdefer secret.zeroAndFree(worker_alloc, worker_token);
-    if (ctx.refreshed_credential) |*current| current.deinit(ctx.alloc);
-    ctx.refreshed_credential = refreshed.*;
-    refreshed.token = &.{};
-    refreshed.account_id = null;
-    refreshed.team_id = null;
-    refreshed.team_slug = null;
-
-    const current = &ctx.refreshed_credential.?;
-    ctx.api_key = current.token;
-    ctx.credential_source = current.source;
-    ctx.account_id = current.accountId();
-    ctx.gateway_team = current.gatewayTeam();
-    ctx.model_catalog_access = credentials.catalogAccessForCredentialAndAccount(
-        current.source,
-        current.token,
-        current.gatewayTeam(),
-        current.accountId(),
-    );
-    return worker_token;
-}
-
-fn optionalCredentialFieldEqual(left: ?[]const u8, right: ?[]const u8) bool {
-    if (left == null or right == null) return left == null and right == null;
-    return std.mem.eql(u8, left.?, right.?);
 }
 
 fn resolveModelCapabilities(raw_ctx: *anyopaque, _: Allocator, model: []const u8) model_capabilities.ResolveError!model_capabilities.Capabilities {
@@ -3634,13 +3341,6 @@ fn saveRunChoices(alloc: Allocator, v2: *session_adapter.Session, choices: sessi
     var current = try v2.currentPreferences(alloc);
     defer current.deinit(alloc);
     try v2.setPreferences(current.withRunChoices(choices));
-}
-
-/// Saves the Token Pass start model as the new session's model: a resume
-/// runs the saved model and never the start model, so it goes on with the
-/// model the session ran, as `fx acp` saves it (`session_pair.savedModel`).
-fn saveStartModel(alloc: Allocator, v2: *session_adapter.Session, model: []const u8) !void {
-    try saveRunChoices(alloc, v2, .{ .pair = .{ .provider = .gateway, .model = model } });
 }
 
 /// Why `--effort` names a level the run's model does not list, or null, by
@@ -5332,25 +5032,14 @@ fn clearPendingToolProgress(ctx: *AskContext) void {
     ctx.deferred_tool_progress.clearRetainingCapacity();
 }
 
-fn onWebSearchProgress(raw_ctx: *anyopaque, _: []const u8, progress: types.WebSearchProgress) void {
-    const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
-    if (ctx.output_mode.isTerminal()) return;
-    const alloc = std.heap.c_allocator;
-    const line = tool_presentation.formatWebSearchProgressPlain(alloc, progress) catch return;
-    defer alloc.free(line);
-    ctx.web_search_progress_mutex.lockUncancelable(io_mod.getIo());
-    defer ctx.web_search_progress_mutex.unlock(io_mod.getIo());
-    ctx.writeLine(line) catch {};
-}
-
 fn onWebFetchProgress(raw_ctx: *anyopaque, _: []const u8, progress: types.WebFetchProgress) void {
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
     if (ctx.output_mode.isTerminal()) return;
     const alloc = std.heap.c_allocator;
     const line = tool_presentation.formatWebFetchProgressPlain(alloc, progress) catch return;
     defer alloc.free(line);
-    ctx.web_search_progress_mutex.lockUncancelable(io_mod.getIo());
-    defer ctx.web_search_progress_mutex.unlock(io_mod.getIo());
+    ctx.web_fetch_progress_mutex.lockUncancelable(io_mod.getIo());
+    defer ctx.web_fetch_progress_mutex.unlock(io_mod.getIo());
     ctx.writeLine(line) catch {};
 }
 
@@ -6827,7 +6516,6 @@ const tainted_decision_notice = decision_line.tainted_notice;
 /// turns it off at a close signal and a Ctrl+Z, and on again at the resume.
 /// Returns whether it turned the mode on.
 fn beginRunPasteMode() bool {
-    if (comptime host_target.is_wasm) return false;
     const terminal = decision_line.pasteModeTerminal() orelse return false;
     ask_presentation.beginPasteMode(terminal);
     return true;
@@ -6892,12 +6580,10 @@ fn realStdinIsTty(_: ?*anyopaque) bool {
 }
 
 fn realStdinHungUp(_: ?*anyopaque) bool {
-    if (comptime host_target.is_wasm) return false;
     return terminal_hangup.terminalHungUp(std.posix.STDIN_FILENO);
 }
 
 fn realStdoutHungUp(_: ?*anyopaque) bool {
-    if (comptime host_target.is_wasm) return false;
     return terminal_hangup.terminalHungUp(std.posix.STDOUT_FILENO);
 }
 
@@ -7035,6 +6721,21 @@ fn testModelPromptOverlay(model: []const u8) ?[]const u8 {
     return if (std.mem.eql(u8, model, "model")) "test model overlay" else null;
 }
 
+const test_definitions = [_]configured_provider.Definition{.{
+    .id = "omlx",
+    .protocol = .@"openai-chat-completions",
+    .base_url = "http://127.0.0.1:8000/v1",
+    .auth = .none,
+}};
+
+fn testProvider() model_provider.ProviderId {
+    return model_provider.parse("omlx").?.bind(.{ .definitions = &test_definitions }) catch unreachable;
+}
+
+fn testConfiguredBundle(_: ?*anyopaque, _: *const configured_provider.Definition) provider_set.Bundle {
+    return .{};
+}
+
 fn testConfig() Config {
     return .{
         .command_usage = "ask [--auto|--full-access] [--image PATH] [--json] [--quiet] [--prompt-permissions] [--no-save] [--no-color] [--resume <last|<id>>] [--] <prompt>",
@@ -7044,7 +6745,7 @@ fn testConfig() Config {
         .gateway_chat_url = "https://example.invalid/chat",
         .gateway_models_path = "/models",
         .gateway_provider = test_builtin_gateway.provider,
-        .provider_set = provider_set.gateway_only(test_builtin_gateway.provider_bundle),
+        .provider_set = .{ .definitions = &test_definitions, .configured_fn = testConfiguredBundle },
         .secret_store = host.unavailable_secret_store,
         .prompt_policy = .{
             .system_prompt = "system",
@@ -7067,6 +6768,9 @@ fn testMissingKeyStartup(alloc: Allocator, _: oauth_transport.Provider, _: host.
     var state = startup_state.StartupState{ .agent_step_limit = default_agent_step_limit };
     errdefer state.deinit(alloc);
     state.workspace_root = try alloc.dupe(u8, "/tmp/fx-test");
+    state.provider = testProvider();
+    state.seed_provider = state.provider;
+    state.configured_providers = .{ .definitions = &test_definitions };
     state.selected_model = try alloc.dupe(u8, default_model);
     state.context_enabled = false;
     return state;
@@ -7076,9 +6780,12 @@ fn testPresentKeyStartup(alloc: Allocator, _: oauth_transport.Provider, _: host.
     var state = startup_state.StartupState{ .agent_step_limit = default_agent_step_limit };
     errdefer state.deinit(alloc);
     state.workspace_root = try alloc.dupe(u8, "/tmp/fx-test");
+    state.provider = testProvider();
+    state.seed_provider = state.provider;
+    state.configured_providers = .{ .definitions = &test_definitions };
     state.credential = .{
-        .token = try alloc.dupe(u8, "key"),
-        .source = .ai_gateway_api_key,
+        .token = try alloc.dupe(u8, ""),
+        .source = .configured,
     };
     state.selected_model = try alloc.dupe(u8, default_model);
     state.context_enabled = true;
@@ -7198,18 +6905,9 @@ fn testProcessQueuedPromptChecksTimeout(_: *agent_runtime.Agent, deps: *const ag
     const tool_ctx = ctx.toolContext();
     try std.testing.expectEqual(@as(?usize, std.time.ms_per_s), tool_ctx.command_timeout_ms);
     try std.testing.expect(!tool_ctx.web_search_runtime_ready);
-    try std.testing.expect(tool_ctx.web_search_backend != null);
+    try std.testing.expect(tool_ctx.web_search_backend == null);
     try std.testing.expect(tool_ctx.web_fetch_runtime.? == &ctx.web_fetch_runtime);
     try std.testing.expect(tool_ctx.web_fetch_progress != null);
-    {
-        var live = try ctx.web_search_runtime.inputsSnapshot(std.testing.allocator);
-        defer live.deinit(std.testing.allocator);
-        try std.testing.expectEqualStrings(ctx.model, live.worker_model);
-        try std.testing.expectEqual(ctx.cfg.gateway_retry_count, live.gateway_retry_count);
-        try std.testing.expectEqualStrings(ctx.cfg.gateway_chat_url, live.gateway_chat_url);
-    }
-    try std.testing.expect(ctx.web_search_runtime.provider.?.execute_fn == ctx.cfg.provider_set.gateway.fx_search.?.execute_fn);
-    try std.testing.expectEqualStrings("/models", tool_ctx.gateway_models_path);
     try testPushAssistantText(deps, "assistant text");
 }
 
@@ -7700,37 +7398,6 @@ test "fx ask's report sink queues a report as its subagent's message" {
     try std.testing.expect(queued.delivery == .continuation);
 }
 
-test "completeAskTitleTask drops a pending title at exit without waiting" {
-    const alloc = std.testing.allocator;
-    const Wait = struct {
-        fn stream(_: ?*anyopaque, _: Allocator, request: agent_stream_provider.ModelRequest) anyerror!agent_stream_provider.Result {
-            try request.admission.admit();
-            while (!request.cancel_flag.load(.seq_cst)) io_mod.sleep(5 * std.time.ns_per_ms);
-            return error.Cancelled;
-        }
-    };
-    var stdout_capture = TestCapture{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture = TestCapture{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(alloc, testConfig(), testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup), "/tmp/workspace");
-    defer ctx.deinit();
-
-    const task = try session_title_generation.Task.create(.{
-        .session_id = "ask-exit-no-wait",
-        .model = "test/title",
-        .prompt_excerpt = "fix the renderer",
-        .api_key = "key",
-        .stream_provider = .{ .stream_fn = Wait.stream },
-    });
-    errdefer task.destroy();
-    try task.spawn();
-
-    const started = io_mod.milliTimestamp();
-    completeAskTitleTask(&ctx, task);
-    try std.testing.expect(io_mod.milliTimestamp() - started < 1_000);
-}
-
 test "fx ask's end collects the fx mcp call bridge's stop, so no task of the bridge's is left" {
     if (comptime !mcp_call_bridge.supported) return error.SkipZigTest;
     const alloc = std.testing.allocator;
@@ -7779,228 +7446,6 @@ test "fx ask deps validate malformed registered calls" {
     try std.testing.expectEqualStrings("web_fetch field \"url\" must be a string", result.failure);
 }
 
-test "CLI prompt projection configures web search then blocks native execution" {
-    const alloc = std.testing.allocator;
-    const web_search_contract = @import("../tooling/web_search_contract.zig");
-    const ProviderState = struct {
-        calls: usize = 0,
-    };
-    const FailingWebSearchProvider = struct {
-        fn execute(
-            raw_ctx: ?*anyopaque,
-            _: Allocator,
-            _: web_search_runtime.Inputs,
-            _: web_search_contract.ProviderRequest,
-            _: ?web_search_contract.ProgressFn,
-            _: ?*anyopaque,
-        ) anyerror!web_search_contract.ProviderResponse {
-            const state: *ProviderState = @ptrCast(@alignCast(raw_ctx orelse return error.TestWebSearchProvider));
-            state.calls += 1;
-            return error.TestWebSearchProvider;
-        }
-    };
-    var stdout_capture = TestCapture{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture = TestCapture{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(alloc, testConfig(), testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup), "/tmp/workspace");
-    defer ctx.deinit();
-    var provider_state = ProviderState{};
-    var provider = ctx.web_search_runtime.provider orelse return error.TestExpectedEqual;
-    provider.context = @ptrCast(&provider_state);
-    provider.execute_fn = FailingWebSearchProvider.execute;
-    ctx.web_search_runtime = web_search_runtime.Runtime.init(.{
-        .provider = provider,
-    });
-
-    ctx.web_search_runtime.configure(.{
-        .api_key = "stale-key",
-        .worker_model = "stale-model",
-        .gateway_retry_count = 99,
-        .gateway_chat_url = "https://stale.invalid/chat",
-    });
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var messages: std.ArrayList(ChatMessage) = .empty;
-    defer messages.deinit(arena);
-    const deps = agentRuntimeDeps(&ctx);
-    const append_static = deps.append_static_context orelse return error.TestExpectedEqual;
-    try append_static(deps.ctx, arena, &messages);
-    try deps.append_runtime_context(deps.ctx, arena, ctx.model, &messages);
-
-    {
-        var live = try ctx.web_search_runtime.inputsSnapshot(alloc);
-        defer live.deinit(alloc);
-        try std.testing.expectEqualStrings("stale-key", live.api_key);
-    }
-
-    const validate = deps.validate_tool_call_texts orelse return error.TestExpectedEqual;
-    const validation = (try validate(deps.ctx, arena, .{
-        .id = "search",
-        .name = "web_search",
-        .arguments_json = "{\"query\":\"x\"}",
-    })).result;
-    try std.testing.expectEqualStrings("web_search field \"query\" must contain at least two characters", validation.failure);
-    {
-        var live = try ctx.web_search_runtime.inputsSnapshot(alloc);
-        defer live.deinit(alloc);
-        try std.testing.expectEqualStrings(ctx.api_key, live.api_key);
-        try std.testing.expectEqualStrings(ctx.model, live.worker_model);
-        try std.testing.expectEqual(ctx.cfg.gateway_retry_count, live.gateway_retry_count);
-        try std.testing.expectEqualStrings(ctx.cfg.gateway_chat_url, live.gateway_chat_url);
-    }
-
-    const execute = deps.execute_tool_call;
-    const execution = try execute(deps.ctx, .{
-        .call_allocator = arena,
-        .result_allocator = arena,
-        .call = .{
-            .id = "search-execute",
-            .name = "web_search",
-            .arguments_json = "{\"query\":\"current Zig release\"}",
-        },
-        .authority = .ordinary,
-        .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
-        .agent_settings = .{ .max_tool_result_bytes = ctx.turn_settings.max_tool_result_bytes },
-    });
-    {
-        var live = try ctx.web_search_runtime.inputsSnapshot(alloc);
-        defer live.deinit(alloc);
-        try std.testing.expectEqualStrings(ctx.api_key, live.api_key);
-        try std.testing.expectEqualStrings(ctx.model, live.worker_model);
-        try std.testing.expectEqual(ctx.cfg.gateway_retry_count, live.gateway_retry_count);
-        try std.testing.expectEqualStrings(ctx.cfg.gateway_chat_url, live.gateway_chat_url);
-    }
-    try std.testing.expectEqual(.failure, execution.status);
-    try std.testing.expectEqual(@as(usize, 0), provider_state.calls);
-}
-
-test "fx ask publishes a complete refreshed credential before later consumers" {
-    const alloc = std.testing.allocator;
-    var stdout_capture = TestCapture{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture = TestCapture{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(
-        alloc,
-        testConfig(),
-        testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup),
-        "/tmp/workspace",
-    );
-    defer ctx.deinit();
-    ctx.api_key = "stale-token";
-    ctx.credential_source = .fx_login;
-    ctx.gateway_team = "team_123";
-
-    var refreshed = credentials.Credential{
-        .token = try alloc.dupe(u8, "fresh-token"),
-        .source = .fx_login,
-        .team_id = try alloc.dupe(u8, "team_123"),
-        .refresh_after_ms = 100,
-    };
-    defer refreshed.deinit(alloc);
-    const worker_token = try adoptRefreshedAskCredential(&ctx, alloc, &refreshed);
-    defer secret.zeroAndFree(alloc, worker_token);
-
-    try std.testing.expectEqualStrings("fresh-token", worker_token);
-    try std.testing.expectEqualStrings("fresh-token", ctx.api_key);
-    try std.testing.expectEqual(credentials.Source.fx_login, ctx.credential_source.?);
-    try std.testing.expectEqualStrings("team_123", ctx.gateway_team.?);
-    try std.testing.expectEqualStrings(
-        "fresh-token",
-        ctx.model_catalog_access.authorizationCredential().?,
-    );
-}
-
-test "an ask subagent keeps the sign-in a refresh replaces" {
-    const alloc = std.testing.allocator;
-    var stdout_capture = TestCapture{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture = TestCapture{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(
-        alloc,
-        testConfig(),
-        testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup),
-        "/tmp/workspace",
-    );
-    defer ctx.deinit();
-    ctx.api_key = "first-token";
-    ctx.credential_source = .fx_login;
-    ctx.gateway_team = "team_123";
-
-    // What `runAskChild` does, unchanged: one locked section copies the
-    // sign-in and configures web search from it.
-    const child_setup = blk: {
-        ctx.credential_mutex.lockUncancelable(io_mod.getIo());
-        defer ctx.credential_mutex.unlock(io_mod.getIo());
-        break :blk .{
-            .sign_in = try ChildSignIn.captureLocked(alloc, &ctx),
-            .tool_context = ctx.toolContext(),
-        };
-    };
-    var sign_in = child_setup.sign_in;
-    defer sign_in.deinit(alloc);
-    var child_ctx = child_setup.tool_context;
-    sign_in.apply(&child_ctx);
-
-    var refreshed = credentials.Credential{
-        .token = try alloc.dupe(u8, "second-token"),
-        .source = .fx_login,
-        .team_id = try alloc.dupe(u8, "team_123"),
-    };
-    defer refreshed.deinit(alloc);
-    const worker_token = try adoptRefreshedAskCredential(&ctx, alloc, &refreshed);
-    defer secret.zeroAndFree(alloc, worker_token);
-
-    // The refresh replaced the parent's key and freed the one it held; the
-    // child and the runtime it configured still hold their own copies.
-    try std.testing.expectEqualStrings("second-token", ctx.api_key);
-    try std.testing.expectEqualStrings("first-token", child_ctx.api_key);
-    try std.testing.expect(child_ctx.api_key.ptr != ctx.api_key.ptr);
-    try std.testing.expectEqualStrings("team_123", child_ctx.gateway_team.?);
-    {
-        var live = try ctx.web_search_runtime.inputsSnapshot(alloc);
-        defer live.deinit(alloc);
-        try std.testing.expectEqualStrings("first-token", live.api_key);
-        try std.testing.expect(live.api_key.ptr != ctx.api_key.ptr);
-    }
-}
-
-test "fx ask refuses a refreshed login on another team" {
-    const alloc = std.testing.allocator;
-    var stdout_capture = TestCapture{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture = TestCapture{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(
-        alloc,
-        testConfig(),
-        testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup),
-        "/tmp/workspace",
-    );
-    defer ctx.deinit();
-    ctx.api_key = "stale-token";
-    ctx.credential_source = .fx_login;
-    ctx.gateway_team = "team_123";
-
-    // Another fx process saved the login on another team while this request
-    // ran; fx ask does not move a request to it.
-    var refreshed = credentials.Credential{
-        .token = try alloc.dupe(u8, "fresh-token"),
-        .source = .fx_login,
-        .team_id = try alloc.dupe(u8, "team_456"),
-        .refresh_after_ms = 100,
-    };
-    defer refreshed.deinit(alloc);
-    try std.testing.expectError(error.CredentialAuthorityChanged, adoptRefreshedAskCredential(&ctx, alloc, &refreshed));
-    try std.testing.expectEqualStrings("stale-token", ctx.api_key);
-    try std.testing.expectEqualStrings("team_123", ctx.gateway_team.?);
-}
-
 test "fx ask never hands a safety review a sign-in the reviewer's provider does not take" {
     const Reviewer = struct {
         var calls: usize = 0;
@@ -8026,15 +7471,7 @@ test "fx ask never hands a safety review a sign-in the reviewer's provider does 
     defer stdout_capture.deinit(alloc);
     var stderr_capture: TestCapture = .{};
     defer stderr_capture.deinit(alloc);
-    const definitions = [_]configured_provider.Definition{.{
-        .id = "local",
-        .protocol = .@"openai-chat-completions",
-        .base_url = "http://127.0.0.1:1",
-        .auth = .none,
-    }};
     var cfg = testConfig();
-    cfg.provider_set.gateway.permission_reviewer = .{ .review_fn = Reviewer.review };
-    cfg.provider_set.definitions = &definitions;
     cfg.provider_set.configured_fn = Reviewer.configuredBundle;
     var ctx = AskContext.init(
         alloc,
@@ -8055,9 +7492,9 @@ test "fx ask never hands a safety review a sign-in the reviewer's provider does 
         .action = .{ .tool = .{ .tool_name = call.name, .arguments_json = call.arguments_json } },
     };
 
-    // A ChatGPT token never goes to AI Gateway's reviewer, and the review
-    // is unavailable, which never approves (R4.2, R4.8).
-    ctx.provider = .gateway;
+    // A ChatGPT token never goes to a configured connection's reviewer, and
+    // the review is unavailable, which never approves (R4.2, R4.8).
+    ctx.provider = testProvider();
     ctx.api_key = "tok_test_chatgpt";
     ctx.credential_source = .chatgpt_subscription;
     try std.testing.expectEqual(
@@ -8066,44 +7503,18 @@ test "fx ask never hands a safety review a sign-in the reviewer's provider does 
     );
     try std.testing.expectEqual(@as(usize, 0), Reviewer.calls);
 
-    // An AI Gateway key, a sign-in the host manages, and a custom
-    // connection with no key each still reach their reviewer.
-    ctx.api_key = "tok_test_123";
-    ctx.credential_source = .ai_gateway_api_key;
-    try std.testing.expect(try ctx.admissionAutoClassifier().review(alloc, request) == .evidence_incomplete);
-    try std.testing.expectEqual(@as(usize, 1), Reviewer.calls);
+    // Nor does a sign-in the host manages; only the connection's own
+    // credential reaches the reviewer.
     ctx.api_key = "";
     ctx.credential_source = .host_managed;
-    try std.testing.expect(try ctx.admissionAutoClassifier().review(alloc, request) == .evidence_incomplete);
-    try std.testing.expectEqual(@as(usize, 2), Reviewer.calls);
-    ctx.provider = model_provider.parse("local").?;
+    try std.testing.expectEqual(
+        permission_auto_classifier.ParseOutcome{ .invalid = .provider_context_missing },
+        try ctx.admissionAutoClassifier().review(alloc, request),
+    );
+    try std.testing.expectEqual(@as(usize, 0), Reviewer.calls);
     ctx.credential_source = .configured;
     try std.testing.expect(try ctx.admissionAutoClassifier().review(alloc, request) == .evidence_incomplete);
-    try std.testing.expectEqual(@as(usize, 3), Reviewer.calls);
-}
-
-test "fx ask ChatGPT route disables Gateway-backed auxiliary providers" {
-    const alloc = std.testing.allocator;
-    var stdout_capture = TestCapture{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture = TestCapture{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(
-        alloc,
-        testConfig(),
-        testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup),
-        "/tmp/workspace",
-    );
-    defer ctx.deinit();
-    ctx.api_key = "chatgpt-secret";
-    ctx.credential_source = .chatgpt_subscription;
-    ctx.provider = .codex;
-    ctx.model = "gpt-5.4";
-
-    const tool_ctx = ctx.toolContext();
-    try std.testing.expect(tool_ctx.web_search_backend == null);
-    try std.testing.expect(!tool_ctx.auto_classifier.enabled());
-    try std.testing.expect(tool_ctx.permission_reviewer_provider == null);
+    try std.testing.expectEqual(@as(usize, 1), Reviewer.calls);
 }
 
 test "fx ask finalization fails every failed turn" {
@@ -8274,14 +7685,18 @@ test "parse options preserves model effort and fast overrides" {
 test "parse options accepts a per-run provider and the last one wins" {
     const alloc = std.testing.allocator;
 
-    var spaced = try parseOptionsWithStdin(alloc, &.{ "--provider", "codex", "hello" }, .tty);
+    var spaced = try parseOptionsWithStdin(alloc, &.{ "--provider", "omlx", "hello" }, .tty);
     defer spaced.deinit(alloc);
-    try std.testing.expect(spaced.agent.provider.?.eql(.codex));
+    try std.testing.expect(spaced.agent.provider.?.eql(testProvider()));
     try std.testing.expectEqualStrings("hello", spaced.prompt);
 
-    var last = try parseOptionsWithStdin(alloc, &.{ "--provider", "codex", "--provider=grok", "hello" }, .tty);
+    var last = try parseOptionsWithStdin(alloc, &.{ "--provider", "omlx", "--provider=openrouter", "hello" }, .tty);
     defer last.deinit(alloc);
-    try std.testing.expect(last.agent.provider.?.eql(.grok));
+    try std.testing.expect(last.agent.provider.?.eql(model_provider.parse("openrouter").?));
+
+    var retired = try parseOptionsWithStdin(alloc, &.{ "--provider", "codex", "hello" }, .tty);
+    defer retired.deinit(alloc);
+    try std.testing.expectError(error.UnknownConfiguredProvider, retired.agent.provider.?.bind(.{ .definitions = &test_definitions }));
 
     var defaulted = try parseOptionsWithStdin(alloc, &.{"hello"}, .tty);
     defer defaulted.deinit(alloc);
@@ -8292,34 +7707,12 @@ test "parse options accepts a per-run provider and the last one wins" {
     try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--verbose", "hello" }, .tty));
 }
 
-test "parse options accepts provider routing flags and rejects malformed values" {
+test "parse options rejects the provider routing flags this build does not offer" {
     const alloc = std.testing.allocator;
-
-    var options = try parseOptionsWithStdin(alloc, &.{ "--provider-order", "azure,anthropic", "--provider-strict", "hello" }, .tty);
-    defer options.deinit(alloc);
-    const order = options.agent.provider_order.?;
-    try std.testing.expectEqual(@as(usize, 2), order.len);
-    try std.testing.expectEqualStrings("azure", order[0]);
-    try std.testing.expectEqualStrings("anthropic", order[1]);
-    try std.testing.expectEqual(@as(?bool, true), options.agent.provider_strict);
-    try std.testing.expectEqualStrings("hello", options.prompt);
-
-    var equals_form = try parseOptionsWithStdin(alloc, &.{ "--provider-order=bedrock", "--no-provider-strict", "hello" }, .tty);
-    defer equals_form.deinit(alloc);
-    try std.testing.expectEqualStrings("bedrock", equals_form.agent.provider_order.?[0]);
-    try std.testing.expectEqual(@as(?bool, false), equals_form.agent.provider_strict);
-
-    var defaulted = try parseOptionsWithStdin(alloc, &.{"hello"}, .tty);
-    defer defaulted.deinit(alloc);
-    try std.testing.expectEqual(@as(?[][]const u8, null), defaulted.agent.provider_order);
-    try std.testing.expectEqual(@as(?bool, null), defaulted.agent.provider_strict);
-
-    try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{"--provider-order"}, .tty));
-    try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--provider-order=Bad Slug", "hello" }, .tty));
-
-    var last_strict = try parseOptionsWithStdin(alloc, &.{ "--provider-strict", "--no-provider-strict", "hello" }, .tty);
-    defer last_strict.deinit(alloc);
-    try std.testing.expectEqual(@as(?bool, false), last_strict.agent.provider_strict);
+    try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--provider-order", "azure,anthropic", "hello" }, .tty));
+    try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--provider-order=bedrock", "hello" }, .tty));
+    try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--provider-strict", "hello" }, .tty));
+    try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--no-provider-strict", "hello" }, .tty));
 }
 
 test "parse options rejects invalid model and effort values and keeps the last fast flag" {
@@ -9060,8 +8453,13 @@ test "fx ask automatic review observes worker cancellation" {
     defer stdout_capture.deinit(alloc);
     var stderr_capture: TestCapture = .{};
     defer stderr_capture.deinit(alloc);
+    const Bundle = struct {
+        fn configured(_: ?*anyopaque, _: *const configured_provider.Definition) provider_set.Bundle {
+            return .{ .permission_reviewer = .{ .review_fn = Provider.review } };
+        }
+    };
     var cfg = testConfig();
-    cfg.provider_set.gateway.permission_reviewer = .{ .review_fn = Provider.review };
+    cfg.provider_set.configured_fn = Bundle.configured;
     var ctx = AskContext.init(
         alloc,
         cfg,
@@ -9069,8 +8467,9 @@ test "fx ask automatic review observes worker cancellation" {
         "/tmp/workspace",
     );
     defer ctx.deinit();
-    // A sign-in AI Gateway takes, so the review reaches its reviewer.
-    ctx.credential_source = .ai_gateway_api_key;
+    // The connection's own credential, so the review reaches its reviewer.
+    ctx.provider = testProvider();
+    ctx.credential_source = .configured;
     ctx.worker.worker_cancel_requested.store(true, .seq_cst);
 
     const call: ToolCall = .{
@@ -9948,7 +9347,7 @@ test "the run's end stops its commands' fx mcp call requests before it frees the
     const watched_alloc = watched.allocator();
     var routed: ?credentials.Credential = .{
         .token = try watched_alloc.dupe(u8, "routed-token"),
-        .source = .fx_login,
+        .source = .configured,
         .team_id = try watched_alloc.dupe(u8, "team"),
     };
     const scope: AskExitScope = .{ .alloc = watched_alloc, .ctx = &ctx, .routed_credential = &routed };
@@ -10014,7 +9413,7 @@ test "the run's end joins its subagents before it frees the routed credential th
     const watched_alloc = watched.allocator();
     var routed: ?credentials.Credential = .{
         .token = try watched_alloc.dupe(u8, "routed-token"),
-        .source = .fx_login,
+        .source = .configured,
         .team_id = try watched_alloc.dupe(u8, "team"),
     };
     const scope: AskExitScope = .{ .alloc = watched_alloc, .ctx = &ctx, .routed_credential = &routed };
@@ -11299,30 +10698,6 @@ test "ask usage survives normal and typed error result capture" {
     }
 }
 
-test "fx ask in a test build asks AI Gateway for no Token Pass credits" {
-    const alloc = std.testing.allocator;
-    const CountingCredits = struct {
-        var calls: std.atomic.Value(usize) = .init(0);
-
-        fn fetch(_: ?*anyopaque, _: Allocator, _: gateway_provider.CreditsLookupInput) output_contracts.CreditsSnapshot {
-            _ = calls.fetchAdd(1, .seq_cst);
-            return .{};
-        }
-    };
-    CountingCredits.calls.store(0, .seq_cst);
-    var cfg = testConfig();
-    cfg.provider_set.gateway.credits = .{ .fetch_fn = CountingCredits.fetch };
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup);
-    deps.stdout_is_tty = TestTty.no;
-
-    try std.testing.expectEqual(@as(u8, 0), try runWithDeps(alloc, &.{ "--json", "--no-save", "hello" }, cfg, deps));
-    try std.testing.expectEqual(@as(usize, 0), CountingCredits.calls.load(.seq_cst));
-}
-
 /// A saved ask whose first two turns each leave a report to start the next
 /// turn, as a subagent's report does, and whose last turn ends as `ending`.
 const TestRunUsage = struct {
@@ -11712,18 +11087,18 @@ test "fx ask text and JSON share the selected auth failure facts" {
 
     try std.testing.expectEqual(@as(u8, 1), exit_code);
     try std.testing.expectEqualStrings(
-        "fx ask: AI_GATEWAY_API_KEY authentication failed · HTTP 401\n",
+        "fx ask: configured provider authentication failed · HTTP 401\n",
         stderr_capture.bytes.items,
     );
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, stdout_capture.bytes.items, .{});
     defer parsed.deinit();
     try std.testing.expectEqual(@as(i64, 1), parsed.value.object.get("exit_code").?.integer);
     try std.testing.expectEqualStrings(
-        "AI_GATEWAY_API_KEY authentication failed · HTTP 401\n",
+        "configured provider authentication failed · HTTP 401\n",
         parsed.value.object.get("output").?.string,
     );
     const auth_failure = parsed.value.object.get("auth_failure").?.object;
-    try std.testing.expectEqualStrings("AI_GATEWAY_API_KEY", auth_failure.get("source").?.string);
+    try std.testing.expectEqualStrings("configured provider", auth_failure.get("source").?.string);
     try std.testing.expectEqualStrings("http_unauthorized", auth_failure.get("reason").?.string);
     try std.testing.expectEqual(@as(i64, 401), auth_failure.get("http_status").?.integer);
     try std.testing.expect(std.mem.find(u8, stdout_capture.bytes.items, "secret-key") == null);
@@ -12483,7 +11858,7 @@ test "json run with missing API key prints diagnostic then final object" {
     const exit_code = try runWithDeps(alloc, &.{ "--json", "hello" }, testConfig(), testPromptRunDeps(&stdout_capture, &stderr_capture, testMissingKeyStartup));
 
     try std.testing.expectEqual(@as(u8, 1), exit_code);
-    try std.testing.expectEqualStrings("fx ask: " ++ credentials.missing_credential_message ++ "\n", stderr_capture.bytes.items);
+    try std.testing.expectEqualStrings("fx ask: The configured provider credential is unavailable. Check the connection's auth in ~/.fx/settings.json; no other provider was selected.\n", stderr_capture.bytes.items);
     try std.testing.expectEqualStrings(
         "{\"output\":\"\",\"final_output\":\"\",\"exit_code\":1,\"model\":\"\",\"resolved_provider\":null,\"session_id\":\"\",\"steps\":0,\"tool_calls\":[],\"usage\":{\"input_tokens\":null,\"output_tokens\":null},\"error\":\"MissingCredentials\",\"notices\":[]}\n",
         stdout_capture.bytes.items,
@@ -12516,20 +11891,9 @@ test "fleet-profile fx ask JSON keeps well-formed output when fx_search is absen
     const SearchAbsent = struct {
         fn run(_: *agent_runtime.Agent, deps: *const agent_runtime.AgentRuntimeDeps, _: ?agent_runtime.SemanticPresentationSink, _: agent_runtime.LifecycleContext, _: agent_runtime.Config, _: worker_runtime.QueuedPrompt) !void {
             const ctx: *AskContext = @ptrCast(@alignCast(deps.ctx));
-            try std.testing.expect(ctx.web_search_runtime.provider == null);
             const tool_ctx = ctx.toolContext();
             try std.testing.expect(!tool_ctx.provider_capabilities.fx_search);
             try std.testing.expect(tool_ctx.web_search_backend == null);
-            try testPushAssistantText(deps, "assistant text");
-        }
-    };
-    const SearchPresent = struct {
-        fn run(_: *agent_runtime.Agent, deps: *const agent_runtime.AgentRuntimeDeps, _: ?agent_runtime.SemanticPresentationSink, _: agent_runtime.LifecycleContext, _: agent_runtime.Config, _: worker_runtime.QueuedPrompt) !void {
-            const ctx: *AskContext = @ptrCast(@alignCast(deps.ctx));
-            try std.testing.expect(ctx.web_search_runtime.provider != null);
-            const tool_ctx = ctx.toolContext();
-            try std.testing.expect(tool_ctx.provider_capabilities.fx_search);
-            try std.testing.expect(tool_ctx.web_search_backend != null);
             try testPushAssistantText(deps, "assistant text");
         }
     };
@@ -12552,19 +11916,10 @@ test "fleet-profile fx ask JSON keeps well-formed output when fx_search is absen
 
     var absent_cfg = testConfig();
     absent_cfg.auth_mode = .host_managed;
-    absent_cfg.provider_set.gateway = .{};
-    var present_cfg = testConfig();
-    present_cfg.auth_mode = .host_managed;
 
-    const cases = if (comptime fleet_profile.enabled)
-        [_]struct { cfg: *Config, process: ProcessQueuedPromptFn }{
-            .{ .cfg = &absent_cfg, .process = SearchAbsent.run },
-        }
-    else
-        [_]struct { cfg: *Config, process: ProcessQueuedPromptFn }{
-            .{ .cfg = &absent_cfg, .process = SearchAbsent.run },
-            .{ .cfg = &present_cfg, .process = SearchPresent.run },
-        };
+    const cases = [_]struct { cfg: *Config, process: ProcessQueuedPromptFn }{
+        .{ .cfg = &absent_cfg, .process = SearchAbsent.run },
+    };
     for (cases) |case| {
         var stdout_capture: TestCapture = .{};
         defer stdout_capture.deinit(alloc);
@@ -13873,7 +13228,7 @@ test "fx ask persists recovery checkpoints via save_recovery_record and append_t
         var permission_state = try ctx.session.snapshotPermissionState(alloc);
         defer permission_state.deinit(alloc);
         const v2 = try session_adapter.Session.create(alloc, &store, workspace, .ask, .{
-            .preferences = .{ .provider = .gateway, .model = @constCast("model"), .effort = .auto, .fast_mode = false, .ultrafast_mode = false },
+            .preferences = .{ .provider = testProvider(), .model = @constCast("model"), .effort = .auto, .fast_mode = false, .ultrafast_mode = false },
             .language = ctx.session.languageSnapshot(),
             .permission_state = permission_state,
         });
@@ -13930,7 +13285,7 @@ test "fx ask returns a tool-call write the session refuses to the runtime" {
     var permission_state = try ctx.session.snapshotPermissionState(alloc);
     defer permission_state.deinit(alloc);
     const v2 = try session_adapter.Session.create(alloc, &store, workspace, .ask, .{
-        .preferences = .{ .provider = .gateway, .model = @constCast("model"), .effort = .auto, .fast_mode = false, .ultrafast_mode = false },
+        .preferences = .{ .provider = testProvider(), .model = @constCast("model"), .effort = .auto, .fast_mode = false, .ultrafast_mode = false },
         .language = ctx.session.languageSnapshot(),
         .permission_state = permission_state,
     });
@@ -14022,7 +13377,7 @@ test "a model request refused after the terminal hung up writes no error line an
     master.?.close(io_mod.getIo());
     master = null;
 
-    try pushHttpError(@ptrCast(&ctx), .unauthorized, "provider rejected secret-key body", .ai_gateway_api_key);
+    try pushHttpError(@ptrCast(&ctx), .unauthorized, "provider rejected secret-key body", .configured);
 
     try std.testing.expectEqualStrings("", stderr_capture.bytes.items);
     try std.testing.expect(ctx.output_terminal_hung_up.load(.acquire));
@@ -14056,7 +13411,7 @@ test "a model request refused in --json, --stream-events, or --quiet after stdou
             ctx.output_mode = mode;
             ctx.presenter = null;
 
-            try pushHttpError(@ptrCast(&ctx), .unauthorized, "provider rejected secret-key body", .ai_gateway_api_key);
+            try pushHttpError(@ptrCast(&ctx), .unauthorized, "provider rejected secret-key body", .configured);
 
             try std.testing.expect(ctx.failed);
             try std.testing.expectEqual(hung_up, ctx.output_terminal_hung_up.load(.acquire));
@@ -14895,11 +14250,11 @@ test "parse options applies last flag wins for --stream-events, --json, and --qu
 test "stream event JSON lines encode turn_start, tool_start, tool_end, and result on single lines" {
     const alloc = std.testing.allocator;
 
-    const turn_start = try renderTurnStartEventJson(alloc, "sess-1", "openai/gpt-5", "gateway");
+    const turn_start = try renderTurnStartEventJson(alloc, "sess-1", "openai/gpt-5", "omlx");
     defer alloc.free(turn_start);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, turn_start, "\n"));
     try std.testing.expectEqualStrings(
-        "{\"type\":\"turn_start\",\"session_id\":\"sess-1\",\"model\":\"openai/gpt-5\",\"provider\":\"gateway\"}\n",
+        "{\"type\":\"turn_start\",\"session_id\":\"sess-1\",\"model\":\"openai/gpt-5\",\"provider\":\"omlx\"}\n",
         turn_start,
     );
 
@@ -15651,183 +15006,4 @@ test "formatStreamStartTarget abbreviates nested new files under symlinked works
     }, null);
     defer alloc.free(target);
     try std.testing.expectEqualStrings("a/b/c/new.txt", target);
-}
-
-/// Stalls a Codex refresh's token request before its send and sets the turn's
-/// cancel from inside the request, as a Ctrl-C does mid-turn.
-const CancelBeforeGatedCodexSend = struct {
-    cancel: *std.atomic.Value(bool),
-
-    fn provider(self: *CancelBeforeGatedCodexSend) oauth_transport.Provider {
-        return .{ .context = self, .execute_fn = execute };
-    }
-
-    fn execute(raw: ?*anyopaque, _: std.mem.Allocator, request: oauth_transport.Request) !oauth_transport.Response {
-        const self: *CancelBeforeGatedCodexSend = @ptrCast(@alignCast(raw.?));
-        const gate = request.send_gate orelse return error.TestUnexpectedResult;
-        self.cancel.store(true, .seq_cst);
-        if (gate.cancelBeforeSend()) return error.Cancelled;
-        return error.TestUnexpectedResult;
-    }
-};
-
-test "a cancel during an ask mid-turn Codex login refresh ends the refresh as a cancel" {
-    const stored_login_testing = @import("../auth/stored_login_testing.zig");
-    const profile_paths = @import("../shared/profile_paths.zig");
-    const alloc = std.testing.allocator;
-    var home: stored_login_testing.StoredLoginHome = undefined;
-    try home.install(alloc);
-    defer home.deinit();
-    try home.tmp.dir.writeFile(io_mod.getIo(), .{
-        .sub_path = ".fx/" ++ profile_paths.chatgpt_auth_file_name,
-        .data = "{\"version\":1,\"access_token\":\"expired-access\",\"refresh_token\":\"saved-refresh\",\"expires_at_ms\":1,\"account_id\":\"acct_fixture\"}",
-        .flags = .{ .permissions = std.Io.File.Permissions.fromMode(0o600) },
-    });
-    var ctx: AskContext = undefined;
-    // An MCP question takes the prompt lock (vercel-labs/fx#5971 review B2).
-    ctx.cli_prompt_mutex = .init;
-    ctx.alloc = alloc;
-    ctx.cfg = testConfig();
-    ctx.worker = .{};
-    ctx.use_process_interrupt_flag = false;
-    var refresh: CancelBeforeGatedCodexSend = .{ .cancel = &ctx.worker.worker_cancel_requested };
-    ctx.cfg.gateway_provider.oauth_transport = refresh.provider();
-
-    try std.testing.expectError(error.Cancelled, refreshGatewayCredential(@ptrCast(&ctx), alloc, .chatgpt_subscription, .force, null, null));
-}
-
-fn testProcessQueuedPromptAnswers(_: *agent_runtime.Agent, deps: *const agent_runtime.AgentRuntimeDeps, _: ?agent_runtime.SemanticPresentationSink, _: agent_runtime.LifecycleContext, _: agent_runtime.Config, _: worker_runtime.QueuedPrompt) !void {
-    try testPushAssistantText(deps, "assistant text");
-}
-
-/// Tests only: the held Keychain `releaseHeldKeychainInSetup` lets go of,
-/// and whether that setup step ran while the held read still ran.
-var setup_keychain: ?*@import("../auth/oauth_session.zig").FakeOAuthKeychain = null;
-var setup_ran_beside_read: bool = false;
-
-/// Stands for the setup `fx ask` does before it needs the credential. It
-/// lets the held read end, so a run that waits for the read before its setup
-/// finds that read held out to its limit.
-fn releaseHeldKeychainInSetup(_: *AskContext) !void {
-    const keychain = setup_keychain.?;
-    try keychain.awaitLoadStarted();
-    setup_ran_beside_read = !keychain.timed_out.load(.acquire);
-    keychain.release();
-}
-
-test "fx ask goes on with its setup while a slow Keychain read of the fx login runs, and its turn gets that login" {
-    if (@import("builtin").single_threaded) return error.SkipZigTest;
-    const oauth_session = @import("../auth/oauth_session.zig");
-    const alloc = std.testing.allocator;
-    var home: @import("../auth/stored_login_testing.zig").StoredLoginHome = undefined;
-    try home.install(alloc);
-    defer home.deinit();
-    var keychain: oauth_session.FakeOAuthKeychain = .{ .alloc = alloc, .hold_loads = .init(true) };
-    defer keychain.deinit();
-    keychain.install();
-    try oauth_session.seedLoginForTest(alloc, &keychain, oauth_session.test_keychain_login_json);
-    defer oauth_session.FakeOAuthKeychain.uninstall();
-    setup_keychain = &keychain;
-    defer setup_keychain = null;
-    setup_ran_beside_read = false;
-    // A run that fails before its setup leaves no read held.
-    defer keychain.release();
-
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, loadStartupStateDefault);
-    deps.process_queued_prompt = testProcessQueuedPromptAnswers;
-    deps.initialize_session_stores = releaseHeldKeychainInSetup;
-    const exit_code = try runWithDeps(alloc, &.{"hi"}, testConfig(), deps);
-    if (exit_code != 0) std.debug.print("fx ask stderr: {s}\n", .{stderr_capture.bytes.items});
-    try std.testing.expectEqual(@as(u8, 0), exit_code);
-    if (!setup_ran_beside_read) {
-        std.debug.print("fx ask waited {d} ms for the held Keychain read before its setup\n", .{oauth_session.FakeOAuthKeychain.hold_limit_ms});
-        return error.TestUnexpectedResult;
-    }
-    try std.testing.expectEqual(@as(usize, 1), keychain.load_calls);
-}
-
-test "fx ask with no saved credential says so without a Keychain read" {
-    const oauth_session = @import("../auth/oauth_session.zig");
-    const alloc = std.testing.allocator;
-    var home: @import("../auth/stored_login_testing.zig").StoredLoginHome = undefined;
-    try home.install(alloc);
-    defer home.deinit();
-    var keychain: oauth_session.FakeOAuthKeychain = .{ .alloc = alloc };
-    defer keychain.deinit();
-    keychain.install();
-    defer oauth_session.FakeOAuthKeychain.uninstall();
-
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    const deps = testPromptRunDeps(&stdout_capture, &stderr_capture, loadStartupStateDefault);
-    const exit_code = try runWithDeps(alloc, &.{"hi"}, testConfig(), deps);
-    try std.testing.expect(exit_code != 0);
-    try std.testing.expectEqual(@as(usize, 0), keychain.load_calls);
-}
-
-test "fx ask reads the fx login from the store once, and every later read still reaches it" {
-    const oauth_session = @import("../auth/oauth_session.zig");
-    const alloc = std.testing.allocator;
-    var home: @import("../auth/stored_login_testing.zig").StoredLoginHome = undefined;
-    try home.install(alloc);
-    defer home.deinit();
-    const login = "{\"version\":1,\"issuer\":\"https://vercel.com\",\"client_id\":\"client\"," ++
-        "\"access_token\":\"keychain-access\",\"refresh_token\":\"refresh\",\"expires_at_ms\":4102444800000," ++
-        "\"scope\":\"openid offline_access\",\"token_type\":\"Bearer\",\"team_id\":\"team_fixture\"}";
-    var keychain: oauth_session.FakeOAuthKeychain = .{ .alloc = alloc };
-    defer keychain.deinit();
-    keychain.install();
-    try oauth_session.seedLoginForTest(alloc, &keychain, login);
-    defer oauth_session.FakeOAuthKeychain.uninstall();
-
-    // The run's own startup: the profile in HOME, the sign-in in the Keychain.
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, loadStartupStateDefault);
-    deps.process_queued_prompt = testProcessQueuedPromptAnswers;
-    const exit_code = try runWithDeps(alloc, &.{"hi"}, testConfig(), deps);
-    if (exit_code != 0) std.debug.print("fx ask stderr: {s}\n", .{stderr_capture.bytes.items});
-    try std.testing.expectEqual(@as(u8, 0), exit_code);
-    try std.testing.expectEqual(@as(usize, 1), keychain.load_calls);
-
-    const cfg = testConfig();
-    const transport = cfg.gateway_provider.oauth_transport;
-    // A later preparation reads the store again.
-    var later = (try auth_runtime.prepareCredential(alloc, transport, cfg.secret_store, .gateway, null)).?;
-    later.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), keychain.load_calls);
-
-    // So does the retry after the gateway rejected the token.
-    try std.testing.expect(try auth_runtime.refreshCredentialForAccount(transport, alloc, .fx_login, .stored, null, "keychain-access") == null);
-    try std.testing.expectEqual(@as(usize, 3), keychain.load_calls);
-
-    // A login that fx writes is what the next read finds.
-    var next = try oauth_session.parse(alloc, "{\"version\":1,\"issuer\":\"https://vercel.com\",\"client_id\":\"client\"," ++
-        "\"access_token\":\"next-access\",\"refresh_token\":\"refresh\",\"expires_at_ms\":4102444800000," ++
-        "\"scope\":\"openid offline_access\",\"token_type\":\"Bearer\",\"team_id\":\"team_fixture\"}");
-    defer next.deinit(alloc);
-    try oauth_session.saveNewSession(alloc, next);
-    const reads_before_login_read = keychain.load_calls;
-    var after_login = (try auth_runtime.prepareCredential(alloc, transport, cfg.secret_store, .gateway, null)).?;
-    defer after_login.deinit(alloc);
-    try std.testing.expectEqualStrings("next-access", after_login.token);
-    try std.testing.expectEqual(reads_before_login_read + 1, keychain.load_calls);
-
-    // After a logout deletes it, the next read finds none.
-    var logout = (try oauth_session.beginExistingMutation(alloc)).?;
-    _ = try logout.delete(alloc);
-    logout.deinit();
-    const reads_before_logout_read = keychain.load_calls;
-    try std.testing.expect(try auth_runtime.prepareCredential(alloc, transport, cfg.secret_store, .gateway, null) == null);
-    // The login store's index answers that no login is left, so the read
-    // asks the Keychain nothing.
-    try std.testing.expectEqual(reads_before_logout_read, keychain.load_calls);
 }

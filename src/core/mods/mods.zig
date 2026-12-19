@@ -1411,7 +1411,7 @@ test "loadModProviders returns sorted enabled providers, ignores disabled mods, 
     defer alloc.free(src_alpha);
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "src_alpha/mod.json",
-        .data = "{\"name\":\"alpha\",\"version\":\"1\",\"providers\":{\"p-a\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/a-auth\"]}}}}",
+        .data = "{\"name\":\"alpha\",\"version\":\"1\",\"providers\":{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/a-auth\"]}}}}",
     });
 
     try tmp.dir.createDirPath(io_mod.getIo(), "src_zeta");
@@ -1419,7 +1419,7 @@ test "loadModProviders returns sorted enabled providers, ignores disabled mods, 
     defer alloc.free(src_zeta);
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "src_zeta/mod.json",
-        .data = "{\"name\":\"zeta\",\"version\":\"1\",\"providers\":{\"p-z\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}}",
+        .data = "{\"name\":\"zeta\",\"version\":\"1\",\"providers\":{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"none\"}}}}",
     });
 
     // Disabled mod `offmod` should contribute nothing and no problem.
@@ -1428,7 +1428,7 @@ test "loadModProviders returns sorted enabled providers, ignores disabled mods, 
     defer alloc.free(src_off);
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "src_off/mod.json",
-        .data = "{\"name\":\"offmod\",\"version\":\"1\",\"providers\":{\"p-off\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}}",
+        .data = "{\"name\":\"offmod\",\"version\":\"1\",\"providers\":{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}}",
     });
 
     try std.testing.expectEqual(Outcome.ok, try add(alloc, root, "zeta", src_zeta));
@@ -1446,7 +1446,7 @@ test "loadModProviders returns sorted enabled providers, ignores disabled mods, 
     defer alloc.free(src_escape);
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "src_escape/mod.json",
-        .data = "{\"name\":\"escape\",\"version\":\"1\",\"providers\":{\"p-esc\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"../evil\"]}}}}",
+        .data = "{\"name\":\"escape\",\"version\":\"1\",\"providers\":{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"../evil\"]}}}}",
     });
     try std.testing.expectEqual(Outcome.ok, try add(alloc, root, "escape", src_escape));
 
@@ -1454,7 +1454,7 @@ test "loadModProviders returns sorted enabled providers, ignores disabled mods, 
     defer loaded.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 2), loaded.entries.len);
     try std.testing.expectEqualStrings("alpha", loaded.entries[0].mod_name);
-    try std.testing.expectEqualStrings("p-a", loaded.entries[0].definition.id);
+    try std.testing.expectEqualStrings("opencode-go", loaded.entries[0].definition.id);
     const expected_alpha_link = try std.Io.Dir.path.join(alloc, &.{ root, "alpha" });
     defer alloc.free(expected_alpha_link);
     const expected_alpha_prog = try std.Io.Dir.path.join(alloc, &.{ expected_alpha_link, "bin/a-auth" });
@@ -1462,7 +1462,7 @@ test "loadModProviders returns sorted enabled providers, ignores disabled mods, 
     try std.testing.expectEqualStrings(expected_alpha_link, loaded.entries[0].link_path);
     try std.testing.expectEqualStrings(expected_alpha_prog, loaded.entries[0].definition.auth.command[0]);
     try std.testing.expectEqualStrings("zeta", loaded.entries[1].mod_name);
-    try std.testing.expectEqualStrings("p-z", loaded.entries[1].definition.id);
+    try std.testing.expectEqualStrings("openrouter", loaded.entries[1].definition.id);
 
     try std.testing.expectEqual(@as(usize, 2), loaded.problems.len);
     try std.testing.expect(std.mem.find(u8, loaded.problems[0], "broken") != null);
@@ -1485,7 +1485,7 @@ test "prepareInstall parses providers before prompt and cleans up on discard" {
     defer alloc.free(bad_src);
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "bad_src/mod.json",
-        .data = "{\"name\":\"glm\",\"version\":\"1.0.0\",\"providers\":{\"p\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"../evil\"]}}}}",
+        .data = "{\"name\":\"glm\",\"version\":\"1.0.0\",\"providers\":{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"../evil\"]}}}}",
     });
 
     var arena_state = std.heap.ArenaAllocator.init(alloc);
@@ -1500,7 +1500,7 @@ test "prepareInstall parses providers before prompt and cleans up on discard" {
     defer alloc.free(good_src);
     try tmp.dir.writeFile(io_mod.getIo(), .{
         .sub_path = "good_src/mod.json",
-        .data = "{\"name\":\"glm\",\"version\":\"1.0.0\",\"description\":\"GLM plan\",\"providers\":{\"glm\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/glm-auth\",\"--token\"]}}}}",
+        .data = "{\"name\":\"glm\",\"version\":\"1.0.0\",\"description\":\"GLM plan\",\"providers\":{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"bin/glm-auth\",\"--token\"]}}}}",
     });
 
     const res_good = try prepareInstall(arena_state.allocator(), root, good_src, null);
@@ -1509,7 +1509,7 @@ test "prepareInstall parses providers before prompt and cleans up on discard" {
     defer prepared.discard(arena_state.allocator());
 
     const reg = prepared.providers.?;
-    const def = reg.get("glm").?;
+    const def = reg.get("opencode-go").?;
     try std.testing.expect(std.mem.endsWith(u8, def.auth.command[0], "/mods/glm/bin/glm-auth"));
     try std.testing.expectEqualStrings("--token", def.auth.command[1]);
 

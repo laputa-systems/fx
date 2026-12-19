@@ -17,6 +17,7 @@ const json_decode = @import("../shared/json_decode.zig");
 const continuation = @import("../continuation/continuation.zig");
 const toolbox = @import("../tooling/toolbox.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
+const test_providers = @import("../shared/test_providers.zig");
 
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -371,13 +372,17 @@ pub fn resumedRunPair(saved: ProviderModel, process: ProcessPair) ProviderModel 
     return pair;
 }
 
+const omlx_id = model_provider.parse("omlx").?;
+const openrouter_id = model_provider.parse("openrouter").?;
+const opencode_go_id = model_provider.parse("opencode-go").?;
+
 test "a resumed session runs with the process's provider and model over its own pair" {
-    const saved: ProviderModel = .{ .provider = .gateway, .model = "openai/saved" };
+    const saved: ProviderModel = .{ .provider = omlx_id, .model = "openai/saved" };
     try expectPair(saved, resumedRunPair(saved, .{}));
-    try expectPair(.{ .provider = .gateway, .model = "openai/env" }, resumedRunPair(saved, .{ .model = "openai/env" }));
-    const process_provider: ProviderModel = .{ .provider = .codex, .model = "gpt-settings" };
+    try expectPair(.{ .provider = omlx_id, .model = "openai/env" }, resumedRunPair(saved, .{ .model = "openai/env" }));
+    const process_provider: ProviderModel = .{ .provider = openrouter_id, .model = "gpt-settings" };
     try expectPair(process_provider, resumedRunPair(saved, .{ .provider = process_provider }));
-    try expectPair(.{ .provider = .codex, .model = "gpt-env" }, resumedRunPair(saved, .{ .provider = process_provider, .model = "gpt-env" }));
+    try expectPair(.{ .provider = openrouter_id, .model = "gpt-env" }, resumedRunPair(saved, .{ .provider = process_provider, .model = "gpt-env" }));
 }
 
 fn flagValue(comptime T: type, value: ?Sourced(T)) ?T {
@@ -398,26 +403,26 @@ test "a run keeps only its flags, and a flagged provider only with a model of it
 
     // --provider with FX_MODEL: the provider's settings model, not FX_MODEL.
     const with_env = runChoices(.{
-        .provider = .{ .value = .gateway, .source = .flag },
+        .provider = .{ .value = omlx_id, .source = .flag },
         .model = .{ .value = env_model, .source = .env },
         .durable_provider_model = settings_model,
     });
-    try expectPair(.{ .provider = .gateway, .model = settings_model }, with_env.pair);
+    try expectPair(.{ .provider = omlx_id, .model = settings_model }, with_env.pair);
 
     // --provider under a launch profile: the settings model, not the profile's.
     const with_profile = runChoices(.{
-        .provider = .{ .value = .gateway, .source = .flag },
+        .provider = .{ .value = omlx_id, .source = .flag },
         .model = .{ .value = "openai/profile-model", .source = .profile },
         .durable_provider_model = settings_model,
     });
-    try expectPair(.{ .provider = .gateway, .model = settings_model }, with_profile.pair);
+    try expectPair(.{ .provider = omlx_id, .model = settings_model }, with_profile.pair);
 
     // --provider with --model: both flags.
     const both_flags = runChoices(.{
-        .provider = .{ .value = .codex, .source = .flag },
+        .provider = .{ .value = openrouter_id, .source = .flag },
         .model = .{ .value = "gpt-flagged", .source = .flag },
     });
-    try expectPair(.{ .provider = .codex, .model = "gpt-flagged" }, both_flags.pair);
+    try expectPair(.{ .provider = openrouter_id, .model = "gpt-flagged" }, both_flags.pair);
     // Only a flagged model waits for a catalog to list it.
     try std.testing.expect(both_flags.pair_model_flagged);
     try std.testing.expect(!with_env.pair_model_flagged and !with_profile.pair_model_flagged);
@@ -425,21 +430,21 @@ test "a run keeps only its flags, and a flagged provider only with a model of it
     // A flagged provider with no model of its own but FX_MODEL is not kept,
     // and the person is told so.
     const without_model = runChoices(.{
-        .provider = .{ .value = .codex, .source = .flag },
+        .provider = .{ .value = openrouter_id, .source = .flag },
         .model = .{ .value = env_model, .source = .env },
     });
     try std.testing.expect(!without_model.any());
     const not_kept = try without_model.provider_not_kept.?.text(std.testing.allocator);
     defer std.testing.allocator.free(not_kept);
-    try std.testing.expectEqualStrings("--provider codex is not kept for this session: no codex model is set outside FX_MODEL", not_kept);
-    const from_profile = try (ProviderNotKept{ .provider = .grok, .model_source = .profile }).text(std.testing.allocator);
+    try std.testing.expectEqualStrings("--provider openrouter is not kept for this session: no openrouter model is set outside FX_MODEL", not_kept);
+    const from_profile = try (ProviderNotKept{ .provider = opencode_go_id, .model_source = .profile }).text(std.testing.allocator);
     defer std.testing.allocator.free(from_profile);
-    try std.testing.expectEqualStrings("--provider grok is not kept for this session: no grok model is set outside the launch profile", from_profile);
+    try std.testing.expectEqualStrings("--provider opencode-go is not kept for this session: no opencode-go model is set outside the launch profile", from_profile);
     try std.testing.expect(with_env.provider_not_kept == null);
 
     // Values from the environment, the settings, a profile or the defaults are not choices.
     const unflagged = runChoices(.{
-        .provider = .{ .value = .codex, .source = .env },
+        .provider = .{ .value = openrouter_id, .source = .env },
         .model = .{ .value = env_model, .source = .env },
         .durable_provider_model = settings_model,
         .effort = .{ .value = .literal("high"), .source = .profile },
@@ -449,20 +454,20 @@ test "a run keeps only its flags, and a flagged provider only with a model of it
     try std.testing.expect(!unflagged.any());
 
     const flags = runChoices(.{
-        .provider = .{ .value = .gateway, .source = .session },
+        .provider = .{ .value = omlx_id, .source = .session },
         .model = .{ .value = "openai/flagged", .source = .flag },
         .effort = .{ .value = .literal("low"), .source = .flag },
         .fast_mode = .{ .value = false, .source = .flag },
         .ultrafast_mode = .{ .value = true, .source = .flag },
     });
-    try expectPair(.{ .provider = .gateway, .model = "openai/flagged" }, flags.pair);
+    try expectPair(.{ .provider = omlx_id, .model = "openai/flagged" }, flags.pair);
     try std.testing.expect(flags.effort.?.eql(.literal("low")));
     try std.testing.expectEqual(@as(?bool, false), flags.fast_mode);
     try std.testing.expectEqual(@as(?bool, true), flags.ultrafast_mode);
 }
 
 test "a flagged model is kept only with the provider it ran on, for every source of each" {
-    const remote: model_provider.ProviderId = .codex;
+    const remote: model_provider.ProviderId = openrouter_id;
     const Case = struct { provider: ?ValueSource, model: ValueSource, kept: bool };
     // Every source of the run's provider, with every source of its model.
     // Only a flagged model is a choice, and only with a provider that
@@ -498,30 +503,30 @@ test "a flagged model is kept only with the provider it ran on, for every source
 test "a model under FX_PROVIDER or a launch profile is not kept, and fx says so in one terminal-safe line" {
     const alloc = std.testing.allocator;
     const under_env = runChoices(.{
-        .provider = .{ .value = .codex, .source = .env },
+        .provider = .{ .value = openrouter_id, .source = .env },
         .model = .{ .value = "gpt-remote", .source = .flag },
     });
     try std.testing.expect(!under_env.any());
     const env_text = try under_env.model_not_kept.?.text(alloc);
     defer alloc.free(env_text);
-    try std.testing.expectEqualStrings("--model gpt-remote is not kept for this session: it ran on codex from FX_PROVIDER, which applies to this run only", env_text);
+    try std.testing.expectEqualStrings("--model gpt-remote is not kept for this session: it ran on openrouter from FX_PROVIDER, which applies to this run only", env_text);
 
     const under_profile = runChoices(.{
-        .provider = .{ .value = .grok, .source = .profile },
+        .provider = .{ .value = opencode_go_id, .source = .profile },
         .model = .{ .value = "grok-x", .source = .flag },
     });
     const profile_text = try under_profile.model_not_kept.?.text(alloc);
     defer alloc.free(profile_text);
-    try std.testing.expectEqualStrings("--model grok-x is not kept for this session: it ran on grok from the launch profile, which applies while the profile is active", profile_text);
+    try std.testing.expectEqualStrings("--model grok-x is not kept for this session: it ran on opencode-go from the launch profile, which applies while the profile is active", profile_text);
 
-    const escaped = try (ModelNotKept{ .model = "evil\x1b[2Jmodel", .provider = .gateway, .why = .not_served }).text(alloc);
+    const escaped = try (ModelNotKept{ .model = "evil\x1b[2Jmodel", .provider = omlx_id, .why = .not_served }).text(alloc);
     defer alloc.free(escaped);
     try std.testing.expect(std.mem.findScalar(u8, escaped, 0x1b) == null);
 }
 
 test "a catalog that does not list the flagged model keeps the session's pair" {
     const unlisted = runChoices(.{
-        .provider = .{ .value = .gateway, .source = .settings },
+        .provider = .{ .value = omlx_id, .source = .settings },
         .model = .{ .value = "remote-model", .source = .flag },
         .model_served = false,
     });
@@ -529,10 +534,10 @@ test "a catalog that does not list the flagged model keeps the session's pair" {
     try std.testing.expectEqual(.not_served, unlisted.model_not_kept.?.why);
     // A catalog that cannot say lets the pair that ran stand.
     const unknown = runChoices(.{
-        .provider = .{ .value = .gateway, .source = .settings },
+        .provider = .{ .value = omlx_id, .source = .settings },
         .model = .{ .value = "remote-model", .source = .flag },
     });
-    try expectPair(.{ .provider = .gateway, .model = "remote-model" }, unknown.pair);
+    try expectPair(.{ .provider = omlx_id, .model = "remote-model" }, unknown.pair);
 }
 
 test "the note for a provider that is not kept holds no escape byte from its name" {
@@ -571,33 +576,17 @@ test "a run's choices replace only what it chose, and Fast and Ultrafast exclude
     try std.testing.expect(!off.ultrafast_mode and !off.fast_mode);
 }
 
-/// Decodes persisted preferences; the caller owns the returned model.
+/// Decodes persisted preferences; the caller owns the returned model. A
+/// saved provider name is read as written; admission happens when it binds.
 pub fn parse_preferences(alloc: Allocator, value: std.json.Value) !DurableSessionPreferences {
     const raw = try requireObject(value);
-    const legacy = raw.contains("connection_id") or raw.contains("model_id");
     const has_ultrafast_mode = raw.contains("ultrafast_mode");
-    const object = if (legacy)
-        if (has_ultrafast_mode)
-            try exactObject(value, &.{ "connection_id", "model_id", "effort", "fast_mode", "ultrafast_mode" })
-        else
-            try exactObject(value, &.{ "connection_id", "model_id", "effort", "fast_mode" })
-    else if (raw.contains("provider"))
-        if (has_ultrafast_mode)
-            try exactObject(value, &.{ "provider", "model", "effort", "fast_mode", "ultrafast_mode" })
-        else
-            try exactObject(value, &.{ "provider", "model", "effort", "fast_mode" })
-    else if (has_ultrafast_mode)
-        try exactObject(value, &.{ "model", "effort", "fast_mode", "ultrafast_mode" })
+    const object = if (has_ultrafast_mode)
+        try exactObject(value, &.{ "provider", "model", "effort", "fast_mode", "ultrafast_mode" })
     else
-        try exactObject(value, &.{ "model", "effort", "fast_mode" });
-    const provider: model_provider.ProviderId = if (legacy) blk: {
-        if (!std.mem.eql(u8, try requireString(object, "connection_id"), "vercel")) return error.InvalidDurableField;
-        break :blk .gateway;
-    } else if (object.contains("provider"))
-        model_provider.parse_saved(object.get("provider").?) catch return error.InvalidDurableField
-    else
-        .gateway;
-    const raw_model = try requireString(object, if (legacy) "model_id" else "model");
+        try exactObject(value, &.{ "provider", "model", "effort", "fast_mode" });
+    const provider = model_provider.parse_saved(object.get("provider").?) catch return error.InvalidDurableField;
+    const raw_model = try requireString(object, "model");
     // fx wrote a session with no model as an empty model for a while, for a
     // provider with no model of its own; it reads as `no_model`. Every other
     // saved model is a model id, as each codec check requires.
@@ -609,9 +598,9 @@ pub fn parse_preferences(alloc: Allocator, value: std.json.Value) !DurableSessio
     return .{ .provider = provider, .model = try alloc.dupe(u8, model), .effort = effort, .fast_mode = fast_mode, .ultrafast_mode = ultrafast_mode };
 }
 
-test "an empty saved model reads as no model, only for a provider with no model of fx's own" {
+test "an empty saved model reads as no model for a connection with no model of fx's own" {
     const alloc = std.testing.allocator;
-    for ([_][]const u8{ "codex", "grok" }) |name| {
+    for ([_][]const u8{ "openrouter", "opencode-go", "omlx" }) |name| {
         const json = try alloc.print("{{\"provider\":\"{s}\",\"model\":\"\",\"effort\":\"auto\",\"fast_mode\":false}}", .{name});
         defer alloc.free(json);
         var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
@@ -620,11 +609,23 @@ test "an empty saved model reads as no model, only for a provider with no model 
         defer preferences.deinit(alloc);
         try std.testing.expectEqualStrings(no_model, preferences.model);
     }
-    // AI Gateway and Google always have a model, so an empty one is damage.
-    for ([_][]const u8{ "{\"provider\":\"gateway\",\"model\":\"\",\"effort\":\"auto\",\"fast_mode\":false}", "{\"model\":\"\",\"effort\":\"auto\",\"fast_mode\":false}" }) |json| {
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
+}
+
+test "preferences with no provider, or a legacy connection, are refused" {
+    const alloc = std.testing.allocator;
+    for ([_][]const u8{
+        "{\"model\":\"openai/gpt-test\",\"effort\":\"auto\",\"fast_mode\":false}",
+        "{\"model\":\"\",\"effort\":\"auto\",\"fast_mode\":false}",
+        "{\"connection_id\":\"vercel\",\"model_id\":\"test/model\",\"effort\":\"high\",\"fast_mode\":true}",
+        "{\"connection_id\":\"vercel\",\"model_id\":\"test\",\"provider\":\"omlx\",\"effort\":\"auto\",\"fast_mode\":false}",
+    }) |bytes| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
         defer parsed.deinit();
-        try std.testing.expectError(error.InvalidDurableField, parse_preferences(alloc, parsed.value));
+        if (parse_preferences(alloc, parsed.value)) |value| {
+            var owned = value;
+            owned.deinit(alloc);
+            return error.TestUnexpectedResult;
+        } else |err| try std.testing.expect(err == error.InvalidSessionFormat or err == error.InvalidDurableField);
     }
 }
 
@@ -634,7 +635,7 @@ test "a session with no model passes every codec check by one rule" {
     // check and the metadata check alike; an empty model is valid for none.
     try validateModelPreference(no_model);
     try std.testing.expectError(error.InvalidDurableField, validateModelPreference(""));
-    const state_json = "{\"id\":\"no-model\",\"origin_workspace_root\":\"/workspace\",\"workspace_root\":\"/workspace\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"codex\",\"model\":\"(no model selected)\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
+    const state_json = "{\"id\":\"no-model\",\"origin_workspace_root\":\"/workspace\",\"workspace_root\":\"/workspace\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"openrouter\",\"model\":\"(no model selected)\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var source = std.Io.Reader.fixed(state_json);
     var state = try decodeState(alloc, &source, .{});
     defer state.deinit(alloc);
@@ -654,44 +655,11 @@ test "a session with no model passes every codec check by one rule" {
         .created_at_ms = 1,
         .updated_at_ms = 2,
         .conversation_language = "en",
-        .provider = .codex,
+        .provider = try test_providers.omlxBound(),
         .model = no_model,
         .effort = "auto",
         .fast_mode = false,
     });
-}
-
-test "legacy connection preferences decode through the shared state codec" {
-    const state_json = "{\"id\":\"legacy\",\"origin_workspace_root\":\"/workspace\",\"workspace_root\":\"/workspace\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"connection_id\":\"vercel\",\"model_id\":\"test/model\",\"effort\":\"high\",\"fast_mode\":true},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
-    try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, struct {
-        fn check(a: Allocator, bytes: []const u8) !void {
-            var source = std.Io.Reader.fixed(bytes);
-            var state = try decodeState(a, &source, .{});
-            defer state.deinit(a);
-            try std.testing.expectEqual(model_provider.ProviderId.gateway, state.preferences.provider);
-            try std.testing.expectEqualStrings("test/model", state.preferences.model);
-            try std.testing.expectEqualStrings("high", state.preferences.effort.label());
-            try std.testing.expect(state.preferences.fast_mode);
-        }
-    }.check, .{state_json});
-}
-
-test "legacy connection preferences reject unknown identities and mixed fields" {
-    const alloc = std.testing.allocator;
-    for ([_][]const u8{
-        "{\"connection_id\":\"custom\",\"model_id\":\"test\",\"effort\":\"auto\",\"fast_mode\":false}",
-        "{\"connection_id\":\"vercel\",\"model_id\":\"test\",\"model\":\"other\",\"effort\":\"auto\",\"fast_mode\":false}",
-        "{\"connection_id\":\"vercel\",\"model_id\":\"test\",\"provider\":\"codex\",\"effort\":\"auto\",\"fast_mode\":false}",
-        "{\"connection_id\":\"vercel\",\"model_id\":\"\",\"effort\":\"auto\",\"fast_mode\":false}",
-    }) |bytes| {
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
-        defer parsed.deinit();
-        if (parse_preferences(alloc, parsed.value)) |value| {
-            var owned = value;
-            owned.deinit(alloc);
-            return error.TestUnexpectedResult;
-        } else |err| try std.testing.expect(err == error.InvalidSessionFormat or err == error.InvalidDurableField);
-    }
 }
 
 pub const RecoveryToolState = enum {
@@ -1507,78 +1475,6 @@ pub const StoredImages = struct {
     }
 };
 
-/// Whether writing `user` names an image instead of holding its bytes, which
-/// only the naming format can: one `stored` holds, or one the session
-/// dropped, which keeps only its name with or without a store.
-pub fn namesImages(user: session.UserTurn, stored: ?*const StoredImages) bool {
-    for (user.images) |image| {
-        if (image.droppedFromSession()) return true;
-        if (stored) |names| if (names.holds(image)) return true;
-    }
-    return false;
-}
-
-/// Whether `execution` is written as schema 11, 12, 13, 14 or 15, with
-/// context notes (D93), a saved runtime context (D94), a toolbox record
-/// (D103), a saved turn effort (D106) or saved rules (D93), which an fx from
-/// before them rejects. A journal event, checkpoint, or snapshot that holds
-/// one says so in its own version, so an older reader reports a newer format
-/// instead of a corrupt one. Matches the choice in
-/// `writeExecutionMemoryJsonFrom`.
-pub fn executionUsesNotesSchema(execution: session.ExecutionMemory) bool {
-    return execution.runtime_context != null or execution.context_notes.len > 0 or executionHasToolbox(execution) or executionHasEffort(execution) or execution.sent_rules != null;
-}
-
-pub fn turnUsesNotesSchema(turn: session.HistoryTurn) bool {
-    return switch (turn) {
-        .assistant => |entry| executionUsesNotesSchema(entry.execution),
-        .interrupted => |entry| executionUsesNotesSchema(entry.execution),
-        .compacted_summary => false,
-    };
-}
-
-/// Whether `turn` is written with `steering_handoff`, which an fx from
-/// before handoffs rejects. A journal event or checkpoint that holds one says
-/// so in its own version, so an older reader reports a newer format instead
-/// of a corrupt one. A v2 session log keeps it in an item older fx skips
-/// instead (`session_adapter.zig` `steering_handoff_type`).
-pub fn turnHasSteeringHandoff(turn: session.HistoryTurn) bool {
-    return turn == .interrupted and turn.interrupted.steering_handoff;
-}
-
-pub fn turnNamesImages(turn: session.HistoryTurn, stored: ?*const StoredImages) bool {
-    return switch (turn) {
-        .assistant => |entry| namesImages(entry.user, stored) or executionNamesImages(entry.execution, .{}, stored),
-        .interrupted => |entry| namesImages(entry.user, stored) or executionNamesImages(entry.execution, .{}, stored),
-        .compacted_summary => false,
-    };
-}
-
-/// Whether writing the items of `execution` after `from` names a tool image:
-/// one the host stored, when `stored` is given, or one the session dropped.
-pub fn executionNamesImages(execution: session.ExecutionMemory, from: ExecutionCounts, stored: ?*const StoredImages) bool {
-    for (execution.tool_steps[from.tool_steps..]) |step| for (step.tool_results) |result| {
-        if (toolImagesNameImages(result.tool_images, stored)) return true;
-    };
-    return false;
-}
-
-/// Whether writing `images` names one: one the host stored, when `stored` is
-/// given, or one the session dropped.
-pub fn toolImagesNameImages(images: []const types.ToolImage, stored: ?*const StoredImages) bool {
-    for (images) |image| {
-        if (image.droppedFromSession() or (stored != null and image.name != null)) return true;
-    }
-    return false;
-}
-
-/// Whether writing `checkpoint` names an image; with `delta`, only the
-/// execution items after it, which is all a delta progress writes.
-pub fn checkpointNamesImages(checkpoint: RecoveryCheckpoint, delta: ?ExecutionCounts, stored: ?*const StoredImages) bool {
-    if (delta == null and namesImages(checkpoint.user, stored)) return true;
-    return executionNamesImages(checkpoint.execution, delta orelse .{}, stored);
-}
-
 /// The images a libfx session with an image store keeps: its newest, at most
 /// `max_images` of them holding at most `max_bytes`. An open stages these from
 /// the host's store, with the open turn's, which the window leaves out. Older
@@ -1696,22 +1592,6 @@ pub fn writeHistoryTurn(writer: *std.Io.Writer, turn: session.HistoryTurn) !void
     };
 }
 
-/// Like `writeHistoryTurn`, but appends inline image bytes to `image_blobs`
-/// and writes their indexes. The appended slices borrow from `turn`.
-pub fn writeHistoryTurnWithImageBlobs(
-    writer: *std.Io.Writer,
-    turn: session.HistoryTurn,
-    image_blobs: ImageBlobs,
-) !void {
-    return writeHistoryTurnTo(writer, turn, .{ .blobs = image_blobs });
-}
-
-/// Like `writeHistoryTurn`, but names the images `names.stored` holds
-/// instead of writing their bytes.
-pub fn writeHistoryTurnNamingImages(writer: *std.Io.Writer, turn: session.HistoryTurn, names: ImageNames) !void {
-    return writeHistoryTurnTo(writer, turn, .{ .names = names });
-}
-
 noinline fn writeHistoryTurnTo(writer: *std.Io.Writer, turn: session.HistoryTurn, image_mode: ImageWriteMode) !void {
     switch (turn) {
         .compacted_summary => |entry| {
@@ -1794,17 +1674,7 @@ fn formatLegacyBackgroundAssistant(
 }
 
 pub fn parseHistoryTurn(alloc: Allocator, value: std.json.Value) !session.HistoryTurn {
-    return parseHistoryTurnWithImageBlobs(alloc, value, null);
-}
-
-/// Like `parseHistoryTurn`, but resolves `inline_blob` image references
-/// against `image_blobs`, the raw blob section of a libfx kernel checkpoint.
-pub fn parseHistoryTurnWithImageBlobs(
-    alloc: Allocator,
-    value: std.json.Value,
-    image_blobs: ?*ImageBlobReader,
-) !session.HistoryTurn {
-    return parseHistoryTurnWithImages(alloc, value, .{ .blobs = image_blobs });
+    return parseHistoryTurnWithImages(alloc, value, .{});
 }
 
 /// Like `parseHistoryTurn`, but reads the image bytes a libfx journal or
@@ -2224,12 +2094,6 @@ pub fn writeRecoveryCheckpoint(writer: *std.Io.Writer, checkpoint: RecoveryCheck
     };
 }
 
-/// Like `writeRecoveryCheckpoint`, but names the images `names.stored` holds
-/// instead of writing their bytes.
-pub fn writeRecoveryCheckpointNamingImages(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, names: ImageNames) !void {
-    return writeRecoveryCheckpointFrom(writer, checkpoint, null, .{ .names = names });
-}
-
 /// How many items of each list in an open turn's execution an earlier
 /// progress already holds.
 pub const ExecutionCounts = struct {
@@ -2237,22 +2101,6 @@ pub const ExecutionCounts = struct {
     files: usize = 0,
     steering: usize = 0,
 };
-
-/// `writeRecoveryCheckpoint` without the user's turn, and with only the
-/// execution items after `from`: what a progress adds to the one before it,
-/// which holds the rest.
-pub fn writeRecoveryCheckpointDelta(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, from: ExecutionCounts) !void {
-    return writeRecoveryCheckpointFrom(writer, checkpoint, from, .embed) catch |err| switch (err) {
-        error.OutOfMemory => unreachable,
-        else => |e| return e,
-    };
-}
-
-/// Like `writeRecoveryCheckpointDelta`, but names the tool images the host
-/// stored instead of writing their bytes.
-pub fn writeRecoveryCheckpointDeltaNamingImages(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, from: ExecutionCounts, names: ImageNames) !void {
-    return writeRecoveryCheckpointFrom(writer, checkpoint, from, .{ .names = names });
-}
 
 noinline fn writeRecoveryCheckpointFrom(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, delta: ?ExecutionCounts, image_mode: ImageWriteMode) !void {
     if (checkpoint.disposition == .history_only) return error.InvalidDurableField;
@@ -3031,47 +2879,6 @@ pub const ExecutionHashes = struct {
         return items.len >= prefix.len and std.mem.eql(u64, items[0..prefix.len], prefix);
     }
 };
-
-/// The hashes of `checkpoint`'s user turn and execution items. Allocates in
-/// `alloc`, which owns the result; an arena suits it.
-pub fn executionHashes(alloc: Allocator, checkpoint: RecoveryCheckpoint) !ExecutionHashes {
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeUserTurn(&out.writer, checkpoint.user, .embed);
-    const user = std.hash.Wyhash.hash(0, out.written());
-    const execution = checkpoint.execution;
-    const tool_steps = try alloc.alloc(u64, execution.tool_steps.len);
-    errdefer alloc.free(tool_steps);
-    for (execution.tool_steps, tool_steps) |step, *hash| {
-        out.clearRetainingCapacity();
-        // The turn's execution is rebuilt before each progress, and a result
-        // whose message carries no time is stamped again then, so the
-        // comparison leaves the time out: a progress that extends another
-        // keeps the times it recorded.
-        const results = try alloc.dupe(types.PersistedToolResult, step.tool_results);
-        defer alloc.free(results);
-        for (results) |*result| result.created_at_ms = 0;
-        var stable = step;
-        stable.tool_results = results;
-        try writeExecutionToolStep(&out.writer, stable, .durable, false);
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    const files = try alloc.alloc(u64, execution.files.len);
-    errdefer alloc.free(files);
-    for (execution.files, files) |file, *hash| {
-        out.clearRetainingCapacity();
-        try writeExecutionFileEvidence(&out.writer, file, .durable);
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    const steering = try alloc.alloc(u64, execution.steering.len);
-    errdefer alloc.free(steering);
-    for (execution.steering, steering) |entry, *hash| {
-        out.clearRetainingCapacity();
-        try writeExecutionSteering(&out.writer, entry, .durable);
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    return .{ .user = user, .tool_steps = tool_steps, .files = files, .steering = steering };
-}
 
 fn hasDurableExecutionMemory(execution: session.ExecutionMemory) bool {
     return !execution.isEmpty() or execution.turn_summary != null or execution.runtime_context != null or executionHasToolbox(execution) or executionHasEffort(execution) or execution.sent_rules != null;
@@ -5401,6 +5208,7 @@ test "durable state round trips live history while discarding legacy authority" 
         .updated_at_ms = 90,
         .conversation_language = session.ConversationLanguage.literal("en"),
         .preferences = .{
+            .provider = try test_providers.omlxBound(),
             .model = @constCast("openai/gpt-test"),
             .effort = types.ReasoningEffort.literal("future-tier"),
             .fast_mode = true,
@@ -5627,7 +5435,7 @@ test "legacy durable state defaults context history start to zero" {
     const legacy =
         "{\"id\":\"legacy\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\"," ++
         "\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\"," ++
-        "\"preferences\":{\"model\":\"model\",\"effort\":\"auto\",\"fast_mode\":false}," ++
+        "\"preferences\":{\"provider\":\"omlx\",\"model\":\"model\",\"effort\":\"auto\",\"fast_mode\":false}," ++
         "\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var source = std.Io.Reader.fixed(legacy);
     var decoded = try decodeState(alloc, &source, .{});
@@ -5637,7 +5445,7 @@ test "legacy durable state defaults context history start to zero" {
     const invalid =
         "{\"id\":\"invalid\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\"," ++
         "\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\"," ++
-        "\"preferences\":{\"model\":\"model\",\"effort\":\"auto\",\"fast_mode\":false}," ++
+        "\"preferences\":{\"provider\":\"omlx\",\"model\":\"model\",\"effort\":\"auto\",\"fast_mode\":false}," ++
         "\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"context_history_start\":1}";
     var invalid_source = std.Io.Reader.fixed(invalid);
     try std.testing.expectError(
@@ -5649,7 +5457,7 @@ test "legacy durable state defaults context history start to zero" {
 test "per-turn work provenance is strict and ordinary state omits it" {
     const alloc = std.testing.allocator;
     const ordinary =
-        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[{\"kind\":\"assistant\",\"user\":{\"text\":\"hello\",\"images\":[]},\"assistant\":\"world\",\"execution\":{\"schema_version\":3,\"tool_steps\":[],\"files\":[]}}],\"total_input_tokens\":0,\"total_output_tokens\":0}";
+        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[{\"kind\":\"assistant\",\"user\":{\"text\":\"hello\",\"images\":[]},\"assistant\":\"world\",\"execution\":{\"schema_version\":3,\"tool_steps\":[],\"files\":[]}}],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var ordinary_source = std.Io.Reader.fixed(ordinary);
     var state = try decodeState(alloc, &ordinary_source, .{});
     defer state.deinit(alloc);
@@ -5743,7 +5551,8 @@ test "durable session IDs reject unsafe basenames" {
 
 test "session metadata reads its text only from JSON strings" {
     const alloc = std.testing.allocator;
-    const saved = "{\"schema_version\":4,\"id\":\"s1\",\"origin_workspace_root\":\"/o\",\"workspace_root\":\"/w\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":false,\"title\":\"t\",\"subagent_child\":false}";
+    const saved = try test_providers.onOmlx(alloc, "{\"schema_version\":4,\"id\":\"s1\",\"origin_workspace_root\":\"/o\",\"workspace_root\":\"/w\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"high\",\"fast_mode\":false,\"title\":\"t\",\"subagent_child\":false}");
+    defer alloc.free(saved);
     var parsed = try decodeSessionMetadata(alloc, saved);
     try std.testing.expectEqualStrings("/w", parsed.value.workspace_root);
     parsed.deinit();
@@ -5766,11 +5575,11 @@ test "session metadata reads its text only from JSON strings" {
 test "durable state rejects invalid metadata fields before returning" {
     const alloc = std.testing.allocator;
     const invalid_documents = [_][]const u8{
-        "{\"id\":\"../bad\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"good\",\"origin_workspace_root\":\"relative\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\" en \",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"not valid\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\" m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"../bad\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"good\",\"origin_workspace_root\":\"relative\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\" en \",\"preferences\":{\"provider\":\"omlx\",\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"m\",\"effort\":\"not valid\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\" m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
     };
 
     for (invalid_documents) |document| {
@@ -6385,7 +6194,6 @@ test "execution memory codec writes a turn's effort only when the turn saved one
         } else {
             try std.testing.expect(std.mem.find(u8, encoded.written(), "turn_effort") == null);
         }
-        try std.testing.expectEqual(case.effort != null or case.runtime, executionUsesNotesSchema(turn.assistant.execution));
         var parsed = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
         defer parsed.deinit();
         const decoded = try parseHistoryTurn(alloc, parsed.value);
@@ -6487,9 +6295,6 @@ test "a turn's sent rules round-trip at version 15, and a turn without them keep
         try std.testing.expectEqual(@as(usize, 2), kept.copies.len);
         try std.testing.expect(kept.copies[0].seeded and kept.copies[0].text == null);
         try std.testing.expectEqualStrings("sub \"rules\"\n", kept.copies[1].text.?);
-        // A journal event or checkpoint that holds the turn says so in its own
-        // version.
-        try std.testing.expect(turnUsesNotesSchema(turn));
     }
 
     // An interrupted turn with nothing else saves its rules too.
@@ -7549,34 +7354,20 @@ test "inline image bytes round trip through the history turn codec" {
         .user = .{ .text = @constCast("look [Image #2]\n[Image #3]"), .images = &images },
         .assistant = @constCast("done"),
     } };
-    for ([_]bool{ false, true }) |raw| {
-        var encoded: std.Io.Writer.Allocating = .init(alloc);
-        defer encoded.deinit();
-        var blobs: std.ArrayList([]const u8) = .empty;
-        defer blobs.deinit(alloc);
-        if (raw) {
-            try writeHistoryTurnWithImageBlobs(&encoded.writer, turn, .{ .alloc = alloc, .items = &blobs });
-            try std.testing.expect(std.mem.find(u8, encoded.written(), "\"inline_blob\":0") != null);
-            try std.testing.expect(std.mem.find(u8, encoded.written(), "\"inline_data\"") == null);
-            try std.testing.expectEqual(@as(usize, 1), blobs.items.len);
-            try std.testing.expectEqualStrings(png, blobs.items[0]);
-        } else {
-            try writeHistoryTurn(&encoded.writer, turn);
-            try std.testing.expect(std.mem.find(u8, encoded.written(), "\"inline_data\":{") != null);
-        }
-        try std.testing.expect(std.mem.find(u8, encoded.written(), "\"snapshot_path\":null") != null);
-        try std.testing.expect(std.mem.find(u8, encoded.written(), "\"source_ref\":\"host:original\"") != null);
+    var encoded: std.Io.Writer.Allocating = .init(alloc);
+    defer encoded.deinit();
+    try writeHistoryTurn(&encoded.writer, turn);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"inline_data\":{") != null);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"snapshot_path\":null") != null);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"source_ref\":\"host:original\"") != null);
 
-        var parsed_value = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
-        defer parsed_value.deinit();
-        var reader = ImageBlobReader{ .blobs = blobs.items };
-        const decoded = try parseHistoryTurnWithImageBlobs(alloc, parsed_value.value, if (raw) &reader else null);
-        defer types.freeHistoryTurn(alloc, decoded);
-        try expectUserTurnEqual(turn.assistant.user, decoded.assistant.user);
-        try std.testing.expect(decoded.assistant.user.images[0].inline_data.?.ptr != images[0].inline_data.?.ptr);
-        try std.testing.expect(decoded.assistant.user.images[0].source_ref.?.ptr != images[0].source_ref.?.ptr);
-        try std.testing.expect(reader.consumedAll());
-    }
+    var parsed_value = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
+    defer parsed_value.deinit();
+    const decoded = try parseHistoryTurn(alloc, parsed_value.value);
+    defer types.freeHistoryTurn(alloc, decoded);
+    try expectUserTurnEqual(turn.assistant.user, decoded.assistant.user);
+    try std.testing.expect(decoded.assistant.user.images[0].inline_data.?.ptr != images[0].inline_data.?.ptr);
+    try std.testing.expect(decoded.assistant.user.images[0].source_ref.?.ptr != images[0].source_ref.?.ptr);
 }
 
 test "the image window keeps the newest images that fit, and drops every older one" {
@@ -7654,25 +7445,16 @@ test "inline image parsing rejects missing digest and mismatched bytes" {
             .user = .{ .text = @constCast("[Image #1]"), .images = &images },
             .assistant = @constCast("done"),
         } };
-        for ([_]bool{ false, true }) |raw| {
-            var encoded: std.Io.Writer.Allocating = .init(alloc);
-            defer encoded.deinit();
-            var blobs: std.ArrayList([]const u8) = .empty;
-            defer blobs.deinit(alloc);
-            if (raw) {
-                try writeHistoryTurnWithImageBlobs(&encoded.writer, turn, .{ .alloc = alloc, .items = &blobs });
-            } else {
-                try writeHistoryTurn(&encoded.writer, turn);
-            }
-            var parsed_value = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
-            defer parsed_value.deinit();
-            var reader = ImageBlobReader{ .blobs = blobs.items };
-            if (should_fail) {
-                try std.testing.expectError(error.InvalidSessionFormat, parseHistoryTurnWithImageBlobs(alloc, parsed_value.value, if (raw) &reader else null));
-            } else {
-                const decoded = try parseHistoryTurnWithImageBlobs(alloc, parsed_value.value, if (raw) &reader else null);
-                types.freeHistoryTurn(alloc, decoded);
-            }
+        var encoded: std.Io.Writer.Allocating = .init(alloc);
+        defer encoded.deinit();
+        try writeHistoryTurn(&encoded.writer, turn);
+        var parsed_value = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
+        defer parsed_value.deinit();
+        if (should_fail) {
+            try std.testing.expectError(error.InvalidSessionFormat, parseHistoryTurn(alloc, parsed_value.value));
+        } else {
+            const decoded = try parseHistoryTurn(alloc, parsed_value.value);
+            types.freeHistoryTurn(alloc, decoded);
         }
     }
 }
@@ -7755,11 +7537,11 @@ test "recovery checkpoint round trips while legacy state stays absent" {
         .action = .continuing_response,
         .tool_state = .confirmed,
         .authority = .{
-            .provider = .codex,
+            .provider = try test_providers.omlxBound(),
             .model = @constCast("gpt-5.4-mini"),
-            .credential_source = .chatgpt_subscription,
+            .credential_source = .configured,
             .credential_identity = credential_authority.derive(
-                .chatgpt_subscription,
+                .configured,
                 "acct_1",
             ),
         },
@@ -7779,7 +7561,7 @@ test "recovery checkpoint round trips while legacy state stays absent" {
         .updated_at_ms = 2,
         .conversation_language = session.ConversationLanguage.literal("en"),
         .preferences = .{
-            .provider = .codex,
+            .provider = try test_providers.omlxBound(),
             .model = @constCast("gpt-5.4-mini"),
             .effort = .auto,
             .fast_mode = false,
@@ -7807,11 +7589,11 @@ test "recovery checkpoint round trips while legacy state stays absent" {
     try std.testing.expectEqual(types.ModelRecoveryCause.response_interrupted, restored.cause);
     try std.testing.expectEqual(types.ModelRecoveryAction.continuing_response, restored.action);
     try std.testing.expectEqual(RecoveryToolState.confirmed, restored.tool_state);
-    try std.testing.expectEqual(model_provider.ProviderId.codex, restored.authority.provider);
+    try std.testing.expect(restored.authority.provider.same_authority(try test_providers.omlxBound()));
     try std.testing.expectEqualStrings("gpt-5.4-mini", restored.authority.model);
-    try std.testing.expectEqual(types.CredentialSource.chatgpt_subscription, restored.authority.credential_source.?);
+    try std.testing.expectEqual(types.CredentialSource.configured, restored.authority.credential_source.?);
     try std.testing.expect(restored.authority.credential_identity != null);
-    try std.testing.expectEqual(model_provider.ProviderId.codex, decoded.preferences.provider);
+    try std.testing.expect(decoded.preferences.provider.same_authority(try test_providers.omlxBound()));
     try std.testing.expect(restored.requested_fast_mode);
     try std.testing.expect(restored.fast_mode);
     try std.testing.expect(restored.requested_ultrafast_mode);
@@ -7821,11 +7603,11 @@ test "recovery checkpoint round trips while legacy state stays absent" {
     try std.testing.expect(restored.outstanding_reservation);
 
     const legacy =
-        "{\"id\":\"legacy\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"openai/gpt-test\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
+        "{\"id\":\"legacy\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"openai/gpt-test\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var legacy_source = std.Io.Reader.fixed(legacy);
     var legacy_state = try decodeState(alloc, &legacy_source, .{});
     defer legacy_state.deinit(alloc);
-    try std.testing.expectEqual(model_provider.ProviderId.gateway, legacy_state.preferences.provider);
+    try std.testing.expect(legacy_state.preferences.provider.eql(try test_providers.omlxBound()));
     try std.testing.expect(!legacy_state.preferences.ultrafast_mode);
     try std.testing.expectEqual(@as(?RecoveryCheckpoint, null), legacy_state.recovery_checkpoint);
 }
@@ -7912,7 +7694,7 @@ test "session permission state round trips while legacy state stays empty" {
     );
 
     const legacy =
-        "{\"id\":\"legacy-permission-state\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"openai/gpt-test\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
+        "{\"id\":\"legacy-permission-state\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"openai/gpt-test\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var legacy_source = std.Io.Reader.fixed(legacy);
     var legacy_state = try decodeState(alloc, &legacy_source, .{});
     defer legacy_state.deinit(alloc);
@@ -7996,7 +7778,7 @@ test "an old session's usage field is skipped in its place, and the rest loads" 
     const alloc = std.testing.allocator;
     const state_json =
         \\{"id":"usage-state","origin_workspace_root":"/workspace","workspace_root":"/workspace","created_at_ms":1,"updated_at_ms":2,
-        \\"conversation_language":"en","preferences":{"model":"test/model","effort":"auto","fast_mode":false},"history":[],"total_input_tokens":0,"total_output_tokens":0,
+        \\"conversation_language":"en","preferences":{"provider":"omlx","model":"test/model","effort":"auto","fast_mode":false},"history":[],"total_input_tokens":0,"total_output_tokens":0,
         \\"usage":{"billing":"complete","api_duration_complete":true,"wall_duration_complete":true,"code_complete":true,"next_sequence":2,"settled_through_sequence":1,
         \\"api_duration_ms":10,"wall_duration_ms":20,"total_cost":1,"input_tokens":10,"output_tokens":3,"cache_read_tokens":2,"cache_write_tokens":0,"billable_web_search_calls":0,"lines_added":0,"lines_removed":0,
         \\"models":[{"model":"test/model","first_sequence":1,"total_cost":1,"input_tokens":10,"output_tokens":3,"cache_read_tokens":2,"cache_write_tokens":0,"billable_web_search_calls":0}],"pending":[]},
@@ -8029,9 +7811,9 @@ test "an old session's usage field is skipped in its place, and the rest loads" 
 
 test "durable session optional fields handle fuzzed ownership paths" {
     try std.testing.fuzz({}, fuzzDurableSessionOptionalFields, .{ .corpus = &(@import("fuzz_seed").slices(.{
-        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"context_history_start\":0,\"last_subagent_work_id\":\"work\"}",
-        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"last_subagent_work_id\":\"work\",\"context_history_start\":0}",
+        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"context_history_start\":0,\"last_subagent_work_id\":\"work\"}",
+        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"provider\":\"omlx\",\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"last_subagent_work_id\":\"work\",\"context_history_start\":0}",
         "",
         "{}",
         "{\"last_subagent_work_id\":null}",
@@ -8106,7 +7888,7 @@ test "a recovery checkpoint saved with the old system_resumed cause loads as a l
         .updated_at_ms = 2,
         .conversation_language = session.ConversationLanguage.literal("en"),
         .preferences = .{
-            .provider = .gateway,
+            .provider = try test_providers.omlxBound(),
             .model = @constCast("zai/glm-5.2"),
             .effort = .auto,
             .fast_mode = false,
@@ -8123,9 +7905,9 @@ test "a recovery checkpoint saved with the old system_resumed cause loads as a l
             .action = .waiting_for_connectivity,
             .tool_state = .confirmed,
             .authority = .{
-                .provider = .gateway,
+                .provider = try test_providers.omlxBound(),
                 .model = @constCast("zai/glm-5.2"),
-                .credential_source = .ai_gateway_api_key,
+                .credential_source = .configured,
             },
             .requested_fast_mode = false,
             .fast_mode = false,

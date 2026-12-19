@@ -2,7 +2,15 @@
 
 ## Status
 
-Active — owner decision 2026-12-16. Fork upstream FX as a fleet-owned native distribution and a substantial zig-build consumer. Initial upstream base: `ac9f0e85b6c0cfce9530242dcc0ffeb6e9332190` (FX 0.0.20 source line); verify release tag ancestry and exact version before the baseline comparison. A local fork release artifact set is produced and qualified (below) but not published or adopted. Keep usr's existing qualified upstream FX pin and Pi runtime until a fork release meets the gates below.
+Active — owner decision 2026-12-17: [deliberate divergence and native runtime minimization](#campaign-deliberate-divergence). It takes priority over the immediate consumer features below, which rebase onto the trimmed tree. The fork release `release-5c344d9a...` and usr's current pin remain the rollback until a divergence release qualifies.
+
+2026-12-17 D0 baseline at `53dab7679` (tracked tree, `git ls-files` + `wc -l`): 6,808 files, 112.1 MB. Lines: production Zig 1,522,360 (inline Zig tests included); other `src` 16,906; tests and fixtures 414,259; TLA+ specs 243,798; fuzz 6,659; tooling (`scripts`, `ci`, `tools`, `.github`, build files) 115,601; SDK, examples and benchmarks 88,984; NAPI/WASM entry points 2,542; docs 6,911. Largest production areas: `src/ui` 242k, `core/app` 166k, `core/agent` 149k, `core/session` 91k, `core/shared` 65k, `core/tooling` 56k, `src/gateway` 51k, `core/auth` 47k, `core/cli` 43k, `src/acp` 39k. The profile switch is read in about 90 source files. Build, binary and runtime measurements are recorded under [D0](#d0--executable-contracts-and-baseline).
+
+2026-12-17 D0 measurements at `53dab7679` on the macOS arm64 coordinator host: clean `-Dprofile=fleet -Doptimize=ReleaseSafe` build 148 s wall, 6.06 GB peak RSS, stripped binary 15,255,344 B, strings hard gate zero. `zig build test -Doptimize=ReleaseSafe` (upstream profile, as CI's `make test` ran it): 24,728/24,780 passed, 47 skipped, 5 failed (the D0 known failures: `darwin_process_spawn` PATH resolution, the byte-exact built-in tool contract, the ACP error-code table, the gateway-flow usage receipt and the `cli_ask` stream-events error exit), 1,507 s wall, 10.2 GB peak RSS. Under `-Dprofile=fleet` the main fx test binary did not compile, so the fleet build's main suite had never run.
+
+2026-12-18 D3a (branch `refactor/d3a-one-build`, `4538933c4`): one build; `make lint`, the release build (15,255,344 B) and the strings gate pass, but 1,066 unit tests fail because the suite was written for the upstream profile. Rather than redden `main`, D3a is the base of the integration branch `campaign/divergence`; four D2 lanes (auth, upgrade, runtime transport, product surfaces) on disjoint files delete removed surfaces with their tests and move retained-behavior tests onto configured-connection fixtures. `campaign/divergence` merges into `main` once the suite is back to the D0 known failures. D1 lands on `main` directly.
+
+Earlier: owner decision 2026-12-16. Fork upstream FX as a fleet-owned native distribution and a substantial zig-build consumer. Initial upstream base: `ac9f0e85b6c0cfce9530242dcc0ffeb6e9332190` (FX 0.0.20 source line); verify release tag ancestry and exact version before the baseline comparison. A local fork release artifact set is produced and qualified (below) but not published or adopted. Keep usr's existing qualified upstream FX pin and Pi runtime until a fork release meets the gates below.
 
 The first fork commit establishes the charter, Linux-first CI scaffold, owned tool inputs and thin Make entrypoints. It intentionally retires inherited Vercel-specific workflow orchestration from the active workflow directory; the source, tests, and original workflow definitions remain available in Git at the upstream base. The replacement is not proof of full behavioral coverage or fleet conformance. Regenerate `.github/workflows/actions.lock` with `gh actions-lock`, run repomod lint, and recover the applicable retained upstream gates before declaring the baseline accepted. No live credentials or publishing are needed for ordinary CI.
 
@@ -19,6 +27,61 @@ The first fork commit establishes the charter, Linux-first CI scaffold, owned to
 2026-12-16 F2 usage accounting: automatic and manual compaction now record each summary request through the session provider ledger with provider/billing source and receipts, and automatic compaction counts in turn/prompt totals; cache warming, permission review, title generation, vision, retries and child calls are classified and attributed, with named residuals for warmer close, direct TypeSafe Jev, unsaved title sessions, provider search tool counters, and usr normalization aliases/compaction double counting. Evidence, per-path classification, ACP/CLI/usr reconciliation and local verification results are in [the F2 accounting record](verification/fx-f2-accounting-2026-12-16.md).
 2026-12-16 F1 clean fleet profile port: re-applied typed `-Dprofile=fleet` gating on `d09ab5f8d` while preserving qwen4 headless `--profile`, child concurrency ceiling, and worktree isolation; the fleet profile admits only exact `opencode-go`, `openrouter` (five routing constraints only), and loopback `omlx` (`auth: none`) connections, rejects retired providers at picker/catalog/login/flags/config/saved-session/child/aux/ACP boundaries, and builds with zero `gateway`/`spark`/`grok` strings, listed vendor endpoints, OAuth client identity, and forbidden symbols. Fleet tests passed 54/54, qwen4 cap/worktree tests passed both profiles, upstream builds passed (41 pass, 13 skipped), `make lint` passed, and the fleet/upstream ReleaseSafe artifacts measured 15,238,928 B / 16,520,352 B; full evidence, residual classification, and deletion justification are in [the F1 clean record](verification/fx-f1-clean-2026-12-16.md). F1 clean acceptance is met for the specified gates; generic residual vendor words and test-only placeholders remain classified as non-routes, and live TUI/ACP/child/session end-to-end runs were not performed.
 
+## Campaign: deliberate divergence
+
+Make FX a materially smaller, sharper runtime inside the [charter](charter.md) boundary. Directional targets against the D0 baseline: production lines -25 to -40%, tooling -40 to -60%, tracked footprint -30 to -50%. Targets guide the search; retained behavior and performance are the acceptance.
+
+Sequence. Profile collapse comes first because the inference collapse depends on it: every retired provider is still referenced from an `upstream` branch. Distribution deletion touches disjoint files and runs beside it. Product pruning follows once `src/main.zig` and the provider set are stable. Tests and tooling are pruned inside each slice that removes their surface, with D5 sweeping what remains.
+
+| Slice | Lane | Depends on | Outcome |
+| --- | --- | --- | --- |
+| D0 | Verification | none | Recorded baseline and the offline contract suite that gates every later slice |
+| D3a | Inference | D0 | One build: the `Profile` enum and every `fleet_profile.enabled` branch gone, the fleet side kept; `-Dprofile=fleet` accepted as a no-op alias, any other value rejected |
+| D1 | Distribution | D0 | SDK, examples, `benchmarks/libfx`, NAPI/WASM/libfx/browser/JS hosts, npm and vendor distribution automation physically absent |
+| D2 | Inference | D3a | Codex, Gemini, Grok, OAuth, browser callback, Vercel sign-in, subscription code and their protocols absent; the configured-connection path and the API-key Gateway remain |
+| D3b | Inference | D2 | Diagnostic string rewriting, retired-name hashing and the hard-gate neutralizer removed (nothing left to neutralize) |
+| D4 | Product | D1, D2 | Web search/fetch, generated titles, cache warming, account/subscription/feedback UI, upgrade, mods/marketplace, GitHub/Slack/talker/notifications/monitoring and team features absent; `src/main.zig` simplified |
+| D5 | Verification | each slice | Tests, TLA+ specs, fuzz corpora, fixtures and CI inventory entries that cover only removed surfaces deleted; retained contracts kept or strengthened |
+| D6 | Fleet | D2, D4 | Charter, `AGENTS.md` and roadmap final; `fx-rebase` skill; `fork-diverged` classification; before/after report; release and consumer pins |
+
+Lane rules. The Inference lane is the sole writer of provider interfaces (`src/gateway/`, `src/core/gateway/`, `src/core/auth/`, `src/core/config/{model_provider,configured_provider,fleet_profile,build_profile}.zig`, `src/builtins/{gateway,providers,provider_host}.zig`). Each slice is one reviewed branch merged into `main` with a merge commit after its gates pass; later slices rebase. No status files or bespoke queues: this section and git history are the record. Conventional commits.
+
+### D0 — Executable contracts and baseline
+
+- Measure on the owned Zig 0.17.1 toolchain, same host and options before and after: clean and incremental `-Dprofile=fleet -Doptimize=ReleaseSafe` build wall time and compiler peak RSS, stripped binary and `tar.xz` size, `zig build test` runtime, startup to `--version`/`status --json`, idle RSS, dependency closure. Line and file counts as in Status.
+- The offline gate for every slice: `make lint`; `zig build test` with the D0 known-failure list (a new failure is a regression); the fleet filter (`zig build test-fx -Dtest-filter=fleet`); the deterministic ACP/MCP/session/permission E2E subset in CI; loopback fixtures for all three connection shapes (OpenCode Go session affinity header, OpenRouter provider-routing constraints, oMLX metadata) proving admission, streaming, tool-call reduction, usage, retry bounds and cancellation; the strings hard gate on the release binary.
+- Consumer contracts: usr `tools/subagent-bridge/src/fx.ts` (ACP, `--profile`, worker allowlist, usage fields) and qwen4 `fx/settings.json` profiles (headless `ask --json --stream-events`, concurrency ceiling, worktrees). Live provider runs are separate, explicitly authorized gates and consume no quota by default.
+
+### D1 — Distribution and host surfaces
+
+Delete `sdk/`, `examples/`, `benchmarks/libfx/`, `src/napi_core_main.zig`, `src/napi_fetch_state.zig`, `src/wasm_core_main.zig`, `src/wasm_term_main.zig`, the `wasm-surface`/`napi-surface`/`libfx-symbols` build options and every `build_options.libfx`, `libfx_kernel` and `wasm_surface` branch (take the native side), JS/browser host implementations and their host abstractions where only one implementation remains, `scripts/pgso` and the npm, signing, notarization, CDN and size-report automation that serves them. Keep the native host and the release builder.
+
+### D2 — Inference and auth collapse
+
+Owner decision 2026-12-18: keep the Vercel AI Gateway. An earlier version of this slice removed it.
+
+Two provider paths: a configured Chat Completions connection admitted by typed id, endpoint and auth binding, and the native Gateway authenticated by `AI_GATEWAY_API_KEY` or a `gateway_endpoint` key file. Keep the Gateway's client, protocol, model catalog and permission reviewer; its web search stays only as long as D4 keeps the tool. Remove Vercel browser sign-in, Token Pass, the team, usage and credits commands, the Codex, Gemini and Grok providers with their permission reviewers and catalogs, OAuth and browser callback flows, subscription code, the Responses, Anthropic Messages and Gemini Interactions protocols, and the provider picker UI for them. Preserve OpenRouter ZDR constraints, OpenCode session affinity, oMLX metadata, streaming and tool reduction, usage, connection pooling, retry bounds and cancellation. A retired provider in settings, flags, a saved session or a child request is rejected with a typed error before any effect; never silently rerouted.
+
+### D3 — One build
+
+D3a removes the `Profile` type and takes the fleet side of every branch; D3b removes `neutralizeHardGate`, `matchesRetiredCode` and the `tagName` rewriting once D2 leaves nothing to hide. Keep typed connection admission (`approvedConnection`). The strings hard gate stays in the release check for the names still retired; `gateway` is no longer one of them.
+
+### D4 — Product pruning
+
+Remove the vendor web search and fetch tools, LLM session titles, cache warming, account/subscription/feedback UI and `src/core/{upgrade,mods,github,slack,talker,notifications,monitor,team_readiness}` with their commands, settings keys and UI. `src/core/tooling/` keeps only retained tools. Simplify `src/main.zig` as a consequence. Live steering survives only if it stays on the admitted connection; otherwise it goes with `talker`.
+
+### D5 — Tests, specs and tooling
+
+Delete tests, `tests/tla` models, `tests/fuzz` corpora, E2E fixtures, `scripts/` checks, `scripts/ci_check_inventory.json` entries and `ci/arch-v2` content that only cover removed surfaces. Port retained first-party checks to XSH when touched. Keep and strengthen TUI replay and golden tests, ACP, MCP, session, permission and accounting contracts.
+
+### D6 — Fleet integration and release
+
+Finalize the charter, `AGENTS.md` (drop upstream-merge guidance and removed paths) and this roadmap; add the `fx-rebase` skill modeled on Forge's `forge-rebase`; classify the repository `fork-diverged`. Publish the before/after report (D0 measurements repeated). Release a new immutable fork artifact set only after qualification, keep the previous release as rollback, and update usr and qwen4 pins together.
+
+Hard acceptance: removed surfaces physically absent; one build; the three Chat Completions connections and the Gateway pass deterministic contract tests; no unauthorized route, credential fallback or permission bypass; usr installer, interactive, Code Mode, ACP and resume contracts pass; qwen4 headless, interactive, local-only, delegation, worktree and concurrency behavior works; replay, accounting and session tests pass; Linux static artifacts build; no material performance regression.
+
+The immediate status line (fork PR #1) and Ctrl+G editor (#2) rebase onto the trimmed tree after D3a and D1; their full-session replay captures use OpenRouter while the OpenCode Go quota is exhausted.
+
 ## Immediate — Pi-equivalent interactive status line
 
 Owner priority 2026-12-17: make bare interactive FX a practical replacement for Pi's always-visible session footer. This is the next demand-driven consumer feature, not a new campaign or a reason to reopen provider scope. Keep the implementation small and upstream-compatible.
@@ -31,7 +94,13 @@ Owner priority 2026-12-17: make bare interactive FX a practical replacement for 
 
 - **Immediate owner-assisted capture follow-up (no live providers needed for implementation):** existing [TUI tape replay](../tests/e2e/tui-render-replay.test.ts) uses `FX_RECORD`, `FX_RECORD_INPUT`, `fx replay --golden`, and a checked-in render-bug archive; [custom endpoint captures](../tests/e2e/fixtures/custom-endpoint-captures/README.md) provide real individual Ollama SSE replies; [Chat Completions reducer](../src/gateway/chat_completions_protocol.zig) already has sanitized OpenCode-shaped usage fixtures; legacy saved-session fixtures cover resume. A terminal-output tape alone cannot prove that new footer code renders correctly, and no complete multi-turn approved-route provider-event + input + golden-grid corpus was identified. Owner: capture a short real OpenCode Go, approved OpenRouter ZDR and loopback oMLX session (cold, warm, tool steps, resize, compaction/resume, cancellation as applicable), with normalized provider/model capabilities, usage, request order and safe synthetic tool results; strip credentials, private paths/content and sensitive identifiers before committing. Preserve provider usage semantics and ordering. Reuse existing loopback fake provider / tmux render-lab harness to drive the **new binary** from those events, assert independently computed latest CH and session totals, record width-specific terminal grids and compare golden rows. Keep existing tape replay for terminal-engine regression; do not substitute old stdout playback for new UI execution. Add deterministic synthetic coverage first; capture acquisition is a parallel immediate follow-up, not a gate on coding or offline tests.
 
+### Immediate — Ctrl+G external composer editor
+
+Owner priority 2026-12-17: Pi-compatible Ctrl+G opens VISUAL (fall back to EDITOR), seeds the current plain-text draft, and returns edited text to the composer without submitting. Reuse [upstream FX PR #242](https://github.com/vercel-labs/fx/pull/242) (closed unmerged; head `0de69da45f652970640b332f135066790ca19ee2`) as the primary donor. It explicitly describes Ctrl+T as provisional and recommends Ctrl+G. The current binding is apply-ready-upgrade; fleet immutable releases use the explicit release/install path, so reserve Ctrl+G for editing in fleet builds and preserve the upstream comparison profile's update key. Do not add a second TUI or process launcher: reuse the donor's argv parser, private temporary file, bounded UTF-8 validation/recovery behavior and current terminal job-control lifecycle. Respect question/approval/wait/alternate-screen ownership; preserve structured drafts (images/paste/skills) rather than flattening them; restore terminal modes, resize, title, status and draft on cancel/failure. Use a fake local editor in offline unit and PTY tests for successful edits, no-op, multiline Unicode, cancellation, invalid/oversize recovery, resize and modal ownership. No live model providers required. Record the donor revision, adaptation and verification in the draft PR.
+
 ## Campaign: lean native FX for usr
+
+Closed 2026-12-17 after F4; the compile-time profile approach of F1 is superseded by the deliberate divergence campaign.
 
 ### F0 — Baseline and owned toolchain
 

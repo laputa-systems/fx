@@ -22,14 +22,14 @@ MODULE = re.compile(r"scripts\.tests\.test_[a-z0-9_]+")
 
 # The modules the step ran, in this order, as one command line before the list.
 OLD_LINE = (
-    "scripts.tests.test_macos_signing scripts.tests.test_signed_macos scripts.tests.test_detect_macos_need "
-    "scripts.tests.test_detect_ci_need scripts.tests.test_dev_channel_forward scripts.tests.test_fuzz_nightly "
-    "scripts.tests.test_check_cli_shape scripts.tests.test_check_provider_versions scripts.tests.test_publish_libfx "
-    "scripts.tests.test_workflow_temp_paths scripts.tests.test_dev_release scripts.tests.test_green_main "
-    "scripts.tests.test_pgso_concurrency scripts.tests.test_release_dry_run scripts.tests.test_macos_e2e "
-    "scripts.tests.test_cdn_backfill scripts.tests.test_unit_test_shards scripts.tests.test_e2e_shard_weights "
+    "scripts.tests.test_detect_macos_need "
+    "scripts.tests.test_detect_ci_need scripts.tests.test_fuzz_nightly "
+    "scripts.tests.test_check_cli_shape scripts.tests.test_check_provider_versions "
+    "scripts.tests.test_workflow_temp_paths scripts.tests.test_green_main "
+    "scripts.tests.test_release_dry_run scripts.tests.test_macos_e2e "
+    "scripts.tests.test_unit_test_shards scripts.tests.test_e2e_shard_weights "
     "scripts.tests.test_check_test_sleeps scripts.tests.test_ci_job_limits scripts.tests.test_shellcheck_list "
-    "scripts.tests.test_workflow_text scripts.tests.test_sdk_package_sizes scripts.tests.test_sdk_model_check "
+    "scripts.tests.test_workflow_text "
     "scripts.tests.test_zig_cache scripts.tests.test_zig_imports scripts.tests.test_check_boundaries "
     "scripts.tests.test_child_process scripts.tests.test_process_state scripts.tests.test_shell_paths "
     "scripts.tests.test_e2e_apt_install scripts.tests.test_themes scripts.tests.test_version_file "
@@ -39,13 +39,11 @@ OLD_LINE = (
 # The test modules another CI step runs by name, with the workflow it is in.
 RUN_ELSEWHERE = {
     "scripts.tests.test_binary_size": "binary-size.yml",
-    "scripts.tests.test_check_libfx_boundary": "ci.yml",
     "scripts.tests.test_check_public_surface": "ci.yml",
     "scripts.tests.test_check_unused_imports": "ci.yml",
     "scripts.tests.test_download_verified": "ci.yml",
     "scripts.tests.test_merge_group": "ci.yml",
     "scripts.tests.test_merge_group_base": "ci.yml",
-    "scripts.tests.test_pgso_size_estimate": "binary-size.yml",
 }
 
 # The test modules no CI step runs, each with the reason. None today.

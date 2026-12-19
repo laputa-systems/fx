@@ -111,7 +111,6 @@ pub fn terminalGone(fd: std.posix.fd_t, err: anyerror) bool {
 /// polled a hang-up with no read error. Such input is not an EIO, so a
 /// descriptor that is not a terminal is not gone from it alone.
 fn goneCheck(fd: std.posix.fd_t, eio_failure: bool) bool {
-    if (comptime builtin.target.os.tag == .wasi) return false;
     // A descriptor that cannot be stat'ed is closed or revoked, so no terminal is left to hang up.
     const mode = fdMode(fd) orelse return true;
     var seen: Gathered = .{ .character_device = isCharacterDeviceMode(mode), .eio_failure = eio_failure };
@@ -171,7 +170,7 @@ pub fn requireTerminals(in_fd: std.posix.fd_t, out_fd: std.posix.fd_t) error{ No
     if (comptime builtin.target.os.tag == .linux) {
         if (!in_is_terminal and terminalHungUp(in_fd)) return error.TerminalHungUp;
         if (!out_is_terminal and terminalHungUp(out_fd)) return error.TerminalHungUp;
-    } else if (comptime builtin.target.os.tag != .wasi) {
+    } else {
         if (in_is_terminal and (pollGoneFlags(in_fd) catch false)) return error.TerminalHungUp;
         if (out_is_terminal and (pollGoneFlags(out_fd) catch false)) return error.TerminalHungUp;
     }
@@ -197,7 +196,6 @@ pub fn terminalHungUp(fd: std.posix.fd_t) bool {
         const mode = fdMode(fd) orelse return false;
         return isCharacterDeviceMode(mode) and !isNullDevice(fd) and (pollGoneFlags(fd) catch false);
     }
-    if (comptime builtin.target.os.tag == .wasi) return false;
     return is_terminal and (pollGoneFlags(fd) catch false);
 }
 

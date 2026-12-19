@@ -213,14 +213,14 @@ fn parseForTest(text: []const u8) !std.json.Parsed(std.json.Value) {
 test "entries follow precedence and flatten nested values" {
     const alloc = std.testing.allocator;
     var profile = try parseForTest(
-        \\{"fast_mode":true,"maxxing_mode":1,"fast_mdoe":2,"model":"a/b",
+        \\{"fast_mode":true,"maxxing_mode":1,"fast_mdoe":2,"theme":"dark",
         \\ "status_line":{"context":true,"contxt":false},
-        \\ "models":{"codex":"gpt"},"provider_order":["x","y"],
+        \\ "models":{"omlx":"qwen"},"env_allow":["X","Y"],
         \\ "workspaces":{"/w":{"fast_mode":false,"effort":"high"},"/other":{"effort":"low"}}}
     );
     defer profile.deinit();
     var project = try parseForTest(
-        \\{"max_agent_steps":5,"model":"ignored/in-project","fast_mdoe":1}
+        \\{"max_agent_steps":5,"theme":"ignored-in-project","fast_mdoe":1}
     );
     defer project.deinit();
 
@@ -230,10 +230,10 @@ test "entries follow precedence and flatten nested values" {
     const expected = [_]struct { key: []const u8, origin: Origin }{
         .{ .key = "max_agent_steps", .origin = .project },
         .{ .key = "fast_mode", .origin = .global },
-        .{ .key = "model", .origin = .global },
+        .{ .key = "theme", .origin = .global },
         .{ .key = "status_line.context", .origin = .global },
-        .{ .key = "models.codex", .origin = .global },
-        .{ .key = "provider_order", .origin = .global },
+        .{ .key = "models.omlx", .origin = .global },
+        .{ .key = "env_allow", .origin = .global },
         .{ .key = "fast_mode", .origin = .workspace },
         .{ .key = "effort", .origin = .workspace },
     };
@@ -300,10 +300,9 @@ test "scopes pick the profile's own settings or this workspace's override" {
 test "a workspace override never shows a key that only the top level sets" {
     const alloc = std.testing.allocator;
     var profile = try parseForTest(
-        \\{"fast_talker":{"codex":{"model":"top/model"}},
-        \\ "workspaces":{"/w":{"fast_talker":{"codex":{"model":"ignored/model"}},
-        \\ "gateway_endpoint":{"base_url":"http://127.0.0.1:1"},"providers":{"local":{}},
-        \\ "shortcuts":{"alt+m":"/fast"},"effort":"high"}}}
+        \\{"shortcuts":{"alt+n":"/top"},
+        \\ "workspaces":{"/w":{"shortcuts":{"alt+m":"/ignored"},
+        \\ "providers":{"omlx":{}},"effort":"high"}}}
     );
     defer profile.deinit();
     const files: Files = .{ .profile = profile.value, .workspace_root = "/w" };
@@ -316,8 +315,8 @@ test "a workspace override never shows a key that only the top level sets" {
     var all = try collect(alloc, files, .all);
     defer all.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 2), all.items.len);
-    try std.testing.expectEqualStrings("fast_talker.codex.model", all.items[0].key);
-    try std.testing.expectEqualStrings("top/model", all.items[0].value.string);
+    try std.testing.expectEqualStrings("shortcuts.alt+n", all.items[0].key);
+    try std.testing.expectEqualStrings("/top", all.items[0].value.string);
     try std.testing.expectEqual(Origin.global, all.items[0].origin);
 }
 
@@ -325,7 +324,7 @@ test "lookup keeps the entry fx uses for each key under the name" {
     const alloc = std.testing.allocator;
     var profile = try parseForTest(
         \\{"fast_mode":true,"status_line":{"context":true,"session":true},
-        \\ "provider":"codex","provider_order":["x"],
+        \\ "provider":"omlx",
         \\ "workspaces":{"/w":{"fast_mode":false,"status_line":{"context":false}}}}
     );
     defer profile.deinit();
@@ -349,7 +348,7 @@ test "lookup keeps the entry fx uses for each key under the name" {
     const provider = try lookup(alloc, entries.items, "provider");
     defer alloc.free(provider);
     try std.testing.expectEqual(@as(usize, 1), provider.len);
-    try std.testing.expectEqualStrings("codex", provider[0].value.string);
+    try std.testing.expectEqualStrings("omlx", provider[0].value.string);
 
     const missing = try lookup(alloc, entries.items, "effort");
     defer alloc.free(missing);
@@ -358,7 +357,7 @@ test "lookup keeps the entry fx uses for each key under the name" {
 
 test "collect frees its keys when it runs out of memory" {
     var profile = try parseForTest(
-        \\{"fast_mode":true,"status_line":{"context":true},"models":{"codex":"gpt"},
+        \\{"fast_mode":true,"status_line":{"context":true},"models":{"omlx":"qwen"},
         \\ "workspaces":{"/w":{"effort":"high"}}}
     );
     defer profile.deinit();

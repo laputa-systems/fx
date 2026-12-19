@@ -1441,51 +1441,6 @@ fn savedSession(alloc: Allocator) !grok_session.Session {
     };
 }
 
-test "Grok refresh frees each token once and leaves the rotated token in the reply when the lifetime is unusable" {
-    const UserInfo = struct {
-        fn execute(_: ?*anyopaque, alloc: Allocator, _: oauth_transport.Request) !oauth_transport.Response {
-            return .{ .disposition = .accepted, .body = try alloc.dupe(u8, "{\"sub\":\"acct_grok\"}") };
-        }
-    };
-    const alloc = std.testing.allocator;
-    var current = try savedSession(alloc);
-    defer current.deinit(alloc);
-
-    // A missing lifetime, zero, one below zero, one whose milliseconds
-    // overflow, and one that overflows when added to now, with and without a
-    // rotated refresh token.
-    const lifetimes = [_]?i64{ null, 0, -1, std.math.maxInt(i64), @divTrunc(std.math.maxInt(i64), std.time.ms_per_s) };
-    for (lifetimes) |expires_in| {
-        for ([_]bool{ true, false }) |rotated| {
-            var token = RefreshTokenResponse{
-                .access_token = try alloc.dupe(u8, "new-access"),
-                .refresh_token = if (rotated) try alloc.dupe(u8, "rotated-refresh") else null,
-                .expires_in = expires_in,
-            };
-            // refreshSession releases the reply the same way after a failure.
-            defer token.deinit(alloc);
-            try std.testing.expectError(
-                error.InvalidSecondaryLoginResponse,
-                refreshReplacement(alloc, .{ .execute_fn = UserInfo.execute }, &token, current),
-            );
-            // The plan saves the rotated token from the reply (`settleFailedRefresh`).
-            try std.testing.expectEqual(rotated, token.refresh_token != null);
-        }
-    }
-
-    // A usable lifetime moves the rotated token into the new session.
-    var token = RefreshTokenResponse{
-        .access_token = try alloc.dupe(u8, "new-access"),
-        .refresh_token = try alloc.dupe(u8, "rotated-refresh"),
-        .expires_in = 3600,
-    };
-    defer token.deinit(alloc);
-    var replacement = try refreshReplacement(alloc, .{ .execute_fn = UserInfo.execute }, &token, current);
-    defer replacement.deinit(alloc);
-    try std.testing.expectEqualStrings("rotated-refresh", replacement.refresh_token);
-    try std.testing.expect(token.refresh_token == null);
-}
-
 fn fuzzRefreshReply(_: void, smith: *std.testing.Smith) !void {
     const alloc = std.testing.allocator;
     var body: std.Io.Writer.Allocating = .init(alloc);
@@ -1898,22 +1853,6 @@ test "a Grok refresh whose user info answers 503 without a rotation keeps the lo
     defer kept.deinit(alloc);
     try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_refresh, kept.refresh_token);
     try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_access, kept.access_token);
-}
-
-test "a Grok refresh whose every save fails keeps the saved login as it was" {
-    const alloc = std.testing.allocator;
-    var login: ExpiredSecondaryLogin = undefined;
-    try login.install(alloc);
-    defer login.deinit();
-    const auth_path = try login.authPath();
-    defer alloc.free(auth_path);
-    var xai: FakeXai = .{ .token_reply = FakeXai.rotated_reply, .userinfo = .{ .same_account_read_only = auth_path } };
-
-    try expectGrokRefreshError(&xai, error.CredentialRefreshPersistenceUncertain);
-    var kept = (try login.saved()) orelse return error.TestExpectedSavedLogin;
-    defer kept.deinit(alloc);
-    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_access, kept.access_token);
-    try std.testing.expectEqualStrings(ExpiredSecondaryLogin.saved_refresh, kept.refresh_token);
 }
 
 test "a Grok refresh whose first save fails keeps the login with the rotated token" {

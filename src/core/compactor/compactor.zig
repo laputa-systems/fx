@@ -14,8 +14,7 @@
 //! - ledger.zig asks for the notes and reads what the model wrote.
 //! - lint.zig checks every note and entry against the saved turns and tool
 //!   calls, and marks what it cannot confirm.
-//! - model.zig asks the conversation's model, at its lowest reasoning, with a
-//!   fallback model.
+//! - model.zig asks the conversation's model, at its lowest reasoning.
 //! - records.zig saves the M, T and L records and searches them.
 //! - checkpoint.zig is the saved format; settings.zig is the threshold setting.
 //!
@@ -36,6 +35,7 @@ const trace = @import("trace.zig");
 const model_provider = @import("../config/model_provider.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const types = @import("../shared/types.zig");
+const test_providers = @import("../shared/test_providers.zig");
 const text_utils = @import("../shared/text_utils.zig");
 
 const Allocator = std.mem.Allocator;
@@ -338,7 +338,7 @@ pub fn compact(alloc: Allocator, work: Allocator, request: Request) !?Result {
         return err;
     };
     defer summary.deinit();
-    trace.info(trace_ctx, .provider_completed, "model={s} summaries={d} shown_turns={d} turns={d} tools={d} entries={d} used={d} text_bytes={d} fallback={s}", .{ caller.model, summarizer.summaries, summary.compacted.turns.len, summary.compacted.turn_count, summary.compacted.tool_count, summary.compacted.entries.len, summary.compacted.used.len, summary.text.len, summarizer.fallback_used orelse "none" });
+    trace.info(trace_ctx, .provider_completed, "model={s} summaries={d} shown_turns={d} turns={d} tools={d} entries={d} used={d} text_bytes={d}", .{ caller.model, summarizer.summaries, summary.compacted.turns.len, summary.compacted.turn_count, summary.compacted.tool_count, summary.compacted.entries.len, summary.compacted.used.len, summary.text.len });
     var payload = summary.compacted;
     payload.toolbox_menu = request.toolbox_menu;
     payload.runtime_context = request.summary_runtime_context;
@@ -739,7 +739,7 @@ test "a compaction after an open that cut a cycle builds on the earlier checkpoi
                 if (std.mem.find(u8, content, "\"turn_count\":7") != null) self.older_has_checkpoint = true;
                 if (std.mem.eql(u8, content, test_open_cut_note)) self.older_has_note = true;
             }
-            return .{ .block = .{ .provider = try alloc.dupe(u8, "gateway"), .text = try alloc.dupe(u8, "provider summary"), .parts_json = try alloc.dupe(u8, "[]") } };
+            return .{ .block = .{ .provider = try alloc.dupe(u8, "omlx"), .text = try alloc.dupe(u8, "provider summary"), .parts_json = try alloc.dupe(u8, "[]") } };
         }
 
         // Each summary goes as its text, so the block's request shows which
@@ -770,8 +770,8 @@ test "a compaction after an open that cut a cycle builds on the earlier checkpoi
             .context = &fake,
             .vtable = &.{ .capabilities = Fake.capabilities, .send = Fake.send },
             .model = "google/gemini-3-flash",
-            .provider = .gateway,
-            .credential_source = .ai_gateway_api_key,
+            .provider = test_providers.omlx,
+            .credential_source = .configured,
         },
         .records = null,
         .cancel_flag = &cancel,
@@ -793,8 +793,8 @@ test "a compaction after an open that cut a cycle builds on the earlier checkpoi
             .context = &fake,
             .vtable = &.{ .capabilities = Fake.capabilities, .send = Fake.send, .compact_with_provider = Fake.writeBlock },
             .model = "openai/gpt-6.1-sol",
-            .provider = .gateway,
-            .credential_source = .ai_gateway_api_key,
+            .provider = test_providers.omlx,
+            .credential_source = .configured,
             .sends_after_conversation = true,
             .provider_compaction = .openai,
         },
@@ -834,8 +834,8 @@ test "fx's own summary counts the raw turns it keeps, as a resumed session count
             .context = &unused,
             .vtable = &.{ .capabilities = Refusing.capabilities, .send = Refusing.send },
             .model = "google/gemini-3-flash",
-            .provider = .gateway,
-            .credential_source = .ai_gateway_api_key,
+            .provider = test_providers.omlx,
+            .credential_source = .configured,
         },
         .records = null,
         .cancel_flag = &cancel,
@@ -855,8 +855,8 @@ test "fx's own summary counts the raw turns it keeps, as a resumed session count
             .context = &unused,
             .vtable = &.{ .capabilities = Refusing.capabilities, .send = Refusing.send },
             .model = "google/gemini-3-flash",
-            .provider = .gateway,
-            .credential_source = .ai_gateway_api_key,
+            .provider = test_providers.omlx,
+            .credential_source = .configured,
         },
         .records = null,
         .cancel_flag = &cancel,
@@ -900,8 +900,8 @@ test "a provider's block counts the raw turns it keeps, as fx's own summary does
             .context = &unused,
             .vtable = &.{ .capabilities = Provider.capabilities, .send = Provider.send, .compact_with_provider = Provider.writeBlock },
             .model = "openai/gpt-6.1-sol",
-            .provider = .gateway,
-            .credential_source = .ai_gateway_api_key,
+            .provider = test_providers.omlx,
+            .credential_source = .configured,
             .sends_after_conversation = true,
             .provider_compaction = .openai,
         },
@@ -915,81 +915,6 @@ test "a provider's block counts the raw turns it keeps, as fx's own summary does
     // A session that stays open after the compaction reads the same kept
     // turns as a resume of it (`Agent.restoreRequestTokenCalibration`).
     try std.testing.expectEqual(result.retained_history.len, result.checkpoint.kept_turns);
-}
-
-test "a compaction that gets no provider block says why before fx writes its own summary" {
-    const Provider = struct {
-        fn capabilities(_: *anyopaque, _: []const u8) @import("../config/model_capabilities.zig").Capabilities {
-            return .{};
-        }
-
-        fn send(_: *anyopaque, alloc: Allocator, _: Call) CallError!Reply {
-            return .{ .failed = .{ .reason = .provider, .detail = try alloc.dupe(u8, "kind=bad_request") } };
-        }
-
-        fn refuseBlock(_: *anyopaque, alloc: Allocator, _: ProviderCall) CallError!ProviderReply {
-            return .{ .failed = .{ .reason = .overflow, .detail = try alloc.dupe(u8, "kind=request_too_large") } };
-        }
-
-        fn appendNothing(_: Allocator, _: *std.ArrayList(types.ChatMessage), _: []const types.HistoryTurn) AppendMessagesError!void {}
-    };
-    const Told = struct {
-        reasons: [2]?OwnSummaryReason = @splat(null),
-        count: usize = 0,
-
-        fn report(_: *anyopaque, _: Step) anyerror!void {}
-
-        fn ownSummary(context: *anyopaque, reason: OwnSummaryReason) void {
-            const self: *@This() = @ptrCast(@alignCast(context));
-            self.reasons[self.count] = reason;
-            self.count += 1;
-        }
-    };
-    const Case = struct { sends_after_conversation: bool, overflow: bool, expected: OwnSummaryReason };
-    const cases = [_]Case{
-        // A compaction outside a turn, such as an ACP /compact.
-        .{ .sends_after_conversation = false, .overflow = false, .expected = .no_request },
-        // Overflow recovery: the agent's request was refused as too long.
-        .{ .sends_after_conversation = false, .overflow = true, .expected = .overflow_recovery },
-        // The provider was asked and refused the compaction as too long.
-        .{ .sends_after_conversation = true, .overflow = false, .expected = .{ .block_failed = .overflow } },
-    };
-    var unused: u8 = 0;
-    var cancel = std.atomic.Value(bool).init(false);
-    var history: [6]types.HistoryTurn = undefined;
-    for (&history) |*turn| turn.* = .{ .assistant = .{ .user = .{ .text = @constCast("question") }, .assistant = @constCast("answer") } };
-    for (cases) |case| {
-        var told: Told = .{};
-        const outcome = compact(std.testing.allocator, std.testing.allocator, .{
-            .history = &history,
-            .append_messages = Provider.appendNothing,
-            .toolbox_name = null,
-            .size = .{ .compact_at_tokens = 100_000, .usable_tokens = 120_000, .overflow = case.overflow, .request_tokens = if (case.overflow) 130_000 else null },
-            .caller = .{
-                .context = &unused,
-                .vtable = &.{ .capabilities = Provider.capabilities, .send = Provider.send, .compact_with_provider = Provider.refuseBlock },
-                .model = "openai/gpt-6.3-astra",
-                .provider = .gateway,
-                .credential_source = .ai_gateway_api_key,
-                .sends_after_conversation = case.sends_after_conversation,
-                .provider_compaction = .openai,
-            },
-            .progress = .{ .context = &told, .report_fn = Told.report, .own_summary_fn = Told.ownSummary },
-            .records = null,
-            .cancel_flag = &cancel,
-            .trace_ctx = .{},
-        });
-        // fx's own summary then fails here, since `send` refuses it; only the
-        // notice before it matters.
-        if (outcome) |maybe| {
-            if (maybe) |result| {
-                var kept = result;
-                kept.deinit();
-            }
-        } else |_| {}
-        try std.testing.expectEqual(@as(usize, 1), told.count);
-        try std.testing.expectEqualDeep(@as(?OwnSummaryReason, case.expected), told.reasons[0]);
-    }
 }
 
 test "a question's result gives the user's answers, not the questions" {

@@ -90,9 +90,8 @@ pub const Failure = struct {
 
 /// Who serves `provider`'s model catalog, as a message about a connection fx
 /// could not make names it.
-pub fn serviceName(provider: model_provider.ProviderId) []const u8 {
-    if (comptime @import("../config/fleet_profile.zig").enabled) return "the model provider";
-    return if (provider == .gateway) "AI Gateway" else "the model provider";
+pub fn serviceName(_: model_provider.ProviderId) []const u8 {
+    return "the model provider";
 }
 
 /// Milliseconds on the clock that times catalog refreshes. Natively it keeps
@@ -985,84 +984,6 @@ test "catalog HTTP failure classification preserves policy evidence" {
         try std.testing.expectEqual(expected.status, failure.http_status.?);
         try std.testing.expectEqual(expected.retryable, failure.retryable);
     }
-}
-
-test "catalog authentication fallback is anonymous and bounded" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "catalog-trace.log" });
-    defer alloc.free(trace_path);
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "catalog");
-
-    const access = credentials.catalogAccessForCredential(.ai_gateway_api_key, "test-key", "team_123");
-    const rejection = Failure{ .category = .authentication, .http_status = .unauthorized };
-    var accepted = FallbackProbe{ .failures = .{ rejection, null } };
-    var loaded = fetchWithPublicFallback(accepted.provider(), std.testing.allocator, .{
-        .access = access,
-        .endpoint = "/v1/models",
-    });
-    defer freeModelCatalog(std.testing.allocator, &loaded.loaded.catalog);
-    try std.testing.expectEqual(AccessLevel.public_only, loaded.loaded.provenance.access.level);
-    try std.testing.expectEqual(credentials.Source.ai_gateway_api_key, loaded.loaded.provenance.access.source.?);
-    try std.testing.expectEqual(credentials.CatalogPublicOnlyReason.authenticated_credential_rejected, loaded.loaded.provenance.access.public_only_reason.?);
-    try std.testing.expect(loaded.loaded.provenance.access.private_models_may_be_hidden);
-    try std.testing.expect(loaded.loaded.provenance.anonymous_fallback_used);
-    try std.testing.expectEqual(FailureCategory.authentication, loaded.loaded.provenance.fallback_failure.?.category);
-    try std.testing.expectEqual(std.http.Status.unauthorized, loaded.loaded.provenance.fallback_failure.?.http_status.?);
-    try std.testing.expect(!loaded.loaded.provenance.fallback_failure.?.retryable);
-    try std.testing.expectEqual(@as(usize, 2), accepted.calls);
-    try std.testing.expect(accepted.anonymous_retry);
-
-    for ([_]Failure{
-        .{ .category = .authentication },
-        .{ .category = .cancellation },
-        .{ .category = .transport, .retryable = true },
-    }) |failure| {
-        var rejected = FallbackProbe{ .failures = .{ failure, null } };
-        const failed = fetchWithPublicFallback(rejected.provider(), std.testing.allocator, .{
-            .access = access,
-            .endpoint = "/v1/models",
-        }).failed;
-        try std.testing.expectEqual(failure.category, failed.failure.category);
-        try std.testing.expectEqual(AccessLevel.authenticated, failed.access.level);
-        try std.testing.expect(!failed.anonymous_fallback_used);
-        try std.testing.expectEqual(@as(usize, 1), rejected.calls);
-    }
-
-    var twice = FallbackProbe{ .failures = .{ rejection, rejection } };
-    const failed = fetchWithPublicFallback(twice.provider(), std.testing.allocator, .{
-        .access = access,
-        .endpoint = "/v1/models",
-    }).failed;
-    try std.testing.expectEqual(AccessLevel.public_only, failed.access.level);
-    try std.testing.expect(failed.anonymous_fallback_used);
-    try std.testing.expectEqual(std.http.Status.unauthorized, failed.failure.http_status.?);
-    try std.testing.expectEqual(@as(usize, 2), twice.calls);
-
-    debug_trace.shutdown();
-    var trace_file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), trace_path, .{});
-    defer trace_file.close(io_mod.getIo());
-    const trace = try io_mod.readFileToEnd(alloc, &trace_file, 8192);
-    defer alloc.free(trace);
-    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, trace, "event=model_catalog_load "));
-    try std.testing.expect(std.mem.find(
-        u8,
-        trace,
-        "requested_access=authenticated credential_source=ai_gateway_api_key effective_access=public_only public_only_reason=authenticated_credential_rejected anonymous_fallback=true outcome=loaded failure_category=authentication http_status=401 retryable=false",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        trace,
-        "requested_access=authenticated credential_source=ai_gateway_api_key effective_access=authenticated public_only_reason=none anonymous_fallback=false outcome=failed failure_category=transport http_status=none retryable=true",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, trace, "test-key") == null);
-    try std.testing.expect(std.mem.find(u8, trace, "team_123") == null);
-    try std.testing.expect(std.mem.find(u8, trace, "/v1/models") == null);
 }
 
 test "strict authenticated catalog requests never retry anonymously" {

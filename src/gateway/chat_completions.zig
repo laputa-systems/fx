@@ -168,14 +168,14 @@ pub fn project_replay(alloc: Allocator, replay: ?types.ProviderReplay, calls: []
 test "chat completions adapter binds replay to endpoint authority and wires projection" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}}}
     );
     defer registry.deinit(alloc);
     var changed_registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:5678/v1","auth":{"type":"none"}}}
+        \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}}}
     );
     defer changed_registry.deinit(alloc);
-    const definition = registry.get("local").?;
+    const definition = registry.get("omlx").?;
     const adapter = bundle(definition).agent_stream.?;
     // A custom connection names models its own way; the model, not the protocol, says who made it.
     try std.testing.expect(adapter.fromOpenAIOrAnthropic("claude-opus-4-6"));
@@ -198,7 +198,7 @@ test "chat completions adapter binds replay to endpoint authority and wires proj
     const matching = try adapter.build_request_fn.?(adapter.context, alloc, request);
     defer alloc.free(matching);
     try std.testing.expect(std.mem.find(u8, matching, "reasoning_details") != null);
-    const other = bundle(changed_registry.get("local").?).agent_stream.?;
+    const other = bundle(changed_registry.get("opencode-go").?).agent_stream.?;
     const stripped = try other.build_request_fn.?(other.context, alloc, request);
     defer alloc.free(stripped);
     try std.testing.expect(std.mem.find(u8, stripped, "reasoning_details") == null);
@@ -349,19 +349,19 @@ fn append_entry(alloc: Allocator, entries: *std.ArrayList(catalog.ModelCatalogEn
 test "configured connections never claim an authoritative model catalog" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"},"fetch_models":true}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"fetch_models":true}}
     );
     defer registry.deinit(alloc);
-    try std.testing.expect(!bundle(registry.get("local").?).capabilities.authoritative_model_catalog);
+    try std.testing.expect(!bundle(registry.get("omlx").?).capabilities.authoritative_model_catalog);
 }
 
 test "configured capability lookup matches catalog projection and preserves unknowns" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"},"model_metadata":{"small":{"context_window":8192,"max_output_tokens":512,"supports_tool_use":true,"supports_vision":true},"large":{"context_window":32768,"max_output_tokens":1024,"supports_tool_use":false},"partial":{"max_output_tokens":128},"unknown":{}}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"model_metadata":{"small":{"context_window":8192,"max_output_tokens":512,"supports_tool_use":true,"supports_vision":true},"large":{"context_window":32768,"max_output_tokens":1024,"supports_tool_use":false},"partial":{"max_output_tokens":128},"unknown":{}}}}
     );
     defer registry.deinit(alloc);
-    const provider = bundle(registry.get("local").?).model_catalog.?;
+    const provider = bundle(registry.get("omlx").?).model_catalog.?;
     var fetched = try provider.fetch(alloc, .{ .endpoint = "unused" });
     defer catalog.freeModelCatalog(alloc, &fetched.catalog);
     for (fetched.catalog.items) |entry| {
@@ -384,10 +384,10 @@ test "configured capability lookup matches catalog projection and preserves unkn
 test "a declared-only model catalog lists the declared models in order and stops on cancel" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"https://models.example/v1","auth":{"type":"none"},"model_metadata":{"first":{"context_window":8192},"second":{"context_window":32768}}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"},"model_metadata":{"first":{"context_window":8192},"second":{"context_window":32768}}}}
     );
     defer registry.deinit(alloc);
-    const provider = declared_model_catalog_provider(registry.get("local").?);
+    const provider = declared_model_catalog_provider(registry.get("omlx").?);
     var listed = try provider.fetch(alloc, .{ .endpoint = "unused" });
     defer catalog.freeModelCatalog(alloc, &listed.catalog);
     try std.testing.expectEqual(@as(usize, 2), listed.catalog.items.len);
@@ -448,10 +448,10 @@ fn build_review(raw: *anyopaque, alloc: Allocator, model: []const u8, _: []const
 test "chat completions review request sends only the instruction and the user context" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"}}}
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}}}
     );
     defer registry.deinit(alloc);
-    var state = Review{ .definition = registry.get("local").?, .input = .{} };
+    var state = Review{ .definition = registry.get("omlx").?, .input = .{} };
     var cancel = std.atomic.Value(bool).init(false);
     const deadline = std.Io.Clock.Timestamp.fromNow(io.getIo(), .{ .clock = .awake, .raw = .fromMilliseconds(1000) });
     const instructions = [_]types.ChatMessage{.{ .role = .system, .content = "Review the pending action." }};
@@ -587,9 +587,9 @@ test "eb03: ChatMessage.input_id leaves configured protocol request bodies byte-
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
         \\{
-        \\  "chat": {"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"}},
-        \\  "resp": {"protocol":"openai-responses","base_url":"http://localhost:1234/v1","auth":{"type":"none"}},
-        \\  "anth": {"protocol":"anthropic-messages","base_url":"http://localhost:1234/v1","auth":{"type":"none"}}
+        \\  "omlx": {"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}},
+        \\  "opencode-go": {"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}},
+        \\  "openrouter": {"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"none"}}
         \\}
     );
     defer registry.deinit(alloc);
@@ -606,7 +606,7 @@ test "eb03: ChatMessage.input_id leaves configured protocol request bodies byte-
     with_id[0].input_id = 42;
     with_id[3].input_id = 43;
 
-    for ([_][]const u8{ "chat", "resp", "anth" }) |name| {
+    for ([_][]const u8{ "omlx", "opencode-go", "openrouter" }) |name| {
         const definition = registry.get(name).?;
         const body_without = try build_for(definition, alloc, .{
             .model = "model",
@@ -637,10 +637,9 @@ const talker_module = @import("../core/talker/talker.zig");
 const profile_paths = @import("../core/shared/profile_paths.zig");
 const custom_replies = talker_route.custom_replies;
 
-const talker_key = "local-key";
 const talker_team = "team-a";
 
-/// A custom connection `local` on a loopback server, written to a private
+/// The omlx connection on a loopback server, written to a private
 /// home's settings.json as a person writes it and read as fx reads it at
 /// launch, with real Talker attempts sending on it. Its `main` model
 /// declares high before low, `unranked` fast and deep, which no ladder
@@ -649,16 +648,15 @@ const CustomTalker = struct {
     alloc: Allocator,
     tmp: std.testing.TmpDir,
     home: []u8,
-    protocol: talker_route.CustomProtocol,
     fetch: bool,
     base_url: []u8,
     registry: definitions.Registry,
     harness: *talker_route.Harness,
 
-    fn start(alloc: Allocator, protocol: talker_route.CustomProtocol, fetch: bool, answers: []const talker_route.Reply) !*CustomTalker {
+    fn start(alloc: Allocator, fetch: bool, answers: []const talker_route.Reply) !*CustomTalker {
         const self = try alloc.create(CustomTalker);
         errdefer alloc.destroy(self);
-        self.* = .{ .alloc = alloc, .tmp = std.testing.tmpDir(.{}), .home = undefined, .protocol = protocol, .fetch = fetch, .base_url = undefined, .registry = undefined, .harness = undefined };
+        self.* = .{ .alloc = alloc, .tmp = std.testing.tmpDir(.{}), .home = undefined, .fetch = fetch, .base_url = undefined, .registry = undefined, .harness = undefined };
         errdefer self.tmp.cleanup();
         self.home = try io.dirRealpathAlloc(alloc, self.tmp.dir, ".");
         errdefer alloc.free(self.home);
@@ -671,12 +669,12 @@ const CustomTalker = struct {
         try self.writeSettings(providers);
         self.registry = try definitions.Registry.parse_json(alloc, providers);
         errdefer self.registry.deinit(alloc);
-        const definition = self.registry.get("local").?;
+        const definition = self.registry.get("omlx").?;
         var stream_value = bundle(definition).agent_stream.?;
         stream_value.trace_name = definition.id;
         const route: talker_route.Route = .{
             .provider = stream_value,
-            .provider_id = try model_provider.parse("local").?.bind(self.registry),
+            .provider_id = try model_provider.parse("omlx").?.bind(self.registry),
             .endpoint_env = "",
             .catalog = null,
             .authoritative = false,
@@ -684,7 +682,6 @@ const CustomTalker = struct {
         };
         self.harness = try talker_route.Harness.adopt(alloc, std.testing.io, route, server, &.{
             .{ "HOME", self.home },
-            .{ "LOCAL_KEY", talker_key },
             .{ "LOCAL_TEAM", talker_team },
         });
         return self;
@@ -700,14 +697,9 @@ const CustomTalker = struct {
     }
 
     fn providersJson(self: *const CustomTalker, base_url: []const u8) ![]u8 {
-        const protocol_name = switch (self.protocol) {
-            .chat => "openai-chat-completions",
-            .responses => "openai-responses",
-            .messages => "anthropic-messages",
-        };
         return self.alloc.print(
-            \\{{"local":{{"protocol":"{s}","base_url":"{s}","auth":{{"type":"bearer","env":"LOCAL_KEY"}},"headers":{{"x-team":{{"env":"LOCAL_TEAM"}}}},"fetch_models":{},"model_metadata":{{"main":{{"reasoning_efforts":{{"high":{{"x_level":"high"}},"low":{{"x_level":"low"}}}}}},"unranked":{{"reasoning_efforts":{{"fast":{{"x_level":"fast"}},"deep":{{"x_level":"deep"}}}}}}}}}}}}
-        , .{ protocol_name, base_url, self.fetch });
+            \\{{"omlx":{{"protocol":"openai-chat-completions","base_url":"{s}","auth":{{"type":"none"}},"headers":{{"x-team":{{"env":"LOCAL_TEAM"}}}},"fetch_models":{},"model_metadata":{{"main":{{"reasoning_efforts":{{"high":{{"x_level":"high"}},"low":{{"x_level":"low"}}}}}},"unranked":{{"reasoning_efforts":{{"fast":{{"x_level":"fast"}},"deep":{{"x_level":"deep"}}}}}}}}}}}}
+        , .{ base_url, self.fetch });
     }
 
     /// Writes the profile's settings.json with `providers`, as a person does.
@@ -731,7 +723,7 @@ const CustomTalker = struct {
     }
 
     fn credential() types.CredentialLease {
-        return talker_route.signIn(.configured, talker_key, "");
+        return talker_route.signIn(.configured, "", "");
     }
 
     /// Asks with the profile's `fast_talker` value `settings_json` and
@@ -760,84 +752,73 @@ fn expectNoModelList(requests: []const talker_route.Request) !void {
     for (requests) |request| try std.testing.expect(!std.mem.startsWith(u8, request.head, "GET "));
 }
 
-test "a custom connection's Fast Talker request keeps its endpoint, key, and headers on every protocol, at its lowest declared level, beside an unchanged main request" {
+test "a custom connection's Fast Talker request keeps its endpoint and headers, sends no key, at its lowest declared level, beside an unchanged main request" {
     const alloc = std.testing.allocator;
-    inline for (comptime std.enums.values(talker_route.CustomProtocol)) |protocol| {
-        errdefer std.debug.print("failed protocol: {t}\n", .{protocol});
-        const answers = [_]talker_route.Reply{
-            .{ .events = custom_replies.text(protocol, custom_replies.status_json) },
-            .{ .events = custom_replies.text(protocol, "The database tests passed.") },
-        };
-        const custom = try CustomTalker.start(alloc, protocol, false, &answers);
-        defer custom.stop();
+    const answers = [_]talker_route.Reply{
+        .{ .events = custom_replies.text(custom_replies.status_json) },
+        .{ .events = custom_replies.text("The database tests passed.") },
+    };
+    const custom = try CustomTalker.start(alloc, false, &answers);
+    defer custom.stop();
 
-        // The profile's other entries never apply to the connection.
-        var report = try custom.ask(1, "{\"gateway\":{\"model\":\"openai/gpt-6-mini\",\"effort\":\"xhigh\"}}");
-        defer report.deinit(alloc);
-        try std.testing.expectEqual(@import("../core/live_steering/live_steering.zig").Intent.status, report.outcome.reply.intent);
-        try std.testing.expectEqual(@as(?u64, 18), report.usage.output_tokens);
-        var main = try custom.harness.startMain(CustomTalker.credential());
-        const main_text = try main.finish(std.testing.io);
-        defer alloc.free(main_text);
-        try std.testing.expectEqualStrings("The database tests passed.", main_text);
+    // The profile's other entries never apply to the connection.
+    var report = try custom.ask(1, "{\"gateway\":{\"model\":\"openai/gpt-6-mini\",\"effort\":\"xhigh\"}}");
+    defer report.deinit(alloc);
+    try std.testing.expectEqual(@import("../core/live_steering/live_steering.zig").Intent.status, report.outcome.reply.intent);
+    try std.testing.expectEqual(@as(?u64, 18), report.usage.output_tokens);
+    var main = try custom.harness.startMain(CustomTalker.credential());
+    const main_text = try main.finish(std.testing.io);
+    defer alloc.free(main_text);
+    try std.testing.expectEqualStrings("The database tests passed.", main_text);
 
-        const requests = custom.harness.server.waitFor(2);
-        const sent = requests[0];
-        const path = comptime switch (protocol) {
-            .chat => "/chat/completions",
-            .responses => "/responses",
-            .messages => "/messages",
-        };
-        try std.testing.expect(std.mem.startsWith(u8, sent.head, "POST /v1" ++ path ++ " "));
-        try std.testing.expectEqualStrings("Bearer " ++ talker_key, sent.header("authorization").?);
-        try std.testing.expectEqualStrings(talker_team, sent.header("x-team").?);
-        try std.testing.expect(std.mem.find(u8, sent.body, "\"model\":\"main\"") != null);
-        // High comes first in the settings; low is the lowest rank, sent at
-        // once with no catalog, through its declared field.
-        try expectLevel(sent.body, "low");
-        try std.testing.expect(std.mem.find(u8, sent.body, "Did the connection test pass?") != null);
-        try std.testing.expectEqual(@as(usize, 1), talker_route.count(sent.body, "\"name\":\"ask_user_question\""));
-        try std.testing.expect(std.mem.find(u8, sent.body, "permission_decision") == null);
-        try std.testing.expect(std.mem.find(u8, sent.body, "azure") == null);
-        // The main request keeps its own model and effort.
-        try std.testing.expect(std.mem.find(u8, requests[1].body, "\"model\":\"main\"") != null);
-        try expectLevel(requests[1].body, "high");
-        try expectNoModelList(requests);
-        try custom.harness.expectNoGatewayRequest();
-    }
+    const requests = custom.harness.server.waitFor(2);
+    const sent = requests[0];
+    try std.testing.expect(std.mem.startsWith(u8, sent.head, "POST /v1/chat/completions "));
+    try std.testing.expect(sent.header("authorization") == null);
+    try std.testing.expectEqualStrings(talker_team, sent.header("x-team").?);
+    try std.testing.expect(std.mem.find(u8, sent.body, "\"model\":\"main\"") != null);
+    // High comes first in the settings; low is the lowest rank, sent at
+    // once with no catalog, through its declared field.
+    try expectLevel(sent.body, "low");
+    try std.testing.expect(std.mem.find(u8, sent.body, "Did the connection test pass?") != null);
+    try std.testing.expectEqual(@as(usize, 1), talker_route.count(sent.body, "\"name\":\"ask_user_question\""));
+    try std.testing.expect(std.mem.find(u8, sent.body, "permission_decision") == null);
+    try std.testing.expect(std.mem.find(u8, sent.body, "azure") == null);
+    // The main request keeps its own model and effort.
+    try std.testing.expect(std.mem.find(u8, requests[1].body, "\"model\":\"main\"") != null);
+    try expectLevel(requests[1].body, "high");
+    try expectNoModelList(requests);
+    try custom.harness.expectNoGatewayRequest();
 }
 
 test "on a custom connection an explicit fast sends its declared fields, and unranked levels or an undeclared one send none" {
     const alloc = std.testing.allocator;
-    inline for (comptime std.enums.values(talker_route.CustomProtocol)) |protocol| {
-        errdefer std.debug.print("failed protocol: {t}\n", .{protocol});
-        const status: talker_route.Reply = .{ .events = custom_replies.text(protocol, custom_replies.status_json) };
-        const custom = try CustomTalker.start(alloc, protocol, false, &.{ status, status, status, status });
-        defer custom.stop();
-        const Case = struct { settings: []const u8, model: []const u8, level: ?[]const u8 };
-        const cases = [_]Case{
-            .{ .settings = "{\"local\":{\"model\":\"unranked\",\"effort\":\"fast\"}}", .model = "unranked", .level = "fast" },
-            .{ .settings = "{\"local\":{\"model\":\"unranked\"}}", .model = "unranked", .level = null },
-            .{ .settings = "{\"local\":{\"model\":\"unranked\",\"effort\":\"low\"}}", .model = "unranked", .level = null },
-            .{ .settings = "{\"local\":{\"effort\":\"auto\"}}", .model = "main", .level = null },
-        };
-        for (cases, 1..) |case, input| {
-            errdefer std.debug.print("failed case: {s}\n", .{case.settings});
-            var report = try custom.ask(input, case.settings);
-            defer report.deinit(alloc);
-            try std.testing.expect(report.outcome == .reply);
-            const request = custom.harness.server.waitFor(input)[input - 1];
-            var model_field: [64]u8 = undefined;
-            try std.testing.expect(std.mem.find(u8, request.body, try std.mem.print(&model_field, "\"model\":\"{s}\"", .{case.model})) != null);
-            try expectLevel(request.body, case.level);
-        }
+    const status: talker_route.Reply = .{ .events = custom_replies.text(custom_replies.status_json) };
+    const custom = try CustomTalker.start(alloc, false, &.{ status, status, status, status });
+    defer custom.stop();
+    const Case = struct { settings: []const u8, model: []const u8, level: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .settings = "{\"omlx\":{\"model\":\"unranked\",\"effort\":\"fast\"}}", .model = "unranked", .level = "fast" },
+        .{ .settings = "{\"omlx\":{\"model\":\"unranked\"}}", .model = "unranked", .level = null },
+        .{ .settings = "{\"omlx\":{\"model\":\"unranked\",\"effort\":\"low\"}}", .model = "unranked", .level = null },
+        .{ .settings = "{\"omlx\":{\"effort\":\"auto\"}}", .model = "main", .level = null },
+    };
+    for (cases, 1..) |case, input| {
+        errdefer std.debug.print("failed case: {s}\n", .{case.settings});
+        var report = try custom.ask(input, case.settings);
+        defer report.deinit(alloc);
+        try std.testing.expect(report.outcome == .reply);
+        const request = custom.harness.server.waitFor(input)[input - 1];
+        var model_field: [64]u8 = undefined;
+        try std.testing.expect(std.mem.find(u8, request.body, try std.mem.print(&model_field, "\"model\":\"{s}\"", .{case.model})) != null);
+        try expectLevel(request.body, case.level);
     }
 }
 
 test "a custom connection's Fast Talker never asks the server for its model list, with fetch_models off or on" {
     const alloc = std.testing.allocator;
     for ([_]bool{ false, true }) |fetch| {
-        const custom = try CustomTalker.start(alloc, .chat, fetch, &.{.{ .events = custom_replies.text(.chat, custom_replies.status_json) }});
+        const custom = try CustomTalker.start(alloc, fetch, &.{.{ .events = custom_replies.text(custom_replies.status_json) }});
         defer custom.stop();
         var report = try custom.ask(1, "{}");
         defer report.deinit(alloc);
@@ -849,8 +830,8 @@ test "a custom connection's Fast Talker never asks the server for its model list
 
 test "a custom connection whose binding changed in settings.json, or was removed, sends no Fast Talker request and ends it as one failure" {
     const alloc = std.testing.allocator;
-    const status: talker_route.Reply = .{ .events = custom_replies.text(.messages, custom_replies.status_json) };
-    const custom = try CustomTalker.start(alloc, .messages, false, &.{ status, status });
+    const status: talker_route.Reply = .{ .events = custom_replies.text(custom_replies.status_json) };
+    const custom = try CustomTalker.start(alloc, false, &.{ status, status });
     defer custom.stop();
 
     var sent = try custom.ask(1, "{}");
@@ -873,7 +854,7 @@ test "a custom connection whose binding changed in settings.json, or was removed
     try std.testing.expectEqual(@as(usize, 1), custom.harness.server.received().len);
     // A settings file caught mid-edit, which does not parse, proves no
     // binding either.
-    try custom.writeSettings("{\"local\":");
+    try custom.writeSettings("{\"omlx\":");
     var unreadable = try custom.ask(6, "{}");
     defer unreadable.deinit(alloc);
     try std.testing.expectEqual(talker_module.Outcome{ .failed = .unavailable }, unreadable.outcome);
@@ -897,28 +878,25 @@ test "a custom connection whose binding changed in settings.json, or was removed
 
 test "a custom connection's Fast Talker reply: a refused model is one failure sent nowhere else, a question asks, and other text is malformed" {
     const alloc = std.testing.allocator;
-    inline for (comptime std.enums.values(talker_route.CustomProtocol)) |protocol| {
-        errdefer std.debug.print("failed protocol: {t}\n", .{protocol});
-        const answers = [_]talker_route.Reply{
-            .{ .refused = .{ .status = "404 Not Found", .body = "{\"error\":{\"message\":\"model 'small/chat' not found\",\"type\":\"not_found_error\"}}" } },
-            .{ .events = custom_replies.call(protocol, "ask_user_question", talker_module.fixtures.question_args) },
-            .{ .events = custom_replies.text(protocol, "Sure, I'll switch to Postgres.") },
-        };
-        const custom = try CustomTalker.start(alloc, protocol, false, &answers);
-        defer custom.stop();
+    const answers = [_]talker_route.Reply{
+        .{ .refused = .{ .status = "404 Not Found", .body = "{\"error\":{\"message\":\"model 'small/chat' not found\",\"type\":\"not_found_error\"}}" } },
+        .{ .events = custom_replies.call("ask_user_question", talker_module.fixtures.question_args) },
+        .{ .events = custom_replies.text("Sure, I'll switch to Postgres.") },
+    };
+    const custom = try CustomTalker.start(alloc, false, &answers);
+    defer custom.stop();
 
-        var refused = try custom.ask(1, "{\"local\":{\"model\":\"small/chat\"}}");
-        defer refused.deinit(alloc);
-        try std.testing.expectEqual(talker_module.Outcome{ .failed = .unavailable }, refused.outcome);
-        try std.testing.expectEqual(@as(usize, 1), custom.harness.server.received().len);
+    var refused = try custom.ask(1, "{\"omlx\":{\"model\":\"small/chat\"}}");
+    defer refused.deinit(alloc);
+    try std.testing.expectEqual(talker_module.Outcome{ .failed = .unavailable }, refused.outcome);
+    try std.testing.expectEqual(@as(usize, 1), custom.harness.server.received().len);
 
-        var question = try custom.ask(2, "{}");
-        defer question.deinit(alloc);
-        try std.testing.expectEqual(@import("../core/live_steering/live_steering.zig").Intent.clarify, question.outcome.reply.intent);
-        var malformed = try custom.ask(3, "{}");
-        defer malformed.deinit(alloc);
-        try std.testing.expectEqual(talker_module.Outcome{ .failed = .malformed }, malformed.outcome);
-        try std.testing.expectEqual(@as(usize, 3), custom.harness.server.received().len);
-        try custom.harness.expectNoGatewayRequest();
-    }
+    var question = try custom.ask(2, "{}");
+    defer question.deinit(alloc);
+    try std.testing.expectEqual(@import("../core/live_steering/live_steering.zig").Intent.clarify, question.outcome.reply.intent);
+    var malformed = try custom.ask(3, "{}");
+    defer malformed.deinit(alloc);
+    try std.testing.expectEqual(talker_module.Outcome{ .failed = .malformed }, malformed.outcome);
+    try std.testing.expectEqual(@as(usize, 3), custom.harness.server.received().len);
+    try custom.harness.expectNoGatewayRequest();
 }

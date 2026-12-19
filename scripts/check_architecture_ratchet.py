@@ -7,15 +7,14 @@ way, by two rules:
 
 - tui-to-engine: a file in src/ui/ imports a file in one of TUI_ENGINE, the
   engine folders the TUI stops reading when it draws from protocol events.
-- engine-to-tui: a file in one of ENGINE, the folders that become libfx or
+- engine-to-tui: a file in one of ENGINE, the folders that
   keep sessions and permissions, imports a file in src/ui/ or src/core/app/.
 
 A file's count is the number of files it imports that its rule names, so a
 second import of the same file adds nothing. Zig's own parser finds the
 imports (scripts/zig_facts.py), so an @import in a comment or a string never
 counts, and one in a test block does. A file counts as named when its path as
-written or the file it really is lies in a named folder, as in
-scripts/check_libfx_boundary.py.
+written or the file it really is lies in a named folder.
 
 scripts/architecture_ratchet_baseline.json holds the count of each file that
 has one. The check fails when a file has more than its count there, a file

@@ -4,8 +4,7 @@
 //! its question, at once, or only when fx waits for input. It goes through a
 //! real terminal into the reads, drops and settles of a decision: `fx mod add`
 //! and `update` with their question, an early exit and an error after the
-//! drop; a `[y/N]` question with no span; `fx login google`'s reader and retry
-//! question; and fx ask's approval and exit. After fx gives the terminal back,
+//! drop; a `[y/N]` question with no span; and fx ask's approval and exit. After fx gives the terminal back,
 //! what is still queued is what the shell gets, and fx must have read whole
 //! units: the bytes it read end at a paste's real end marker or at a typed
 //! line's end. Whether a marker is real or forged comes from how the stream
@@ -46,7 +45,6 @@ const Path = enum {
     mods_early_exit,
     mods_error_after_drop,
     plain_question,
-    sign_in,
     fx_ask,
 };
 
@@ -82,8 +80,6 @@ const Case = struct {
     chunks: usize = 0,
     /// fx ask's approval prompts in the run.
     prompts: usize = 1,
-    /// Whether the sign-in asks its retry question.
-    sign_in_asks: bool = false,
 
     fn put(self: *Case, bytes: []const u8) void {
         const n = @min(bytes.len, max_stream_bytes - self.len);
@@ -117,7 +113,6 @@ fn decode(input: []const u8) Case {
     var case: Case = .{};
     case.path = @fromBackingInt(@intCast(choices.below(@typeInfo(Path).@"enum".field_names.len)));
     case.prompts = 1 + choices.below(2);
-    case.sign_in_asks = choices.below(2) == 1;
     case.clean[0] = true;
     var first_paste: ?usize = null;
     const segments = 1 + choices.below(5);
@@ -354,17 +349,6 @@ fn runPath(shared: *Shared, fd: std.posix.fd_t) void {
             _ = question.readYes(input, yes_words) catch false;
             question.end();
         },
-        .sign_in => {
-            question.beginSpan();
-            shared.writeFromFx(.before_question);
-            signInReader(&question, fd);
-            if (case.sign_in_asks) {
-                question.begin();
-                _ = question.readYes(input, yes_words) catch false;
-                question.end();
-            }
-            question.endSpan();
-        },
         .fx_ask => {
             paste_marks.resetForRun();
             shared.writeFromFx(.before_question);
@@ -380,23 +364,6 @@ fn runPath(shared: *Shared, fd: std.posix.fd_t) void {
             ask_presentation.settleOpenPasteAtExitOn(fd);
             paste_marks.resetForRun();
         },
-    }
-}
-
-/// `fx login google`'s wait for a pasted callback URL: it polls the
-/// terminal while the browser may answer instead, takes one line, and
-/// reports what it read to the span (`login_flow.stdin_watch`).
-fn signInReader(question: *OneShot, fd: std.posix.fd_t) void {
-    for (0..3) |_| {
-        var fds = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
-        const ready = std.posix.poll(&fds, 20) catch return;
-        if (ready == 0) continue;
-        if (fds[0].revents & std.posix.POLL.IN == 0) return;
-        var chunk: [512]u8 = undefined;
-        const n = std.posix.read(fd, &chunk) catch return;
-        if (n == 0) return;
-        question.noteRead(chunk[0..n]);
-        return;
     }
 }
 
@@ -498,7 +465,7 @@ fn viewLeavesLineOpen(view: *paste_marks.Tracker, bytes: []const u8) bool {
 }
 
 fn printCase(case: *const Case, left: []const u8) void {
-    std.debug.print("path={s} prompts={d} sign_in_asks={} stream={f}\n", .{ @tagName(case.path), case.prompts, case.sign_in_asks, std.ascii.hexEscape(case.stream[0..case.len], .lower) });
+    std.debug.print("path={s} prompts={d} stream={f}\n", .{ @tagName(case.path), case.prompts, std.ascii.hexEscape(case.stream[0..case.len], .lower) });
     for (0..case.chunks) |i| {
         const start = if (i == 0) 0 else case.chunk_ends[i - 1];
         std.debug.print("  chunk {d} {s}: {f}\n", .{ i, @tagName(case.chunk_slots[i]), std.ascii.hexEscape(case.stream[start..case.chunk_ends[i]], .lower) });
