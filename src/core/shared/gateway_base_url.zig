@@ -169,7 +169,78 @@ test "decide names the credentials, not a bad URL, for a user and password befor
 // The warning shows the value as `url_reader.writeDisplay` shows every URL (FXC-3024): user info and credential
 // values are hidden, the rest of the query and the fragment show, and a value no URL reader reads the same way shows
 // as `[redacted URL]`.
+test "warningText hides credentials and credential values, and keeps the rest of the URL" {
+    const alloc = std.testing.allocator;
+    const text = try warningText(alloc, "http://user:pa@ss@127.0.0.1:8080/v1?token=abc&page=2#frag", .has_credentials);
+    defer alloc.free(text);
+    try std.testing.expectEqualStrings(
+        "FX_GATEWAY_BASE_URL=http://[redacted]@127.0.0.1:8080/v1?token=[redacted]&page=2#frag is ignored: it has a user name or password. fx uses the default gateway; this variable takes only a loopback http:// address with a port, such as http://127.0.0.1:8080.",
+        text,
+    );
 
+    const plain = try warningText(alloc, "user:secret@host?x", .invalid_url);
+    defer alloc.free(plain);
+    try std.testing.expect(std.mem.find(u8, plain, "secret") == null);
+    try std.testing.expect(std.mem.find(u8, plain, "=[redacted URL] is ignored") != null);
+}
+
+const warning_tail = " fx uses the default gateway; this variable takes only a loopback http:// address with a port, such as http://127.0.0.1:8080.";
+
+fn expectWarning(value: []const u8, refusal: Refusal, expected: []const u8, secrets: []const []const u8) !void {
+    const alloc = std.testing.allocator;
+    const text = try warningText(alloc, value, refusal);
+    defer alloc.free(text);
+    try std.testing.expectEqualStrings(expected, text);
+    for (secrets) |secret| try std.testing.expect(std.mem.find(u8, text, secret) == null);
+}
+
+test "warningText redacts a user name or password that holds a slash" {
+    try expectWarning(
+        "http://user:pa/ss@127.0.0.1:8080",
+        .has_credentials,
+        // The '/' ends the authority, so "pa" reads as a port that is not a number.
+        "FX_GATEWAY_BASE_URL=[redacted URL] is ignored: it has a user name or password." ++ warning_tail,
+        &.{ "user:pa", "pa/ss", "/ss", "ss@" },
+    );
+}
+
+test "warningText reads the text before a question mark as the host, as every URL reader does" {
+    // The '?' ends the authority, so "user" is the host and the rest is a query segment with no '='.
+    try expectWarning(
+        "http://user?x@127.0.0.1:8080",
+        .host_not_loopback,
+        "FX_GATEWAY_BASE_URL=http://user?x@127.0.0.1:8080 is ignored: its host is not a loopback address." ++ warning_tail,
+        &.{},
+    );
+}
+
+test "warningText redacts up to the last at sign" {
+    try expectWarning(
+        "http://a@b@127.0.0.1:8080",
+        .has_credentials,
+        "FX_GATEWAY_BASE_URL=http://[redacted]@127.0.0.1:8080 is ignored: it has a user name or password." ++ warning_tail,
+        &.{ "a@b", "a@", "b@" },
+    );
+}
+
+test "warningText redacts a password that holds a fragment mark, and the query after the host" {
+    try expectWarning(
+        "https://user:p#w@example.com/v1?key=1",
+        .not_http,
+        // The '#' ends the authority, so "p" reads as a port that is not a number.
+        "FX_GATEWAY_BASE_URL=[redacted URL] is ignored: it is not an http:// address." ++ warning_tail,
+        &.{ "user:p", "p#w", "#w", "key=1" },
+    );
+}
+
+test "warningText shows a value with no at sign as it is, with its credential values redacted" {
+    try expectWarning(
+        "https://example.com/v1?token=abc&q=zig#frag",
+        .not_http,
+        "FX_GATEWAY_BASE_URL=https://example.com/v1?token=[redacted]&q=zig#frag is ignored: it is not an http:// address." ++ warning_tail,
+        &.{"abc"},
+    );
+}
 
 test "warningText hides credentials and a query before a later ://, when no scheme starts the value" {
     const alloc = std.testing.allocator;
@@ -195,6 +266,15 @@ test "warningText hides credentials and a query before a later ://, when no sche
     }
 }
 
+test "warningText shows none of a value with another scheme" {
+    try expectWarning(
+        "Svn+SSH.v-2://user:pw@example.com/x?k=1",
+        .not_http,
+        "FX_GATEWAY_BASE_URL=[redacted URL] is ignored: it is not an http:// address." ++ warning_tail,
+        &.{ "user:pw", "k=1" },
+    );
+}
+
 test "warningText escapes control and invalid bytes, and stays on one line" {
     const alloc = std.testing.allocator;
     const text = try warningText(alloc, "https://example.com/\x1b[31m\nx\xff", .not_http);
@@ -204,6 +284,25 @@ test "warningText escapes control and invalid bytes, and stays on one line" {
     try std.testing.expect(std.unicode.utf8ValidateSlice(text));
     // A control byte makes the value unreadable, so none of it shows.
     try std.testing.expect(std.mem.find(u8, text, "=[redacted URL] is ignored") != null);
+}
+
+test "warningText caps a long value at 200 bytes on a character boundary" {
+    const alloc = std.testing.allocator;
+    var value: std.ArrayList(u8) = .empty;
+    defer value.deinit(alloc);
+    try value.appendSlice(alloc, "http://127.0.0.1:8080/a");
+    for (0..500) |_| try value.appendSlice(alloc, "é");
+
+    const text = try warningText(alloc, value.items, .host_not_loopback);
+    defer alloc.free(text);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(text));
+    const start = "FX_GATEWAY_BASE_URL=".len;
+    const end = std.mem.find(u8, text, " is ignored:") orelse return error.TestExpectedReason;
+    const shown = text[start..end];
+    // "http://127.0.0.1:8080/a" is 23 bytes; the 2-byte characters in the path after it fill 176 bytes of the
+    // cap, and the 200th byte is a continuation byte, so the cut falls back to 199 bytes before the ellipsis.
+    try std.testing.expectEqual(@as(usize, 199 + "…".len), shown.len);
+    try std.testing.expect(std.mem.endsWith(u8, shown, "…"));
 }
 
 test "decide and warningText keep their rules on fuzzed bytes" {

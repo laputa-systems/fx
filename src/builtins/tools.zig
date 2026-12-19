@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const builtin_gateway = @import("gateway.zig");
 const model_tool_schema = @import("../core/tooling/model_tool_schema.zig");
 const tool_projection = @import("../core/tooling/tool_projection.zig");
 const tool_dispatch = @import("../core/tooling/tool_dispatch.zig");
@@ -490,10 +491,21 @@ pub const web_fetch = ToolSpec{
 };
 
 fn writeWebSearchGatewayAdvertisement(
-    _: Allocator,
-    _: *std.Io.Writer,
+    alloc: Allocator,
+    writer: *std.Io.Writer,
 ) tool_dispatch.ProviderAdvertisementError!void {
-    return;
+    const policy = builtin_gateway.default_web_search_policy;
+    const provider_tools = try builtin_gateway.providerToolsJson(alloc, .{
+        .backend = try builtin_gateway.selectedWebSearchBackend(),
+        .max_results = policy.max_results,
+        .max_output_tokens = policy.max_output_tokens,
+        .max_output_chars = policy.max_output_chars,
+    });
+    defer alloc.free(provider_tools);
+    if (provider_tools.len < 2 or provider_tools[0] != '[' or provider_tools[provider_tools.len - 1] != ']') {
+        return error.InvalidProviderAdvertisement;
+    }
+    try writer.writeAll(provider_tools[1 .. provider_tools.len - 1]);
 }
 
 pub const web_search = ToolSpec{
@@ -1320,6 +1332,19 @@ test "built-in web_fetch owns product metadata and schema" {
 
 test "built-in web_search is registered in default production tools" {
     try std.testing.expect(lookup("web_search") != null);
+}
+
+test "built-in web_search owns its Gateway provider advertisement" {
+    const registered = registry.lookup("web_search") orelse return error.TestExpectedEqual;
+    const write_advertisement = registered.write_provider_advertisement_fn orelse return error.TestExpectedEqual;
+
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try write_advertisement(std.testing.allocator, &out.writer);
+    try std.testing.expectEqualStrings(
+        "{\"type\":\"provider\",\"id\":\"gateway.exa_search\",\"name\":\"exa_search\",\"args\":{\"numResults\":10,\"contents\":{\"highlights\":true}}}",
+        out.written(),
+    );
 }
 
 fn expectWebSearchSchemaContains(needle: []const u8) !void {

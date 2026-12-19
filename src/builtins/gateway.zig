@@ -50,7 +50,7 @@ const ProgressFn = web_search_contract.ProgressFn;
 
 pub const default_model = "google/gemini-4-neon";
 pub const title_model = "openai/gpt-5.6-luna";
-pub const default_chat_url = "";
+pub const default_chat_url = "https://ai-gateway.vercel.sh/v4/ai/language-model";
 pub const models_path = "/coding-agent/v1/models";
 const credits_path = "/coding-agent/v1/credits";
 pub const retry_count: usize = 3;
@@ -2700,6 +2700,14 @@ test "a web search that fails after sending returns its error" {
     }, null, null));
 }
 
+test "built-in gateway defaults preserve active provider policy" {
+    try std.testing.expectEqualStrings("google/gemini-4-neon", default_model);
+    try std.testing.expectEqualStrings("https://ai-gateway.vercel.sh/v4/ai/language-model", default_chat_url);
+    try std.testing.expectEqualStrings("/coding-agent/v1/models", models_path);
+    try std.testing.expectEqual(@as(usize, 3), retry_count);
+    try std.testing.expectEqualStrings("FX_GATEWAY_CHAT_URL", chat_url_env);
+}
+
 var test_credits_never_cancelled = std.atomic.Value(bool).init(false);
 
 fn stubFetchCreditsError(
@@ -3158,6 +3166,20 @@ test "built-in credits provider ignores non-string fields" {
     try std.testing.expect(snapshot.plan == null);
 }
 
+test "built-in model catalog owns default and loopback target resolution" {
+    const default_url = try modelCatalogUrl(std.testing.allocator, models_path, null);
+    defer std.testing.allocator.free(default_url);
+    try std.testing.expectEqualStrings("https://ai-gateway.vercel.sh/coding-agent/v1/models", default_url);
+
+    const loopback_url = try modelCatalogUrl(std.testing.allocator, models_path, "http://127.0.0.1:43123");
+    defer std.testing.allocator.free(loopback_url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:43123/coding-agent/v1/models", loopback_url);
+
+    const rejected_url = try modelCatalogUrl(std.testing.allocator, models_path, "https://gateway.example");
+    defer std.testing.allocator.free(rejected_url);
+    try std.testing.expectEqualStrings("https://ai-gateway.vercel.sh/coding-agent/v1/models", rejected_url);
+}
+
 test "built-in gateway owns the admitted web search provider policy" {
     try std.testing.expect(web_search_policy.hasAdmittedBackendPolicy(default_web_search_policy.backend_policies));
     try std.testing.expectEqual(@as(usize, 3), default_web_search_policy.backend_policies.len);
@@ -3585,6 +3607,21 @@ test "catalog request failures preserve transport and cancellation facts" {
 
 const loaded_catalog_json = "{\"data\":[{\"id\":\"fx/test-model\",\"type\":\"language\"}]}";
 
+/// Serves `answer` once, then fetches the AI Gateway catalog through the provider the product uses.
+fn fetchCatalogFromLoopbackAnswer(alloc: std.mem.Allocator, answer: []const u8) !model_catalog.ProviderResult {
+    var server = try raw_answer_testing.AnswerServer.start(alloc, answer);
+    const models_url = try server.url(alloc, models_path);
+    defer alloc.free(models_url);
+    const env = try raw_answer_testing.Env.install(alloc, &.{.{ e2e_gateway_models_url_env, models_url }});
+    defer env.deinit();
+    const result = try model_catalog_provider.fetch(alloc, .{
+        .access = .{ .public_only = .no_credential },
+        .endpoint = models_path,
+    });
+    try server.finish();
+    return result;
+}
+
 fn expectCatalogFailure(result: model_catalog.ProviderResult, category: model_catalog.FailureCategory, retryable: bool) !void {
     switch (result) {
         .failure => |failure| {
@@ -3595,12 +3632,111 @@ fn expectCatalogFailure(result: model_catalog.ProviderResult, category: model_ca
     }
 }
 
+fn gzipForTest(alloc: std.mem.Allocator, plain: []const u8) ![]u8 {
+    var compressed = try std.Io.Writer.Allocating.initCapacity(alloc, 64);
+    defer compressed.deinit();
+    var flate_scratch: [std.compress.flate.max_window_len]u8 = undefined;
+    var compressor = try std.compress.flate.Compress.init(&compressed.writer, &flate_scratch, .gzip, .fastest);
+    try compressor.writer.writeAll(plain);
+    try compressor.finish();
+    return alloc.dupe(u8, compressed.written());
+}
+
 fn closedLoopbackPort() !u16 {
     const zio = io_mod.getIo();
     const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(0) };
     var server = try std.Io.net.IpAddress.listen(&address, zio, .{ .reuse_address = true });
     defer server.deinit(zio);
     return server.socket.address.getPort();
+}
+
+test "AI Gateway catalog marks a 200 body cut inside its Content-Length malformed and retryable" {
+    const alloc = std.testing.allocator;
+    var result = try fetchCatalogFromLoopbackAnswer(alloc, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n{\"data\":[]}");
+    defer if (result == .catalog) freeModelCatalog(alloc, &result.catalog);
+    try expectCatalogFailure(result, .malformed_response, true);
+}
+
+test "AI Gateway catalog marks a chunked body cut inside a chunk malformed and retryable" {
+    const alloc = std.testing.allocator;
+    var result = try fetchCatalogFromLoopbackAnswer(alloc, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nb\r\n{\"data\":[");
+    defer if (result == .catalog) freeModelCatalog(alloc, &result.catalog);
+    try expectCatalogFailure(result, .malformed_response, true);
+}
+
+test "AI Gateway catalog marks an answer cut inside its head malformed and retryable" {
+    const alloc = std.testing.allocator;
+    var result = try fetchCatalogFromLoopbackAnswer(alloc, "HTTP/1.1 200 OK\r\nContent-Ty");
+    defer if (result == .catalog) freeModelCatalog(alloc, &result.catalog);
+    try expectCatalogFailure(result, .malformed_response, true);
+}
+
+test "AI Gateway catalog marks a body marked gzip that is not gzip malformed and not retryable" {
+    const alloc = std.testing.allocator;
+    var result = try fetchCatalogFromLoopbackAnswer(alloc, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}");
+    defer if (result == .catalog) freeModelCatalog(alloc, &result.catalog);
+    try expectCatalogFailure(result, .malformed_response, false);
+}
+
+test "AI Gateway catalog marks a gzip body cut early malformed and retryable" {
+    const alloc = std.testing.allocator;
+    const gzip_body = try gzipForTest(alloc, loaded_catalog_json);
+    defer alloc.free(gzip_body);
+    const cut_body = gzip_body[0 .. gzip_body.len / 2];
+    const answer = try alloc.print(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}",
+        .{ cut_body.len, cut_body },
+    );
+    defer alloc.free(answer);
+    var result = try fetchCatalogFromLoopbackAnswer(alloc, answer);
+    defer if (result == .catalog) freeModelCatalog(alloc, &result.catalog);
+    try expectCatalogFailure(result, .malformed_response, true);
+}
+
+test "AI Gateway catalog loads a complete chunked answer whose Content-Length is wrong" {
+    const alloc = std.testing.allocator;
+    const answer = try alloc.print(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n{x}\r\n{s}\r\n0\r\n\r\n",
+        .{ loaded_catalog_json.len, loaded_catalog_json },
+    );
+    defer alloc.free(answer);
+    var result = try fetchCatalogFromLoopbackAnswer(alloc, answer);
+    defer if (result == .catalog) freeModelCatalog(alloc, &result.catalog);
+    switch (result) {
+        .catalog => |catalog| try std.testing.expectEqual(@as(usize, 1), catalog.items.len),
+        .failure => return error.TestExpectedCatalog,
+    }
+}
+
+test "the AI Gateway catalog gives back no block of an answer that quotes the key" {
+    // The answer quotes the key in a field the catalog does not keep, so only
+    // the body and its parse hold it. Both readers of the catalog free them.
+    const alloc = std.testing.allocator;
+    const padding: [20_000]u8 = @splat('x');
+    const body = "{\"note\":\"refused SECRET_MARK\",\"pad\":\"" ++ &padding ++ "\",\"data\":[{\"id\":\"fx/test-model\",\"type\":\"language\"}]}";
+    const answer = try raw_answer_testing.httpAnswer(alloc, "200 OK", body);
+    defer alloc.free(answer);
+    for ([_]bool{ false, true }) |by_ids| {
+        errdefer std.debug.print("failed case: by ids {}\n", .{by_ids});
+        var server = try raw_answer_testing.AnswerServer.start(alloc, answer);
+        const models_url = try server.url(alloc, models_path);
+        defer alloc.free(models_url);
+        const env = try raw_answer_testing.Env.install(alloc, &.{.{ e2e_gateway_models_url_env, models_url }});
+        defer env.deinit();
+        var scan: testing_allocator.ReleaseScan = .{ .needle = "SECRET_MARK" };
+        if (by_ids) {
+            var ids = try fetchModelIds(scan.allocator(), .{ .public_only = .no_credential }, models_path);
+            collections.freeStringList(scan.allocator(), &ids);
+        } else {
+            var result = try model_catalog_provider.fetch(scan.allocator(), .{
+                .access = .{ .public_only = .no_credential },
+                .endpoint = models_path,
+            });
+            if (result == .catalog) freeModelCatalog(scan.allocator(), &result.catalog) else return error.TestExpectedCatalog;
+        }
+        try server.finish();
+        try scan.expectWiped();
+    }
 }
 
 test "AI Gateway catalog keeps a refused connection transport and not retryable" {
@@ -3691,6 +3827,111 @@ test "Gateway catalog ID wrappers reject subscription credentials before HTTP" {
         try std.testing.expect(fixture.capturedHeaderValue("authorization") == null);
         return error.TestUnexpectedResult;
     }
+}
+
+test "Gateway catalog permits public-only and host-managed access without authentication headers" {
+    const alloc = std.testing.allocator;
+    for ([_]credentials.CatalogAccess{
+        .{ .public_only = .no_credential },
+        .{ .public_only = .chatgpt_subscription },
+        .{ .public_only = .grok_subscription },
+        .host_managed,
+    }) |access| {
+        var fixture = try gateway_client.TestModelCatalogFixture.init();
+        defer fixture.deinit();
+        try fixture.start();
+        try std.testing.expect(fixture.waitForAcceptStart(5000));
+        const env = try installLoopbackModelsEnv(alloc, fixture.port());
+        defer env.deinit();
+
+        var ids = try fetchModelIds(alloc, access, models_path);
+        defer collections.freeStringList(alloc, &ids);
+        try std.testing.expect(ids.items.len > 0);
+        try std.testing.expect(fixture.capturedHeaderValue("authorization") == null);
+        if (fixture.failure()) |err| return err;
+    }
+}
+
+test "model catalog GET includes selected team header" {
+    var fixture = try gateway_client.TestModelCatalogFixture.init();
+    defer fixture.deinit();
+    try fixture.start();
+    try std.testing.expect(fixture.waitForAcceptStart(5000));
+
+    const env = try installLoopbackModelsEnv(std.testing.allocator, fixture.port());
+    defer env.deinit();
+
+    var ids = try fetchModelIds(std.testing.allocator, credentials.catalogAccessForCredential(.ai_gateway_api_key, "test-key", "team_123"), models_path);
+    defer collections.freeStringList(std.testing.allocator, &ids);
+
+    try std.testing.expectEqualStrings("Bearer test-key", fixture.capturedHeaderValue("authorization").?);
+    try std.testing.expectEqualStrings("team_123", fixture.capturedHeaderValue(gateway_client.vercel_ai_gateway_team_header).?);
+    if (fixture.failure()) |err| return err;
+}
+
+test "cancellable model catalog GET includes selected team header" {
+    var fixture = try gateway_client.TestModelCatalogFixture.init();
+    defer fixture.deinit();
+    try fixture.start();
+    try std.testing.expect(fixture.waitForAcceptStart(5000));
+
+    const env = try installLoopbackModelsEnv(std.testing.allocator, fixture.port());
+    defer env.deinit();
+
+    var cancel_flag = std.atomic.Value(bool).init(false);
+    var ids = try fetchModelIdsCancellable(
+        std.testing.allocator,
+        credentials.catalogAccessForCredential(.ai_gateway_api_key, "test-key", "team_123"),
+        models_path,
+        &cancel_flag,
+    );
+    defer collections.freeStringList(std.testing.allocator, &ids);
+
+    try std.testing.expectEqualStrings("Bearer test-key", fixture.capturedHeaderValue("authorization").?);
+    try std.testing.expectEqualStrings("team_123", fixture.capturedHeaderValue(gateway_client.vercel_ai_gateway_team_header).?);
+    if (fixture.failure()) |err| return err;
+}
+
+fn expectModelCatalogTeamHeaderOmitted(gateway_team: ?[]const u8) !void {
+    var fixture = try gateway_client.TestModelCatalogFixture.init();
+    defer fixture.deinit();
+    try fixture.start();
+    try std.testing.expect(fixture.waitForAcceptStart(5000));
+
+    const env = try installLoopbackModelsEnv(std.testing.allocator, fixture.port());
+    defer env.deinit();
+
+    var ids = try fetchModelIds(std.testing.allocator, credentials.catalogAccessForCredential(.ai_gateway_api_key, "test-key", gateway_team), models_path);
+    defer collections.freeStringList(std.testing.allocator, &ids);
+
+    try std.testing.expectEqualStrings("Bearer test-key", fixture.capturedHeaderValue("authorization").?);
+    try std.testing.expect(fixture.capturedHeaderValue(gateway_client.vercel_ai_gateway_team_header) == null);
+    if (fixture.failure()) |err| return err;
+}
+
+test "model catalog GET omits team header for null and empty team" {
+    try expectModelCatalogTeamHeaderOmitted(null);
+    try expectModelCatalogTeamHeaderOmitted("");
+}
+
+test "model catalog GET sends fx user agent without attribution headers" {
+    var fixture = try gateway_client.TestModelCatalogFixture.init();
+    defer fixture.deinit();
+    try fixture.start();
+    try std.testing.expect(fixture.waitForAcceptStart(5000));
+
+    const env = try installLoopbackModelsEnv(std.testing.allocator, fixture.port());
+    defer env.deinit();
+
+    var ids = try fetchModelIds(std.testing.allocator, credentials.catalogAccessForCredential(.ai_gateway_api_key, "test-key", null), models_path);
+    defer collections.freeStringList(std.testing.allocator, &ids);
+
+    try std.testing.expectEqualStrings(gateway_client.user_agent, fixture.capturedHeaderValue("user-agent").?);
+    try std.testing.expect(std.mem.find(u8, fixture.capturedHeaderValue("user-agent").?, "zig") == null);
+    // Attribution headers stay on model generation requests only.
+    try std.testing.expect(fixture.capturedHeaderValue("http-referer") == null);
+    try std.testing.expect(fixture.capturedHeaderValue("x-title") == null);
+    if (fixture.failure()) |err| return err;
 }
 
 fn parseModelIdsForView(
@@ -4704,4 +4945,39 @@ test "Gateway stream and credits refuse Google subscription and Gemini API key c
         try std.testing.expect(snapshot.err_message != null);
         try std.testing.expect(std.mem.startsWith(u8, snapshot.err_message.?, "AI Gateway credits are unavailable for a "));
     }
+}
+
+test "with the gateway endpoint setting on, every Gateway address is the endpoint's and no other credential is sent" {
+    const alloc = std.testing.allocator;
+    defer gateway_endpoint.resetForTest();
+    gateway_endpoint.setForTest("http://127.0.0.1:8787", "a.key");
+    try std.testing.expect(std.mem.endsWith(u8, default_chat_url, gateway_endpoint.chat_path));
+
+    // Chat, the catalog and the base the credits, usage and generation
+    // requests use.
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787/v4/ai/language-model", resolveChatUrl(default_chat_url, null));
+    try std.testing.expectEqualStrings("http://127.0.0.1:9002/chat", resolveChatUrl(default_chat_url, "http://127.0.0.1:9002/chat"));
+    const catalog_url = try modelCatalogUrl(alloc, models_path, null);
+    defer alloc.free(catalog_url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787" ++ models_path, catalog_url);
+    const moved_url = try modelCatalogUrl(alloc, models_path, "http://127.0.0.1:9001");
+    defer alloc.free(moved_url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9001" ++ models_path, moved_url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787", gateway_client.gatewayBaseUrl());
+
+    // A new sign-in's checks send nothing: its key is saved for later, and
+    // its catalog request is never made.
+    try std.testing.expectEqual(api_key_validator_contract.Result.accepted, validateApiKey(null, alloc, "vck_unchecked"));
+    const login = credentials.catalogAccessForCredential(.fx_login, "login-token", "team_1");
+    const refused_login = try fetchModelCatalogResponse(alloc, login, models_path, null, null);
+    try std.testing.expectEqual(std.http.Status.unauthorized, refused_login.http_status);
+    // Nor is a credits request, such as a saved login's team check.
+    for ([_]?credentials.Source{ .fx_login, .stored_key, .vercel_oidc_token, null }) |source| {
+        var refused = fetchCredits(null, alloc, .{ .credential = "login-token", .credential_source = source, .tenant = "team_1" });
+        defer refused.deinit(alloc);
+        try std.testing.expectEqualStrings(gateway_endpoint.inUseNote().?, refused.err_message.?);
+    }
+
+    gateway_endpoint.resetForTest();
+    try std.testing.expectEqualStrings(default_chat_url, resolveChatUrl(default_chat_url, null));
 }

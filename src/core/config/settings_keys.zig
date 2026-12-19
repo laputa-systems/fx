@@ -190,7 +190,7 @@ pub const keys = [_]Key{
     .{ .name = "collapse_tool_calls", .where = .profile, .kind = .boolean, .description = "Show a summary for each group of tool calls" },
     .{ .name = "context", .where = .project_safe, .kind = .boolean, .description = "Load project instructions such as AGENTS.md" },
     .{ .name = "context_limits", .where = .profile, .kind = .object, .map = true, .description = "Context limits by name, in bytes or off, as --context-limit takes them" },
-    .{ .name = "credential_source", .where = .profile, .kind = .string, .extra = &.{ .values = &.{"stored_key"} }, .description = "The saved credential fx uses" },
+    .{ .name = "credential_source", .where = .profile, .kind = .string, .extra = &.{ .values = &.{ "ai_gateway_api_key", "stored_key" } }, .description = "The saved credential fx uses" },
     .{ .name = "disabledMcpjsonServers", .where = .profile, .kind = .strings, .workspace_only = true, .description = "Project MCP servers rejected in this workspace; manage them with fx mcp approve and reject" },
     .{ .name = "effort", .where = .profile, .kind = .string_or_null, .description = "Reasoning effort: auto or a name the model supports; null means auto" },
     .{ .name = "enableAllProjectMcpServers", .where = .profile, .kind = .boolean, .workspace_only = true, .description = "Approve every server in this workspace's .mcp.json, also ones added later; set it with /trust, and keep one server off with fx mcp reject" },
@@ -200,6 +200,7 @@ pub const keys = [_]Key{
     .{ .name = "fast_mode", .where = .profile, .kind = .boolean, .description = "Use faster inference when the model supports it" },
     .{ .name = "fast_mode_model_bound", .where = .profile, .kind = .boolean, .description = "Managed by fx alongside fast_mode" },
     .{ .name = "first_call_tool_choice", .where = .profile, .kind = .string, .extra = &.{ .values = &.{ "auto", "none" } }, .description = "Tool choice for the first request of a turn" },
+    .{ .name = "gateway_endpoint", .where = .profile, .kind = .object, .description = "AI Gateway address and key file: base_url, and key_file or auth" },
     .{ .name = "input_appearance", .where = .retired, .kind = .any, .description = retired_description },
     .{ .name = "max_agent_steps", .where = .project_safe, .kind = .integer, .extra = &.{ .minimum = 0 }, .description = "Most agent steps per turn; 0 means no limit" },
     .{ .name = "max_tool_result_bytes", .where = .project_safe, .kind = .integer, .extra = &.{ .minimum = 1024 }, .description = "Tool output budget in model context, in bytes" },
@@ -707,7 +708,6 @@ test "tool_placement says always and on_demand in plain words, and lists the old
 
 test "fleet profile excludes retired configuration keys" {
     for ([_][]const u8{
-        "gateway_endpoint",
         "codex_model",
         "grok_model",
         "model",
@@ -723,7 +723,7 @@ test "fleet profile excludes retired configuration keys" {
     }) |name| {
         try std.testing.expect(find(name) == null);
     }
-    for ([_][]const u8{ "provider", "models", "providers", "permission_mode", "credential_source" }) |name| {
+    for ([_][]const u8{ "provider", "models", "providers", "permission_mode", "credential_source", "gateway_endpoint" }) |name| {
         try std.testing.expect(find(name) != null);
     }
 }

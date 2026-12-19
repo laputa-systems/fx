@@ -1524,6 +1524,19 @@ fn activateProviderSelection(
         try writeStdout(deps, message);
         return true;
     }
+    if (target == .gateway) {
+        var attempt = config_runtime.attemptUserPreferences(alloc, .{ .provider = .gateway });
+        defer attempt.deinit(alloc);
+        switch (attempt) {
+            .failure => {
+                try writeProviderActivationError(alloc, deps, "failed to save provider selection");
+                return false;
+            },
+            .outcome => {},
+        }
+        try writeStdout(deps, "Provider set to gateway.\n");
+        return true;
+    }
     return error.FleetProviderUnavailable;
 }
 
@@ -1748,8 +1761,8 @@ fn runNonInteractiveWithDeps(
                 try writeStderr(deps, "fx provider: expected a configured connection name\n");
                 return usage_failure;
             };
-            if (target != .configured or !fleet_profile.approvedConfiguredId(target.label())) {
-                try writeStderr(deps, "fx provider: only configured opencode-go, openrouter, and omlx connections are available\n");
+            if (target != .gateway and !fleet_profile.approvedConfiguredId(target.label())) {
+                try writeStderr(deps, "fx provider: only gateway and the configured opencode-go, openrouter, and omlx connections are available\n");
                 return usage_failure;
             }
             configureCommandTrace(alloc);
@@ -6186,7 +6199,10 @@ test "fleet profile rejects retired launch flags and provider overrides fail adm
     try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{ @constCast("--provider-order"), @constCast("a,b") }));
     try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{@constCast("--provider-strict")}));
     try std.testing.expectError(error.FleetFlagUnavailable, parseGlobalLaunchArgs(alloc, &.{@constCast("--no-provider-strict")}));
-    for ([_][:0]const u8{ "gateway", "google", "codex", "grok" }) |name| {
+    var gateway = try parseGlobalLaunchArgs(alloc, &.{ @constCast("--provider"), @constCast("gateway") });
+    defer gateway.deinit(alloc);
+    try std.testing.expectEqual(model_provider.ProviderId.gateway, gateway.modifiers.provider_override.?);
+    for ([_][:0]const u8{ "google", "codex", "grok" }) |name| {
         var parsed = try parseGlobalLaunchArgs(alloc, &.{ @constCast("--provider"), name });
         defer parsed.deinit(alloc);
         const provider = parsed.modifiers.provider_override.?;

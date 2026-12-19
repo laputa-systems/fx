@@ -13,8 +13,11 @@
 //! setting out: their host supplies the Gateway credential.
 
 const std = @import("std");
+const fleet_profile = @import("../config/fleet_profile.zig");
+const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const gateway_base_url = @import("../shared/gateway_base_url.zig");
+const profile_paths = @import("../shared/profile_paths.zig");
 const key_file_store = @import("key_file.zig");
 const secret = @import("../auth/secret.zig");
 
@@ -23,18 +26,18 @@ const Allocator = std.mem.Allocator;
 /// The key after trimming, and the key file on disk, inclusive: the bound
 /// fx's own key file store uses.
 pub const max_key_bytes = 8 * 1024;
-pub const public_origin = "";
+pub const public_origin = "https://ai-gateway.vercel.sh";
 pub const max_base_url_bytes = public_origin.len + 1;
 pub const max_loopback_bytes = "http://127.0.0.1:65535/".len;
 pub const max_key_file_name_bytes = 64;
 
 /// The path every Gateway chat request takes under the base URL.
-pub const chat_path = "";
+pub const chat_path = "/v4/ai/language-model";
 
 /// The JSON Schema patterns of the setting's members, which `settings_keys`
 /// publishes. `parse` accepts exactly the strings these accept; a test runs
 /// one table through both.
-pub const base_url_pattern = "";
+pub const base_url_pattern = "^(https://ai-gateway\\.vercel\\.sh/?|" ++ loopback_pattern[1 .. loopback_pattern.len - 1] ++ ")$";
 pub const loopback_pattern = "^http://(127\\.0\\.0\\.1|\\[::1\\]):(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})/?$";
 pub const key_file_pattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.key$";
 
@@ -243,13 +246,39 @@ fn originOf(url: []const u8) []const u8 {
 // ---------------------------------------------------------------------------
 // The process's setting.
 
+var cached: Setting = .off;
+var cache_state = std.atomic.Value(u8).init(0);
+const cache_empty = 0;
+const cache_filling = 1;
+const cache_ready = 2;
+
 /// The setting tests see. Off unless a test sets it, so a developer's own
 /// profile never reaches the unit tests.
 pub var test_setting: Setting = .off;
 
 /// The process's setting, read from the profile on first use and kept.
 pub fn current() *const Setting {
-    return &.off;
+    if (builtin.is_test) return &test_setting;
+    while (true) switch (cache_state.load(.acquire)) {
+        cache_ready => return &cached,
+        cache_empty => if (cache_state.cmpxchgStrong(cache_empty, cache_filling, .acquire, .monotonic) == null) {
+            cached = readSetting(std.heap.page_allocator);
+            cache_state.store(cache_ready, .release);
+            return &cached;
+        },
+        else => std.atomic.spinLoopHint(),
+    };
+}
+
+fn readSetting(alloc: Allocator) Setting {
+    // A host that manages auth supplies the Gateway credential itself.
+    if (io_mod.getenv("FX_AUTH_MODE")) |mode| if (std.mem.eql(u8, mode, "host-managed")) return .off;
+    const config_runtime = @import("../config/config_runtime.zig");
+    const bytes = config_runtime.readProfileSettings(alloc) catch return .off;
+    const text = bytes orelse return .off;
+    defer alloc.free(text);
+    // The addresses live as long as the process.
+    return fromProfile(alloc, text, io_mod.getenv(gateway_base_url.env_name), io_mod.getenv("FX_GATEWAY_CHAT_URL")) catch .{ .unusable = error.EndpointInvalid };
 }
 
 /// Whether the setting is in the profile, usable or not.
@@ -352,11 +381,27 @@ pub fn asLoadError(err: anyerror) ?LoadError {
 /// name. `~/.fx` reads as `$FX_HOME` when it is set.
 pub noinline fn failureText(err: anyerror) ?[]const u8 {
     return switch (err) {
+        error.EndpointInvalid => profile_paths.displayText(text_invalid),
         error.BearerFileMissing => "The bearer token file is missing. Check auth.file in your profile.",
         error.BearerFileInsecure => "Use a regular bearer token file you own with no links or extra access permissions. Run chmod 600 on the file.",
         error.BearerFileInvalid => "The bearer token file must contain one nonempty token without spaces.",
         error.BearerFileTooLarge => "The bearer token file is larger than 8192 bytes.",
         error.BearerFileUnreadable => "Could not read the bearer token file. Check auth.file in your profile.",
+        error.EndpointAuthInvalid => "Use gateway_endpoint.auth with type bearer and one .key file. Remove key_file and other token sources.",
+        error.EndpointOriginInvalid => "Set gateway_endpoint.base_url to " ++ public_origin ++ " or a loopback HTTP address with a port.",
+        error.EndpointAddressConflict => "Gateway address conflict: remove FX_GATEWAY_BASE_URL and FX_GATEWAY_CHAT_URL or match the profile address.",
+        error.EndpointBaseUrlInvalid => text_base_url_invalid,
+        error.EndpointKeyFileNameInvalid => text_key_file_name_invalid,
+        error.EndpointKeyFileMissing => text_key_file_missing,
+        error.EndpointKeyFileNotRegular => text_key_file_not_regular,
+        error.EndpointKeyFileNotOwned => text_key_file_not_owned,
+        error.EndpointKeyFileInsecure => text_key_file_insecure,
+        error.EndpointKeyFileLinked => text_key_file_linked,
+        error.EndpointKeyFileTooLarge => text_key_file_too_large,
+        error.EndpointKeyFileEmpty => text_key_file_empty,
+        error.EndpointKeyFileMalformed => text_key_file_malformed,
+        error.EndpointKeyFileUnreadable => text_key_file_unreadable,
+        error.EndpointUnsupported => text_unsupported,
         else => null,
     };
 }
@@ -365,27 +410,47 @@ pub noinline fn failureText(err: anyerror) ?[]const u8 {
 /// setting is on and `url` is the endpoint's: whatever runs the gateway is not
 /// running, so the person's network is not the cause. Null otherwise, such as
 /// for an `FX_GATEWAY_CHAT_URL` on another port. Lives as long as the process.
-pub fn unreachableText(_: []const u8) ?[]const u8 {
-    return null;
+pub fn unreachableText(url: []const u8) ?[]const u8 {
+    const value = active() orelse return null;
+    if (!std.mem.startsWith(u8, url, value.base_url)) return null;
+    const rest = url[value.base_url.len..];
+    if (rest.len > 0 and rest[0] != '/') return null;
+    return value.unreachable_text;
 }
 
 /// The line `fx login`, `/login` and `/provider` add while the setting is
 /// there, or null.
 pub fn inUseNote() ?[]const u8 {
-    return null;
+    return if (isSet()) profile_paths.displayText(text_in_use) else null;
 }
 
 /// The line `fx logout` and `/logout` add while the setting is there, or null.
 pub fn logoutNote() ?[]const u8 {
-    return null;
+    return if (isSet()) profile_paths.displayText(text_logout) else null;
 }
 
 /// The name `fx status` and `fx doctor` give the Gateway credential while
 /// the setting is there.
-pub const source_label = "endpoint";
+pub const source_label = "gateway endpoint";
 
+const text_invalid = "gateway_endpoint in ~/.fx/settings.json needs base_url and either auth.file or key_file.";
+const text_base_url_invalid = "gateway_endpoint.base_url must be http://127.0.0.1:<port> or http://[::1]:<port>.";
+const text_key_file_name_invalid = "gateway_endpoint.key_file must be a .key filename with no folder.";
+const text_key_file_missing = "The gateway endpoint key file is missing.";
+const text_key_file_not_regular = "Gateway endpoint key file must be a regular file.";
+const text_key_file_not_owned = "Gateway endpoint key file is owned by another user.";
+const text_key_file_insecure = "Other users can read the gateway endpoint key file; run chmod 600.";
+const text_key_file_linked = "Gateway endpoint key file must not be hard-linked.";
+const text_key_file_too_large = "Gateway endpoint key file is larger than 8192 bytes.";
+const text_key_file_empty = "Gateway endpoint key file is empty.";
+const text_key_file_malformed = "Gateway endpoint key file has invalid characters.";
+const text_key_file_unreadable = "Could not read the gateway endpoint key file.";
+const text_unsupported = "Gateway endpoint is not supported in this build.";
 const text_unreachable_prefix = "Gateway endpoint at ";
 const text_unreachable_suffix = " is not answering";
+const text_in_use = "A gateway endpoint in ~/.fx/settings.json is in use; this sign-in applies once it is removed.";
+const text_logout = "The gateway endpoint in ~/.fx/settings.json is still in use; signing out leaves it and its key file.";
+
 // ---------------------------------------------------------------------------
 // Tests.
 
@@ -419,6 +484,80 @@ fn freeSetting(alloc: Allocator, setting: Setting) void {
         alloc.free(setting.on.base_url);
         alloc.free(setting.on.chat_url);
         alloc.free(setting.on.unreachable_text);
+    }
+}
+
+test "the profile's setting is read with its addresses, and its absence is off" {
+    const alloc = std.testing.allocator;
+    try std.testing.expect(try fromSettings(alloc, "{}", null) == .off);
+    try std.testing.expect(try fromSettings(alloc, "not json", null) == .off);
+    try std.testing.expect(try fromSettings(alloc, "[]", null) == .off);
+    // A workspace entry cannot set it: only the top level is read.
+    try std.testing.expect(try fromSettings(alloc,
+        \\{"workspaces":{"/w":{"gateway_endpoint":{"base_url":"http://127.0.0.1:8787","key_file":"a.key"}}}}
+    , null) == .off);
+
+    const on = try fromSettings(alloc,
+        \\{"gateway_endpoint":{"base_url":"http://127.0.0.1:8787/","key_file":"my-gateway.key","note":1}}
+    , null);
+    defer freeSetting(alloc, on);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787", on.on.base_url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787/v4/ai/language-model", on.on.chat_url);
+    try std.testing.expectEqualStrings("Gateway endpoint at http://127.0.0.1:8787 is not answering", on.on.unreachable_text);
+    try std.testing.expectEqualStrings("my-gateway.key", on.on.config.key_file.slice());
+
+    // FX_GATEWAY_BASE_URL moves every request, chat included; a refused one does not.
+    const moved = try fromSettings(alloc,
+        \\{"gateway_endpoint":{"base_url":"http://[::1]:8787","key_file":"a.key"}}
+    , "http://127.0.0.1:9001/");
+    defer freeSetting(alloc, moved);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9001", moved.on.base_url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9001/v4/ai/language-model", moved.on.chat_url);
+    // An override can carry a secret in its path, query or fragment; the
+    // words fx shows name only its scheme and address.
+    const secret_override = try fromSettings(alloc,
+        \\{"gateway_endpoint":{"base_url":"http://[::1]:8787","key_file":"a.key"}}
+    , "http://127.0.0.1:9001/p/tok_path?token=tok_query#tok_fragment");
+    defer freeSetting(alloc, secret_override);
+    try std.testing.expectEqualStrings("Gateway endpoint at http://127.0.0.1:9001 is not answering", secret_override.on.unreachable_text);
+    const refused = try fromSettings(alloc,
+        \\{"gateway_endpoint":{"base_url":"http://[::1]:8787","key_file":"a.key"}}
+    , "https://example.com");
+    defer freeSetting(alloc, refused);
+    try std.testing.expectEqualStrings("http://[::1]:8787", refused.on.base_url);
+
+    const bad = try fromSettings(alloc,
+        \\{"gateway_endpoint":{"base_url":"http://localhost:8787","key_file":"a.key"}}
+    , null);
+    try std.testing.expectEqual(error.EndpointBaseUrlInvalid, bad.unusable);
+}
+
+test "bearer token file requires a single source and a fixed Gateway address" {
+    const alloc = std.testing.allocator;
+    const profile =
+        \\{"gateway_endpoint":{"base_url":"https://ai-gateway.vercel.sh/","auth":{"type":"bearer","file":"work.key"}}}
+    ;
+    const saved = try fromProfile(alloc, profile, null, null);
+    defer freeSetting(alloc, saved);
+    try std.testing.expect(saved == .on);
+    try std.testing.expectEqualStrings(public_origin, saved.on.base_url);
+    try std.testing.expectEqualStrings(public_origin ++ chat_path, saved.on.chat_url);
+    try std.testing.expectEqual(error.EndpointAddressConflict, (try fromProfile(alloc, profile, null, "http://127.0.0.1:1234")).unusable);
+    for ([_][]const u8{
+        \\{"gateway_endpoint":{"base_url":"https://ai-gateway.vercel.sh","key_file":"a.key"}}
+        ,
+        \\{"gateway_endpoint":{"base_url":"http://127.0.0.1:80","key_file":"a.key","auth":{"type":"bearer","file":"b.key"}}}
+        ,
+        \\{"gateway_endpoint":{"base_url":"https://ai-gateway.vercel.sh.example.com","auth":{"type":"bearer","file":"a.key"}}}
+        ,
+        \\{"gateway_endpoint":{"base_url":"https://ai-gateway.vercel.sh//","auth":{"type":"bearer","file":"a.key"}}}
+        ,
+        \\{"gateway_endpoint":{"auth":{"type":"bearer","file":"a.key"}}}
+        ,
+    }) |invalid| {
+        const setting = try fromSettings(alloc, invalid, null);
+        defer freeSetting(alloc, setting);
+        try std.testing.expect(setting == .unusable);
     }
 }
 
@@ -496,6 +635,65 @@ test "validateKey trims the ends and refuses empty, inner space and control byte
     try std.testing.expectEqual(@as(usize, max_key_bytes), (try validateKey(&at_limit)).len);
     var over: [max_key_bytes + 1]u8 = @splat('k');
     try std.testing.expectError(error.EndpointKeyFileMalformed, validateKey(&over));
+}
+
+test "every load failure has its text" {
+    inline for (comptime @typeInfo(LoadError).error_set.error_names.?) |name| {
+        try std.testing.expect(failureText(@field(LoadError, name)) != null);
+        try std.testing.expect(asLoadError(@field(anyerror, name)) != null);
+    }
+    try std.testing.expect(failureText(error.OutOfMemory) == null);
+    try std.testing.expect(asLoadError(error.OutOfMemory) == null);
+}
+
+test "the notes and addresses follow the setting" {
+    defer resetForTest();
+    try std.testing.expect(!isSet());
+    try std.testing.expect(baseUrl() == null and chatUrl() == null and inUseNote() == null and logoutNote() == null);
+    try std.testing.expect(try loadKey(std.testing.allocator) == null);
+
+    test_setting = .{ .unusable = error.EndpointBaseUrlInvalid };
+    try std.testing.expect(isSet() and baseUrl() == null and inUseNote() != null);
+    try std.testing.expectError(error.EndpointBaseUrlInvalid, loadKey(std.testing.allocator));
+
+    setForTest("http://127.0.0.1:8787", "a.key");
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787", baseUrl().?);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787/v4/ai/language-model", chatUrl().?);
+    try std.testing.expect(logoutNote() != null);
+}
+
+test "a connection that fails is named as the endpoint's only for the endpoint's own address" {
+    defer resetForTest();
+    try std.testing.expect(unreachableText("http://127.0.0.1:8787/v4/ai/language-model") == null);
+    test_setting = .{ .unusable = error.EndpointBaseUrlInvalid };
+    try std.testing.expect(unreachableText("http://127.0.0.1:8787/v4/ai/language-model") == null);
+
+    setForTest("http://127.0.0.1:8787", "a.key");
+    const text = "Gateway endpoint at http://127.0.0.1:8787 is not answering";
+    for ([_][]const u8{ "http://127.0.0.1:8787", "http://127.0.0.1:8787/v4/ai/language-model", "http://127.0.0.1:8787/coding-agent/v1/models" }) |url| {
+        try std.testing.expectEqualStrings(text, unreachableText(url).?);
+    }
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787", shownBaseUrl().?);
+    // An override's path, query and fragment are never shown.
+    test_setting.on.base_url = "http://127.0.0.1:9001/p?token=tok_query#tok_fragment";
+    try std.testing.expectEqualStrings("http://127.0.0.1:9001", shownBaseUrl().?);
+    setForTest("http://127.0.0.1:8787", "a.key");
+    // Another port, such as an FX_GATEWAY_CHAT_URL of its own, or the public gateway.
+    for ([_][]const u8{ "http://127.0.0.1:87870/v4/ai/language-model", "http://127.0.0.1:9002/chat", "https://ai-gateway.vercel.sh/v4/ai/language-model" }) |url| {
+        try std.testing.expect(unreachableText(url) == null);
+    }
+}
+
+test "gateway endpoint settings, keys and addresses decode or are refused on fuzzed bytes" {
+    try std.testing.fuzz({}, fuzzDecoders, .{
+        .corpus = &(@import("fuzz_seed").slices(.{
+            "{\"gateway_endpoint\":{\"base_url\":\"http://127.0.0.1:8787\",\"key_file\":\"a.key\"}}",
+            "{\"gateway_endpoint\":{\"base_url\":\"http://127.0.0.1:65535/\",\"key_file\":\"my-gateway.key\"}}",
+            "{\"gateway_endpoint\":{\"base_url\":\"https://ai-gateway.vercel.sh\",\"auth\":{\"type\":\"bearer\",\"file\":\"a.key\"}}}",
+            " vck_key\r\n",
+            "http://127.0.0.1:9001/",
+        }) ++ @import("fuzz_corpus").gateway_endpoint_settings.*),
+    });
 }
 
 fn fuzzDecoders(_: void, smith: *std.testing.Smith) anyerror!void {

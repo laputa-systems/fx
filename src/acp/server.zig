@@ -6678,7 +6678,7 @@ test "ACP setConfigOption provider refuses a retired provider before any change"
     };
     defer destroyActiveSession(&state);
 
-    for ([_][]const u8{ "gateway", "codex", "grok", "google" }) |retired| {
+    for ([_][]const u8{ "codex", "grok", "google" }) |retired| {
         capture.buf.clearRetainingCapacity();
         const params = try alloc.print("{{\"sessionId\":\"s-retired\",\"configId\":\"provider\",\"value\":\"{s}\"}}", .{retired});
         defer alloc.free(params);

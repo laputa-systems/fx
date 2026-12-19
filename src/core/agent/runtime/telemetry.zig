@@ -245,7 +245,7 @@ pub fn traceStepLimitReached(trace: StepLimitTrace) void {
 
     debug_trace.logf(
         "agent",
-        "step limit reached turn_id={d} step_id={d} step_index={d} step_limit={d} gateway_messages={d} completed_tool_count={d} completed_tool_names={s} last_tool_call_name={s} last_tool_call_id={s} outcome_kind=step_limit",
+        "step limit reached turn_id={d} step_id={d} step_index={d} step_limit={d} provider_messages={d} completed_tool_count={d} completed_tool_names={s} last_tool_call_name={s} last_tool_call_id={s} outcome_kind=step_limit",
         .{
             trace.ctx.turn_id,
             trace.ctx.step_id,
@@ -262,7 +262,7 @@ pub fn traceStepLimitReached(trace: StepLimitTrace) void {
         "agent",
         "step_limit_reached",
         trace.ctx,
-        "step_index={d} step_limit={d} gateway_messages={d} completed_tool_count={d} completed_tool_names={s} last_tool_call_name={s} last_tool_call_id={s} outcome_kind=step_limit",
+        "step_index={d} step_limit={d} provider_messages={d} completed_tool_count={d} completed_tool_names={s} last_tool_call_name={s} last_tool_call_id={s} outcome_kind=step_limit",
         .{
             trace.step_index,
             trace.step_limit,

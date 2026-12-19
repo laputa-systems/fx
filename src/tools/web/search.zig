@@ -320,7 +320,7 @@ test "a refused configured value names the value and its cap" {
         .{ .err = error.WebSearchSignInTooLong, .what = "sign-in", .cap = web_search_runtime.Caps.api_key },
         .{ .err = error.WebSearchTeamTooLong, .what = "team", .cap = web_search_runtime.Caps.gateway_team },
         .{ .err = error.WebSearchModelTooLong, .what = "worker model", .cap = web_search_runtime.Caps.worker_model },
-        .{ .err = error.WebSearchChatUrlTooLong, .what = "provider chat URL", .cap = web_search_runtime.Caps.gateway_chat_url },
+        .{ .err = error.WebSearchChatUrlTooLong, .what = "gateway chat URL", .cap = web_search_runtime.Caps.gateway_chat_url },
     };
     for (cases) |case| {
         const message = (try configuredValueMessage(alloc, case.err)).?;

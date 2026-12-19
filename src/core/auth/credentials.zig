@@ -314,13 +314,14 @@ pub const keychain_gemini_key_unsupported_message = "That API key can't be saved
 /// fx login session is refreshed first.
 pub const LoadMode = enum { stored, refresh_if_needed };
 
-pub const missing_credential_message = "fx needs a configured provider credential. Check the connection's auth in ~/.fx/settings.json.";
-pub const missing_interactive_credential_message = "fx needs a configured provider credential. Check the connection's auth in ~/.fx/settings.json.";
-pub const missing_chatgpt_credential_message = missing_credential_message;
-pub const missing_chatgpt_interactive_credential_message = missing_interactive_credential_message;
-pub const missing_grok_credential_message = missing_credential_message;
-pub const missing_grok_interactive_credential_message = missing_interactive_credential_message;
-pub const missing_google_credential_message = missing_credential_message;
+pub const missing_credential_message = "fx needs access to Vercel AI Gateway. Set AI_GATEWAY_API_KEY before starting fx.";
+pub const missing_interactive_credential_message = missing_credential_message;
+const missing_configured_credential_message = "fx needs a configured provider credential. Check the connection's auth in ~/.fx/settings.json.";
+pub const missing_chatgpt_credential_message = missing_configured_credential_message;
+pub const missing_chatgpt_interactive_credential_message = missing_configured_credential_message;
+pub const missing_grok_credential_message = missing_configured_credential_message;
+pub const missing_grok_interactive_credential_message = missing_configured_credential_message;
+pub const missing_google_credential_message = missing_configured_credential_message;
 pub const google_sign_in_required_message = "Sign in again with the configured provider.";
 pub const google_session_damaged_message = "Your saved sign-in is damaged; sign in again.";
 pub const host_managed_auth_message = "Authentication is managed by the host.";
@@ -432,6 +433,26 @@ pub fn resolve(
     return resolvePreferring(alloc, transport, secret_store, mode, null);
 }
 
+/// The Gateway's one credential: the key `gateway_endpoint` names while that
+/// setting is there, with nothing standing in when it cannot be used, else
+/// `AI_GATEWAY_API_KEY`.
+fn resolveGateway(alloc: std.mem.Allocator) !Resolution {
+    const credential = loadGatewayKey(alloc) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        debug_trace.logf("auth", "gateway key load failed err={t}", .{err});
+        return .{ .failure = .{ .source = gateway_endpoint_source, .err = err } };
+    };
+    return .{ .credential = credential };
+}
+
+fn loadGatewayKey(alloc: std.mem.Allocator) !?Credential {
+    if (gateway_endpoint.isSet()) {
+        const key = (try gateway_endpoint.loadKey(alloc)) orelse return error.EndpointInvalid;
+        return .{ .token = key, .source = gateway_endpoint_source };
+    }
+    return loadEnvCredential(alloc, "AI_GATEWAY_API_KEY", .ai_gateway_api_key);
+}
+
 pub fn resolveForProvider(
     alloc: std.mem.Allocator,
     _: oauth_transport.Provider,
@@ -454,6 +475,7 @@ pub fn resolveForProvider(
             .command => .{ .credential = .{ .token = try alloc.dupe(u8, ""), .source = .configured } },
         };
     }
+    if (provider == .gateway) return resolveGateway(alloc);
     return .{ .failure = .{ .source = .configured, .err = error.FleetProviderUnavailable } };
 }
 
@@ -479,12 +501,12 @@ pub fn resolvePreferring(
 }
 
 pub fn loadSource(
-    _: std.mem.Allocator,
+    alloc: std.mem.Allocator,
     _: oauth_transport.Provider,
     _: host.SecretStore,
-    _: Source,
+    source: Source,
 ) !?Credential {
-    return null;
+    return if (source == .ai_gateway_api_key) loadGatewayKey(alloc) else null;
 }
 
 /// The source the `gateway_endpoint` key loads as. It holds an API key for
@@ -498,16 +520,22 @@ pub fn sourceExists(
     secret_store: host.SecretStore,
     source: Source,
 ) !bool {
-    if (source != .stored_key) return false;
-    return secret_store.presence() == .present;
+    return switch (source) {
+        .ai_gateway_api_key => nonEmptyEnvValue("AI_GATEWAY_API_KEY") != null,
+        .stored_key => secret_store.presence() == .present,
+        else => false,
+    };
 }
 
 pub fn sourcePresence(
     secret_store: host.SecretStore,
     source: Source,
 ) host.SecretStorePresence {
-    if (source == .stored_key) return secret_store.presence();
-    return .missing;
+    return switch (source) {
+        .ai_gateway_api_key => if (nonEmptyEnvValue("AI_GATEWAY_API_KEY") != null) .present else .missing,
+        .stored_key => secret_store.presence(),
+        else => .missing,
+    };
 }
 
 pub fn geminiApiKeyEnvPresent() bool {
@@ -523,7 +551,11 @@ pub fn savedCredentialMayExist(
     provider: model_provider.ProviderId,
     _: ?Source,
 ) bool {
-    return provider == .configured;
+    return switch (provider) {
+        .configured => true,
+        .gateway => gateway_endpoint.isSet() or nonEmptyEnvValue("AI_GATEWAY_API_KEY") != null,
+        .codex, .grok, .google => false,
+    };
 }
 
 pub fn requireSignInStorage(_: Source) error{CredentialStorageUnavailable}!void {
@@ -771,15 +803,15 @@ pub fn sourceRefreshable(_: Source) bool {
 /// the gateway endpoint setting is there, only the key it names, which loads
 /// as `gateway_endpoint_source`, goes to the Gateway. A sign-in saved
 /// meanwhile, such as a login's team, waits until the setting is removed.
-pub fn gatewayEndpointRefuses(_: ?Source) bool {
-    return false;
+pub fn gatewayEndpointRefuses(source: ?Source) bool {
+    return gateway_endpoint.isSet() and source != gateway_endpoint_source;
 }
 
 /// Whether fx reads `source` again after the provider refused it with 401: a
 /// source it can refresh, and the gateway endpoint's key, which the gateway's
 /// owner can replace in the key file at any time.
-pub fn sourceRenewsAfterRejection(_: Source) bool {
-    return false;
+pub fn sourceRenewsAfterRejection(source: Source) bool {
+    return source == gateway_endpoint_source and gateway_endpoint.isSet() and gateway_endpoint.requestFile() == null;
 }
 
 test "credential gateway team prefers team id" {
@@ -1033,7 +1065,7 @@ const Subscription = enum { codex, grok };
 
 test "fleet profile refuses retired provider login resolution before reading credentials" {
     const alloc = std.testing.allocator;
-    for ([_]model_provider.ProviderId{ .gateway, .google, .codex, .grok }) |provider| {
+    for ([_]model_provider.ProviderId{ .google, .codex, .grok }) |provider| {
         const resolution = try resolveForProvider(alloc, oauth_transport.unavailable_provider, host.unavailable_secret_store, .refresh_if_needed, provider, null);
         try std.testing.expect(resolution.credential == null);
         try std.testing.expectEqual(@as(anyerror, error.FleetProviderUnavailable), resolution.failure.?.err);

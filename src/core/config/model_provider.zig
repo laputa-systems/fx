@@ -69,6 +69,7 @@ pub const ProviderId = union(enum) {
     /// Borrows the inline name; built-in names have static storage.
     pub fn label(self: *const ProviderId) []const u8 {
         return switch (self.*) {
+            .gateway => "gateway",
             .configured => |*value| value.bytes[0..value.len],
             else => "unsupported",
         };
@@ -106,6 +107,7 @@ pub const ProviderId = union(enum) {
     /// A name from a flag or settings that has no definition is unknown; a
     /// saved session's bound name whose definition is gone was removed.
     pub fn bind(self: ProviderId, registry: configured_provider.Registry) (error{ UnknownConfiguredProvider, ConfiguredProviderChanged, ConfiguredProviderRemoved } || fleet_profile.AdmissionError)!ProviderId {
+        if (self == .gateway) return self;
         if (self != .configured) {
             return error.FleetProviderUnavailable;
         }
@@ -188,12 +190,14 @@ fn configured_with_name(value: []const u8) ProviderId {
 }
 
 pub fn parse(value: []const u8) ?ProviderId {
+    if (std.ascii.eqlIgnoreCase(value, "gateway")) return .gateway;
     configured_provider.validate_id(value) catch return null;
     return configured_with_name(value);
 }
 
 pub fn parse_saved(value: std.json.Value) error{InvalidProviderBinding}!ProviderId {
     if (value == .string) {
+        if (std.mem.eql(u8, value.string, "gateway")) return .gateway;
         configured_provider.validate_id(value.string) catch return error.InvalidProviderBinding;
         return configured_with_name(value.string);
     }
@@ -230,7 +234,11 @@ test "a host that manages provider routes manages every route but Gateway" {
 
 pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSource) bool {
     const selected = source orelse return false;
-    return provider == .configured and selected == .configured;
+    return switch (provider) {
+        .gateway => selected == .ai_gateway_api_key,
+        .configured => selected == .configured,
+        .codex, .grok, .google => false,
+    };
 }
 
 test "a configured provider authorizes only its own credential origin" {
@@ -282,7 +290,8 @@ test "provider equality compares names and name keys stay name-only" {
 test "provider parsing validates names, and a name no connection approves still parses to be refused at bind" {
     try std.testing.expect(parse("omlx").? == .configured);
     try std.testing.expectEqualStrings("omlx", parse("omlx").?.label());
-    for ([_][]const u8{ "gateway", "CODEX", "GROK", "google", "openai-codex" }) |name| {
+    for ([_][]const u8{ "gateway", "GATEWAY" }) |name| try std.testing.expectEqual(ProviderId.gateway, parse(name).?);
+    for ([_][]const u8{ "CODEX", "GROK", "google", "openai-codex" }) |name| {
         const parsed = parse(name).?;
         try std.testing.expect(parsed == .configured);
         try std.testing.expectEqualStrings(name, parsed.label());
@@ -306,7 +315,10 @@ test "fleet profile binds only approved configured connections and refuses saved
         try std.testing.expect(authorizesCredential(bound, .configured));
     }
     const hex_binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |id| {
+    const gateway = try parse_saved(.{ .string = "gateway" });
+    try std.testing.expectEqual(ProviderId.gateway, gateway);
+    try std.testing.expectEqual(ProviderId.gateway, try gateway.bind(registry));
+    for ([_][]const u8{ "google", "codex", "grok" }) |id| {
         const saved = try parse_saved(.{ .string = id });
         try std.testing.expect(saved == .configured);
         try std.testing.expectError(error.UnknownConfiguredProvider, saved.bind(registry));
@@ -318,7 +330,10 @@ test "fleet profile binds only approved configured connections and refuses saved
         try std.testing.expectEqualStrings(id, parsed.value.label());
         try std.testing.expectError(error.ConfiguredProviderRemoved, parsed.value.bind(registry));
     }
-    try std.testing.expect(!authorizesCredential(.gateway, .ai_gateway_api_key));
+    try std.testing.expect(authorizesCredential(.gateway, .ai_gateway_api_key));
+    try std.testing.expect(!authorizesCredential(.gateway, .fx_login));
+    try std.testing.expect(!authorizesCredential(.gateway, .configured));
+    try std.testing.expect(!authorizesCredential(.gateway, null));
     try std.testing.expect(!authorizesCredential(.codex, .chatgpt_subscription));
     try std.testing.expect(!authorizesCredential(.grok, .grok_subscription));
     try std.testing.expect(!authorizesCredential(.google, .gemini_api_key));

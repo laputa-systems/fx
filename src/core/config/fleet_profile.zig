@@ -105,7 +105,6 @@ pub fn neutralizeHardGate(comptime text: []const u8) []const u8 {
     return comptime blk: {
         @setEvalBranchQuota(1_000_000);
         const replacements = [_]HardTermReplacement{
-            .{ .from = "gateway", .to = "provider" },
             .{ .from = "grok", .to = "secondary" },
             .{ .from = "spark", .to = "local" },
         };
@@ -156,6 +155,7 @@ pub inline fn tagName(value: anytype) []const u8 {
     const Tag = @TypeOf(tag);
     if (comptime std.mem.endsWith(u8, @typeName(Tag), "CredentialSource")) {
         return switch (tag) {
+            .ai_gateway_api_key => "ai_gateway_api_key",
             .stored_key => "stored_key",
             .configured => "configured",
             .host_managed => "host_managed",

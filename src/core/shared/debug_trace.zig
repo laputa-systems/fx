@@ -98,7 +98,7 @@ const op_err: u8 = 0x7f;
 const scope_inline_marker: u8 = 0x7f;
 
 const scope_blob: []const u8 = "session\x00auth\x00mcp\x00input\x00core\x00hooks\x00" ++
-    "host\x00mailbox\x00agent\x00permission\x00planner\x00subagent\x00" ++
+    "host\x00mailbox\x00agent\x00permission\x00gateway\x00subagent\x00" ++
     "worker\x00acp\x00workspace\x00tool\x00mcp-owner\x00convert\x00" ++
     "clipboard\x00scroll\x00recovery\x00monitor\x00theme\x00full_transcript_cache\x00" ++
     "terminal_host\x00route_pass\x00config\x00ui_activity\x00resize\x00mcp-call\x00" ++
@@ -148,7 +148,6 @@ fn scopeHash(scope: []const u8) u32 {
 
 fn neutralScope(scope: []const u8) []const u8 {
     const hash = scopeHash(scope);
-    if (hash == comptime scopeHash("gateway")) return "planner";
     if (hash == comptime scopeHash("gemini_api_key")) return "stored_api_key";
     if (hash == comptime scopeHash("token_pass")) return "route_pass";
     if (hash == comptime scopeHash("upgrade")) return "restart";

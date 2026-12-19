@@ -692,6 +692,7 @@ const files_only_keys = [_][]const u8{
     "$schema",                    "additional_directories",   "context_limits",
     "credential_source",          "disabledMcpjsonServers",   "enableAllProjectMcpServers",
     "enabledMcpjsonServers",      "env_allow",                "fast_mode_model_bound",
+    "gateway_endpoint",
     "models",                     "permission",               "providers",
     "shortcuts",                  "skill_symlink_authorities", "tool_placement",
     "workspaces",                 "yolo_acknowledged",

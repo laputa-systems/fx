@@ -161,6 +161,7 @@ pub const CredentialSource = enum {
 /// retired source names from its binary and only names the sources it uses.
 pub fn credentialSourceTag(source: CredentialSource) []const u8 {
     return switch (source) {
+        .ai_gateway_api_key => "ai_gateway_api_key",
         .stored_key => "stored_key",
         .configured => "configured",
         .host_managed => "host_managed",
@@ -261,6 +262,7 @@ pub fn parseCredentialSource(text: []const u8) ?CredentialSource {
 }
 
 pub fn parseRuntimeCredentialSource(text: []const u8) ?CredentialSource {
+    if (std.mem.eql(u8, text, "ai_gateway_api_key")) return .ai_gateway_api_key;
     if (std.mem.eql(u8, text, "stored_key")) return .stored_key;
     if (std.mem.eql(u8, text, "configured")) return .configured;
     if (std.mem.eql(u8, text, "host_managed")) return .host_managed;
@@ -268,7 +270,9 @@ pub fn parseRuntimeCredentialSource(text: []const u8) ?CredentialSource {
 }
 
 test "credential source round trips through its persisted name" {
-    try std.testing.expectEqual(CredentialSource.stored_key, parseCredentialSource(fleet_profile.tagName(CredentialSource.stored_key)).?);
+    for ([_]CredentialSource{ .ai_gateway_api_key, .stored_key }) |source| {
+        try std.testing.expectEqual(source, parseCredentialSource(fleet_profile.tagName(source)).?);
+    }
     try std.testing.expect(parseCredentialSource(fleet_profile.tagName(CredentialSource.fx_login)) == null);
     try std.testing.expect(parseCredentialSource("keychain") == null);
 }

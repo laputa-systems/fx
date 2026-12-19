@@ -594,7 +594,6 @@ pub fn selectProviderModel(
     run_model: ?[]const u8,
 ) ModelSelectionError!model_provider.ProviderSelection {
     const provider = provider_override orelse settings.provider orelse return error.FleetProviderUnavailable;
-    if (provider != .configured) return error.FleetProviderUnavailable;
     return .{ .provider = provider, .model = try settingsModelFor(default_model, &settings.models, provider, run_model) };
 }
 
@@ -603,13 +602,16 @@ pub fn selectProviderModel(
 /// A new run (`selectProviderModel`) and the resume of a session that saved no
 /// model (`model_provider.no_model`) both choose with it.
 pub fn settingsModelFor(
-    _: []const u8,
+    default_model: []const u8,
     models: *const model_preferences.Preferences,
     provider: model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError![]const u8 {
-    if (provider != .configured) return error.FleetProviderUnavailable;
-    return models.get(provider) orelse run_model orelse error.ConfiguredModelNotSelected;
+    return switch (provider) {
+        .gateway => models.get(provider) orelse run_model orelse default_model,
+        .configured => models.get(provider) orelse run_model orelse error.ConfiguredModelNotSelected,
+        .codex, .grok, .google => error.FleetProviderUnavailable,
+    };
 }
 
 test "a run's model for a configured connection is its settings entry, else the run's, else the not-selected error" {
@@ -646,7 +648,7 @@ pub fn modelNotSelectedMessage(err: anyerror) ?[]const u8 {
     const for_this_run = "or set a model for this run with --model or FX_MODEL";
     return switch (err) {
         error.ConfiguredModelNotSelected, error.CodexModelNotSelected, error.SecondaryModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
-        error.FleetProviderUnavailable => "this build profile admits only configured opencode-go, openrouter, and omlx connections; set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json",
+        error.FleetProviderUnavailable => "fx runs gateway and the configured opencode-go, openrouter, and omlx connections; set \"provider\" in ~/.fx/settings.json, and define a configured connection under \"providers\"",
         else => null,
     };
 }
@@ -667,10 +669,8 @@ fn resolve_provider_selection(settings: *Settings, default_provider: DefaultProv
         settings.provider = model_provider.parse(raw) orelse return error.InvalidProviderValue;
     }
     if (settings.provider) |provider| {
-        if (provider != .configured) return error.FleetProviderUnavailable;
         settings.provider = try provider.bind(settings.providers orelse .{});
     }
-    if (settings.provider) |provider| if (provider != .configured) return error.FleetProviderUnavailable;
 }
 
 /// Reads profile-global and enabled-mod connection definitions. Caller owns the registry.
@@ -6777,6 +6777,13 @@ test "the settings list gives the types, values, and bounds the settings parser 
         // shortcut tests check that, so the whole-file refusal below doesn't apply.
         if (key.kind == .shortcuts) continue;
         const layer: SettingsLayer = if (key.where == .project_safe) .project else .profile;
+        // A bad `gateway_endpoint` fails only itself: the Gateway credential
+        // says why, and the rest of the profile still loads.
+        if (std.mem.eql(u8, key.name, "gateway_endpoint")) {
+            try expectSettingForTest(layer, key.name, "\"wrong\"", true);
+            try expectSettingForTest(layer, key.name, "{}", true);
+            continue;
+        }
         const wrong = switch (key.kind) {
             .string, .string_or_null => try alloc.dupe(u8, "5"),
             .switches => try alloc.print("{{\"{s}\": \"wrong\"}}", .{key.children()[0]}),
@@ -7474,16 +7481,23 @@ test "a mods folder fx can't read says why in words, not by its error's name" {
 }
 
 
-test "fleet profile refuses an unset or built-in provider and admits a configured connection" {
+test "fleet profile refuses an unset or retired provider and admits gateway and a configured connection" {
     const alloc = std.testing.allocator;
     var settings: Settings = .{};
     defer settings.deinit(alloc);
     try std.testing.expectError(error.FleetProviderUnavailable, selectProviderModel("gateway/default", &settings, null, null));
-    for ([_]model_provider.ProviderId{ .gateway, .codex, .grok, .google }) |retired| {
+    try std.testing.expectEqualStrings("gateway/default", (try selectProviderModel("gateway/default", &settings, .gateway, null)).model);
+    try std.testing.expectEqualStrings("override/model", (try selectProviderModel("gateway/default", &settings, .gateway, "override/model")).model);
+    var gateway_settings = try parseSettingsJson(alloc, "{\"provider\":\"gateway\",\"credential_source\":\"ai_gateway_api_key\"}");
+    defer gateway_settings.deinit(alloc);
+    try resolve_provider_selection(&gateway_settings, .resolve);
+    try std.testing.expectEqual(model_provider.ProviderId.gateway, gateway_settings.provider.?);
+    try std.testing.expectEqual(types.CredentialSource.ai_gateway_api_key, gateway_settings.credential_source.?);
+    for ([_]model_provider.ProviderId{ .codex, .grok, .google }) |retired| {
         try std.testing.expectError(error.FleetProviderUnavailable, selectProviderModel("gateway/default", &settings, retired, "override/model"));
         try std.testing.expectError(error.FleetProviderUnavailable, settingsModelFor("gateway/default", &settings.models, retired, null));
     }
-    for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |name| {
+    for ([_][]const u8{ "google", "codex", "grok" }) |name| {
         const json = try alloc.print("{{\"provider\":\"{s}\"}}", .{name});
         defer alloc.free(json);
         var configured = try parseSettingsJson(alloc, json);

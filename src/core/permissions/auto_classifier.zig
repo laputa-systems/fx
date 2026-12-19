@@ -7261,8 +7261,11 @@ test "command environment evidence keeps its lines on fuzzed shells" {
 }
 
 
-test "fleet profile refuses every built-in reviewer owner and admits a configured owner" {
-    try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.gateway, .ai_gateway_api_key).?);
+test "fleet profile admits a Gateway API key and a configured owner, and refuses every other reviewer sign-in" {
+    try std.testing.expect(refusedSignIn(.gateway, .ai_gateway_api_key) == null);
+    for ([_]?types.CredentialSource{ .fx_login, .vercel_oidc_token, .stored_key, .configured, null }) |source| {
+        try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.gateway, source).?);
+    }
     try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.codex, .chatgpt_subscription).?);
     try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.grok, .grok_subscription).?);
     try std.testing.expectEqual(ParseOutcome{ .invalid = .provider_context_missing }, refusedSignIn(.google, .gemini_api_key).?);

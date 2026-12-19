@@ -435,8 +435,16 @@ pub fn fetchUsageGetThroughHost(
 
 /// The headers a usage GET sends besides `authorization`: the AI Gateway
 /// team, or the provider account. Borrows from the arguments.
-fn usageExtraHeaders(buf: *[4]std.http.Header, _: ?[]const u8, _: UsageAccount) []const std.http.Header {
-    return buf[0..0];
+fn usageExtraHeaders(buf: *[4]std.http.Header, gateway_team: ?[]const u8, _: UsageAccount) []const std.http.Header {
+    return gatewayModelCatalogExtraHeaders(buf, gateway_team);
+}
+
+test "usage GETs send the selected AI Gateway team" {
+    var buf: [4]std.http.Header = undefined;
+    try std.testing.expectEqual(@as(usize, 0), usageExtraHeaders(&buf, null, .none).len);
+    const headers = usageExtraHeaders(&buf, "team_1", .none);
+    try std.testing.expectEqual(@as(usize, 1), headers.len);
+    try std.testing.expectEqualStrings("team_1", headerValue(headers, vercel_ai_gateway_team_header).?);
 }
 
 const UsageGetOperation = struct {
@@ -2750,8 +2758,16 @@ pub fn agentTraceHeaders(
     return buf[0..len];
 }
 
-fn gatewayModelCatalogExtraHeaders(buf: []std.http.Header, _: ?[]const u8) []const std.http.Header {
-    return buf[0..0];
+fn gatewayModelCatalogExtraHeaders(buf: []std.http.Header, team: ?[]const u8) []const std.http.Header {
+    std.debug.assert(buf.len >= 1);
+    var len: usize = 0;
+    if (team) |gateway_team| {
+        if (gateway_team.len > 0) {
+            buf[len] = .{ .name = vercel_ai_gateway_team_header, .value = gateway_team };
+            len += 1;
+        }
+    }
+    return buf[0..len];
 }
 
 test "gateway extra headers request extended execution time" {
@@ -5011,12 +5027,12 @@ const transient_provider_error_codes = [_][]const u8{
     "provider_unavailable",
     "no_available_providers",
     "service_unavailable",
-    "bad_route",
+    "bad_gateway",
     "overloaded",
     "overloaded_error",
     "timeout_error",
-    "route_timeout",
-    "route_stream_terminated",
+    "gateway_timeout",
+    "gateway_stream_terminated",
 };
 
 const rate_limit_error_codes = [_][]const u8{
@@ -7441,7 +7457,7 @@ test "errorEventClass retries only server errors, overload, and upstream timeout
         .{ .event = "{\"type\":\"error\",\"error\":{\"type\":\"no_available_providers\",\"message\":\"none\"}}", .class = .transient },
         .{ .event = "{\"type\":\"error\",\"error\":{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}}", .class = .transient },
         .{ .event = "{\"type\":\"error\",\"code\":\"server_error\",\"message\":\"retry\"}", .class = .transient },
-        .{ .event = "{\"type\":\"error\",\"error\":{\"code\":\"route_stream_terminated\",\"message\":\"Upstream stream ended before terminal chunk\"}}", .class = .transient },
+        .{ .event = "{\"type\":\"error\",\"error\":{\"code\":\"gateway_stream_terminated\",\"message\":\"Upstream stream ended before terminal chunk\"}}", .class = .transient },
         .{ .event = "{\"type\":\"error\",\"message\":\"wafer route unavailable\"}", .class = .uncoded },
         .{ .event = "{\"type\":\"error\",\"error\":\"route unavailable\"}", .class = .uncoded },
         .{ .event = "{\"type\":\"error\",\"error\":{\"message\":\"route unavailable\"}}", .class = .uncoded },
@@ -7482,7 +7498,7 @@ test "errorEventClass retries only server errors, overload, and upstream timeout
         // Upstream timeouts are transient, including Anthropic's
         // `timeout_error` nested under a provider's wrapper.
         .{ .event = "{\"type\":\"error\",\"error\":{\"type\":\"error\",\"error\":{\"type\":\"timeout_error\",\"message\":\"Request timed out\"}}}", .class = .transient },
-        .{ .event = "{\"type\":\"error\",\"error\":{\"code\":\"route_timeout\",\"message\":\"upstream timed out\"}}", .class = .transient },
+        .{ .event = "{\"type\":\"error\",\"error\":{\"code\":\"gateway_timeout\",\"message\":\"upstream timed out\"}}", .class = .transient },
         // A type that names a kind of error, an SDK error name or the
         // wrapper's "error", is no code: its status decides, and with none
         // the event is unclear.
@@ -12641,7 +12657,7 @@ test "gateway setup trace distinguishes attempt limits from retries used" {
 
     debug_trace.resetForTest();
     defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "planner");
+    try debug_trace.configureForTestWithScopes(alloc, trace_path, "gateway");
 
     var harness = try ConnectionSetupHarness.init(.success, false);
     defer harness.deinit();
@@ -15914,6 +15930,16 @@ test "a usage GET stops at once when cancelled during a lookup that hangs" {
     const Fetch = struct {
         fn run(_: @This(), cancel: *std.atomic.Value(bool)) !GetResult {
             return fetchUsageGet(std.testing.allocator, "usage-key", null, .none, "https://usage.stuck-lookup.test/v1/usage", cancel);
+        }
+    };
+    const elapsed_ms = try cancelDuringStuckLookup(error.Cancelled, Fetch{});
+    try std.testing.expect(elapsed_ms < 1_000);
+}
+
+test "a credits GET stops at once when cancelled during a lookup that hangs" {
+    const Fetch = struct {
+        fn run(_: @This(), cancel: *std.atomic.Value(bool)) !GetResult {
+            return fetchGatewayGetResultCancellable(std.testing.allocator, "credits-key", "/v1/credits", cancel);
         }
     };
     const elapsed_ms = try cancelDuringStuckLookup(error.Cancelled, Fetch{});
