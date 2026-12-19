@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { buildShardPlan, restrictToFiles, selectShard, shardUnits } from "./ci-shards";
@@ -196,12 +196,12 @@ describe("CI shard planner", () => {
   // A shard count written in a workflow can disagree with its matrix: a count
   // above the number of shards that run leaves the files of the missing
   // shards unrun. strategy.job-total is the number of shards that run.
-  test("every workflow gives ci-shards.ts its matrix's shard count, and none sets SHARD_COUNT", () => {
+  test("workflow planners match their worker or matrix count, without SHARD_COUNT", () => {
     type Env = Record<string, unknown> | null | undefined;
     const setsCount = (env: Env) => env !== undefined && env !== null && Object.hasOwn(env, "SHARD_COUNT");
     const workflows = join(import.meta.dir, "..", "..", ".github", "workflows");
     const problems: string[] = [];
-    let planners = 0;
+    let requiredPlanners = 0;
     for (const file of readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name)).sort()) {
       const workflow = Bun.YAML.parse(readFileSync(join(workflows, file), "utf8")) as {
         env?: Env;
@@ -213,16 +213,80 @@ describe("CI shard planner", () => {
         for (const step of job.steps ?? []) {
           if (setsCount(step.env)) problems.push(`${file} ${id} "${step.name}": env sets SHARD_COUNT`);
           for (const count of plannerShardCounts(step.run ?? "")) {
-            planners += 1;
-            if (count !== JOB_TOTAL) {
-              problems.push(`${file} ${id} "${step.name}": ci-shards.ts gets --shard-count ${count ?? "(none)"}, not ${JOB_TOTAL}`);
+            const required = file === "ci.yml" && id === "e2e" && step.name === "Run deterministic E2E subset";
+            if (required) requiredPlanners += 1;
+            const expected = required ? '"$worker_count"' : JOB_TOTAL;
+            if (count !== expected) {
+              problems.push(`${file} ${id} "${step.name}": ci-shards.ts gets --shard-count ${count ?? "(none)"}, not ${expected}`);
             }
           }
         }
       }
     }
-    expect(planners).toBeGreaterThanOrEqual(2);
+    expect(requiredPlanners).toBe(1);
     expect(problems).toEqual([]);
+  });
+
+  test("the required Linux workflow runs every planned unit and propagates a worker failure", () => {
+    const workflow = Bun.YAML.parse(
+      readFileSync(join(import.meta.dir, "..", "..", ".github", "workflows", "ci.yml"), "utf8"),
+    ) as { jobs: { e2e: { steps: Array<{ name?: string; run?: string }> } } };
+    const step = workflow.jobs.e2e.steps.find((entry) => entry.name === "Run deterministic E2E subset");
+    expect(step?.run).toBeDefined();
+    const manifest = JSON.parse(readFileSync(join(import.meta.dir, "ci-shard-weights.json"), "utf8"));
+    const required = JSON.parse(readFileSync(join(import.meta.dir, "ci-required-files.json"), "utf8"));
+    const discovered = readdirSync(import.meta.dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".test.ts"))
+      .map((entry) => entry.name);
+    const subset = restrictToFiles(discovered, manifest, required);
+    const expected = subset.manifest.flatMap(shardUnits).map(({ unit }) => unit).sort();
+    const root = mkdtempSync(join(tmpdir(), "fx-required-e2e-"));
+    try {
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      symlinkSync(process.execPath, join(bin, "bun"));
+      for (const file of ["ci-shards.ts", "ci-shard-weights.json", "ci-required-files.json"]) {
+        copyFileSync(join(import.meta.dir, file), join(root, file));
+      }
+      for (const file of discovered) writeFileSync(join(root, file), "");
+      const fake = join(root, "ci-run-files.sh");
+      writeFileSync(fake, [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'printf "%s\n" "$@" > "$RUNNER_TEMP/executed"',
+        'if [[ "${FAIL_WORKER:-}" == "${RUNNER_TEMP##*/}" ]]; then',
+        '  printf "%s\n" "$1" > "$FX_E2E_FAILED_UNITS"',
+        "  exit 1",
+        "fi",
+      ].join("\n") + "\n");
+      chmodSync(fake, 0o755);
+      for (const failure of ["", "2"]) {
+        const tmp = mkdtempSync(join(root, "run-"));
+        const result = Bun.spawnSync(["bash", "-euo", "pipefail", "-c", step!.run!], {
+          cwd: root,
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: tmp, FAIL_WORKER: failure },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(result.exitCode).toBe(failure ? 1 : 0);
+        const runDirs = readdirSync(tmp);
+        expect(runDirs).toHaveLength(1);
+        const run = join(tmp, runDirs[0]!);
+        const workers = readdirSync(run).sort();
+        expect(workers).toEqual(["0", "1", "2", "3"]);
+        const ran = workers.flatMap((worker) =>
+          readFileSync(join(run, worker, "executed"), "utf8").trimEnd().split("\n")
+        );
+        expect(ran.sort()).toEqual(expected);
+        if (failure) {
+          const unit = readFileSync(join(run, failure, "failed"), "utf8").trimEnd();
+          expect(result.stdout.toString("utf8")).toContain(unit);
+          expect(result.stderr.toString("utf8")).toContain("E2E worker 3 failed");
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   // The check above reads the command that runs ci-shards.ts, so the right
@@ -369,12 +433,15 @@ describe("macOS platform E2E list", () => {
     { workflowFile: "macos.yml", onlyList: ["--only", "macos-platform-tests.json"] },
     { workflowFile: "macos-e2e.yml", onlyList: [] as string[] },
   ]) {
-    test(`every macOS shard in ${workflowFile} fits its time limit with one retry of its biggest file`, () => {
+    const workflowPath = join(import.meta.dir, "..", "..", ".github", "workflows", workflowFile);
+    // This fork has no hosted macOS E2E workflow. Retain the budget test if
+    // either workflow returns, without requiring upstream-only jobs.
+    test.skipIf(!existsSync(workflowPath))(`every macOS shard in ${workflowFile} fits its time limit with one retry of its biggest file`, () => {
       const setupSeconds = 150;
       const nativeSdkSeconds = 360;
       const spareSeconds = 600;
       const workflow = Bun.YAML.parse(
-        readFileSync(join(import.meta.dir, "..", "..", ".github", "workflows", workflowFile), "utf8"),
+        readFileSync(workflowPath, "utf8"),
       ) as {
         jobs: {
           e2e: {
