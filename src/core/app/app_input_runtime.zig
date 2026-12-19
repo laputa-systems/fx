@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const agents = @import("../agents/agents.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const ctrl_c_byte: u8 = 3;
+const ctrl_g_byte: u8 = 7;
 const ctrl_o_byte: u8 = 15;
 const ctrl_p_byte: u8 = 16;
 const ctrl_r_byte: u8 = 18;
@@ -1917,6 +1918,7 @@ pub fn Runtime(comptime App: type) type {
             }
             if (try full_transcript_rt.routeByte(app, agent, byte)) return endArmedExitOnCtrlC(app, byte);
             if (try routeActiveModalInput(app, agent, raw, input_limits.decision_bytes)) return endArmedExitOnCtrlC(app, byte);
+            if (try routeCtrlG(app, agent, byte, max_input_len)) return;
             // A byte that a prompt lets through, such as Ctrl+U past `/fork`'s
             // question or a wait card, moves no picker and closes no menu
             // or sign-in behind it, as the sign-in picker took none of it
@@ -2313,6 +2315,19 @@ pub fn Runtime(comptime App: type) type {
             if (decisionPromptShows(app, agent)) return false;
             if (comptime @hasField(App, "terminal")) {
                 if (app.terminal.fullTranscriptScreenActive()) return false;
+            }
+            return true;
+        }
+
+        fn routeCtrlG(app: *App, agent: *AppAgent, byte: u8, max_input_len: usize) !bool {
+            if (byte != ctrl_g_byte) return false;
+            if (comptime @hasDecl(App, "editComposerWithExternalEditor")) {
+                if (modalPromptShows(app, agent) or composer_menus.top(app, agent) != null or pickerRowAsks(agent)) return true;
+                if (comptime @hasField(App, "terminal")) {
+                    if (app.terminal.alternate_screen_owner != .none) return true;
+                }
+                if (try dropKeyOverKeyField(app, "byte", keyFieldNoteForByte(byte))) return true;
+                try app.editComposerWithExternalEditor(max_input_len);
             }
             return true;
         }

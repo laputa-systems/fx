@@ -296,6 +296,7 @@ test {
     _ = @import("core/hooks_host/trust.zig");
     _ = @import("core/hosts/host.zig");
     _ = @import("core/hosts/native.zig");
+    _ = @import("core/hosts/native_external_editor.zig");
     _ = @import("core/hosts/native_keychain.zig");
     _ = @import("core/hosts/native_keychain_reply_tests.zig");
     _ = @import("core/hosts/native_secret_store.zig");
