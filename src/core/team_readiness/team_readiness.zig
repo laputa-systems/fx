@@ -13,7 +13,6 @@
 //! only the standard library. Its callers carry out its answers.
 //! `tests/tla/team_readiness/TeamPick.tla` models it (design A, `list_check`).
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 
 /// Requests fx sends for one team's model list before it stops asking
 /// (`tests/tla/team_readiness/TeamPick.tla` RetriesBounded, MaxTries).
@@ -173,13 +172,13 @@ pub fn defaultIndex(rows: anytype, saved: ?usize) usize {
 pub fn rowMark(state: State) []const u8 {
     return switch (state) {
         .usable, .unchecked => "",
-        .busy => comptime fleet_profile.neutralizeText("AI Gateway busy"),
+        .busy => "AI Gateway busy",
         .needs_team_sign_in => |needs| if (needs.saml) "needs SSO sign-in" else "needs sign-in",
         .refused => |refused| switch (refused.reason) {
             .no_access => "no access",
             .login_not_accepted_here => "no access (HTTP 401)",
             .no_models => "no models",
-            .refused => comptime fleet_profile.neutralizeText("refused by AI Gateway"),
+            .refused => "refused by AI Gateway",
         },
     };
 }
@@ -293,6 +292,11 @@ test "the team list alone decides which teams need a sign-in and get no request"
     );
     // SAML on a team the login is signed in to is not a limit.
     try std.testing.expectEqual(State.unchecked, fromList(.{ .saml_enforced = true }));
+}
+
+test "busy and refused rows keep their AI Gateway labels" {
+    try std.testing.expectEqualStrings("AI Gateway busy", rowMark(.{ .busy = .{ .http_status = 503 } }));
+    try std.testing.expectEqualStrings("refused by AI Gateway", rowMark(.{ .refused = .{ .reason = .refused, .http_status = 402 } }));
 }
 
 test "only a lasting answer refuses a team, and a passing failure is asked again within the cap" {

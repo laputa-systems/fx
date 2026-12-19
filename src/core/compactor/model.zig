@@ -12,9 +12,9 @@ const model_capabilities = @import("../config/model_capabilities.zig");
 const model_provider = @import("../config/model_provider.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const types = @import("../shared/types.zig");
-const test_providers = @import("../shared/test_providers.zig");
 
 const Allocator = std.mem.Allocator;
+const test_omlx_provider = model_provider.parse("omlx").?;
 
 /// A summary larger than this is not a summary; it only bounds memory.
 const max_summary_bytes = 8 * 1024 * 1024;
@@ -269,7 +269,7 @@ test "every summary request is announced before it is sent" {
     var counter: progress.Counter = .{ .sink = .{ .context = &told, .written_fn = Told.written, .asked_fn = Told.requestSent } };
     var scripted: ScriptedCaller = .{ .replies = &.{"summary"} };
     defer scripted.calls.deinit(std.testing.allocator);
-    var summarizer: Summarizer = .{ .caller = scripted.caller(test_providers.omlx), .cancel_flag = &cancel, .trace_ctx = .{}, .on_text = counter.textSink() };
+    var summarizer: Summarizer = .{ .caller = scripted.caller(test_omlx_provider), .cancel_flag = &cancel, .trace_ctx = .{}, .on_text = counter.textSink() };
     const summary_model = summarizer.model();
     const text = try summary_model.summarize_fn(summary_model.context, std.testing.allocator, prompt);
     defer std.testing.allocator.free(text);
@@ -282,7 +282,7 @@ test "a request after the conversation goes to its own model only, with the agen
     const prompt: summarize.Prompt = .{ .model = "anthropic/claude-opus-5.5", .system = "", .user = "u", .after_conversation = true };
     var scripted: ScriptedCaller = .{ .replies = &.{ null, "summary" } };
     defer scripted.calls.deinit(std.testing.allocator);
-    var summarizer: Summarizer = .{ .caller = scripted.caller(test_providers.omlx), .cancel_flag = &cancel, .trace_ctx = .{} };
+    var summarizer: Summarizer = .{ .caller = scripted.caller(test_omlx_provider), .cancel_flag = &cancel, .trace_ctx = .{} };
     const summary_model = summarizer.model();
     try std.testing.expectError(error.ModelFailed, summary_model.summarize_fn(summary_model.context, std.testing.allocator, prompt));
     try std.testing.expectEqual(@as(usize, 1), scripted.calls.items.len);

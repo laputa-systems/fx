@@ -22,7 +22,6 @@
 //! caller.
 
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const window = @import("window.zig");
 const summarize = @import("summarize.zig");
 const ledger = @import("ledger.zig");
@@ -35,10 +34,10 @@ const trace = @import("trace.zig");
 const model_provider = @import("../config/model_provider.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const types = @import("../shared/types.zig");
-const test_providers = @import("../shared/test_providers.zig");
 const text_utils = @import("../shared/text_utils.zig");
 
 const Allocator = std.mem.Allocator;
+const test_omlx_provider = model_provider.parse("omlx").?;
 
 pub const Size = window.Size;
 
@@ -267,7 +266,7 @@ pub fn compact(alloc: Allocator, work: Allocator, request: Request) !?Result {
             trace_ctx,
             .credential_unauthorized,
             "provider={s} credential_source={s}",
-            .{ fleet_profile.tagName(caller.provider), if (caller.credential_source) |source| fleet_profile.tagName(source) else "none" },
+            .{ caller.provider.diagnosticTag(), if (caller.credential_source) |source| types.credentialSourceTag(source) else "none" },
         );
         return error.ContextCompactionUnavailable;
     }
@@ -484,7 +483,7 @@ fn compactWithProvider(
     const block = switch (reply) {
         .block => |block| block,
         .failed => |failure| {
-            trace.failure(trace_ctx, .provider_block_failed, "model={s} reason={s} {s}; fx writes its own summary and keeps no turns", .{ caller.model, fleet_profile.tagName(failure.reason), failure.detail });
+            trace.failure(trace_ctx, .provider_block_failed, "model={s} reason={s} {s}; fx writes its own summary and keeps no turns", .{ caller.model, @tagName(failure.reason), failure.detail });
             Progress.ownSummary(request.progress, .{ .block_failed = failure.reason });
             return null;
         },
@@ -770,7 +769,7 @@ test "a compaction after an open that cut a cycle builds on the earlier checkpoi
             .context = &fake,
             .vtable = &.{ .capabilities = Fake.capabilities, .send = Fake.send },
             .model = "google/gemini-3-flash",
-            .provider = test_providers.omlx,
+            .provider = test_omlx_provider,
             .credential_source = .configured,
             .credential_account = "omlx",
         },
@@ -794,7 +793,7 @@ test "a compaction after an open that cut a cycle builds on the earlier checkpoi
             .context = &fake,
             .vtable = &.{ .capabilities = Fake.capabilities, .send = Fake.send, .compact_with_provider = Fake.writeBlock },
             .model = "openai/gpt-6.1-sol",
-            .provider = test_providers.omlx,
+            .provider = test_omlx_provider,
             .credential_source = .configured,
             .credential_account = "omlx",
             .sends_after_conversation = true,
@@ -836,7 +835,7 @@ test "fx's own summary counts the raw turns it keeps, as a resumed session count
             .context = &unused,
             .vtable = &.{ .capabilities = Refusing.capabilities, .send = Refusing.send },
             .model = "google/gemini-3-flash",
-            .provider = test_providers.omlx,
+            .provider = test_omlx_provider,
             .credential_source = .configured,
             .credential_account = "omlx",
         },
@@ -858,7 +857,7 @@ test "fx's own summary counts the raw turns it keeps, as a resumed session count
             .context = &unused,
             .vtable = &.{ .capabilities = Refusing.capabilities, .send = Refusing.send },
             .model = "google/gemini-3-flash",
-            .provider = test_providers.omlx,
+            .provider = test_omlx_provider,
             .credential_source = .configured,
             .credential_account = "omlx",
         },
@@ -904,7 +903,7 @@ test "a provider's block counts the raw turns it keeps, as fx's own summary does
             .context = &unused,
             .vtable = &.{ .capabilities = Provider.capabilities, .send = Provider.send, .compact_with_provider = Provider.writeBlock },
             .model = "openai/gpt-6.1-sol",
-            .provider = test_providers.omlx,
+            .provider = test_omlx_provider,
             .credential_source = .configured,
             .credential_account = "omlx",
             .sends_after_conversation = true,
