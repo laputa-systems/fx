@@ -2220,7 +2220,6 @@ pub const Runtime = struct {
             .deadline_ms = r.nowMs() + login_timeout_ms,
             .open_browser = open_browser,
         };
-        l.listener.localhost = s.slack_app;
         r.logins.append(r.gpa, l) catch |err| {
             l.listener.close(r.io);
             r.gpa.destroy(l);

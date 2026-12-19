@@ -12,8 +12,9 @@ pub const Identity = struct {
     }
 };
 
-/// Derives a persistable, non-secret identity. Gateway sources use the selected
-/// credential slot; provider subscriptions require a stable account ID.
+/// Derives a persistable, non-secret identity. A configured credential is
+/// identified by the connection it was resolved for, so one connection's
+/// checkpoint never matches another's; a stored key uses its slot.
 pub fn derive(
     source: types.CredentialSource,
     account_id: ?[]const u8,
@@ -28,8 +29,8 @@ pub fn derive(
         .stored_key,
         .gemini_api_key,
         .host_managed,
-        .configured,
         => hash.update("\x00slot\x00"),
+        .configured,
         .chatgpt_subscription,
         .grok_subscription,
         .google_subscription,
@@ -60,4 +61,12 @@ test "credential authority uses account identity for provider subscriptions" {
     try std.testing.expect(derive(.google_subscription, "") == null);
     try std.testing.expect(@sizeOf(Identity) == 32);
     _ = types.CredentialSource;
+}
+
+test "a configured credential's authority is its connection" {
+    const opencode_go = derive(.configured, "opencode-go").?;
+    try std.testing.expect(opencode_go.eql(derive(.configured, "opencode-go").?));
+    try std.testing.expect(!opencode_go.eql(derive(.configured, "openrouter").?));
+    try std.testing.expect(derive(.configured, null) == null);
+    try std.testing.expect(derive(.configured, "") == null);
 }

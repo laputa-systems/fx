@@ -243,7 +243,7 @@ pub fn Runtime(comptime App: type) type {
                         const id = provider_catalog.parse(slug) orelse .gateway;
                         column.provider_rows[i] = .{ .builtin = id };
                         const is_current = id.eql(active_provider) and
-                            model_provider.authorizesCredential(id, app.auth.credentialSource());
+                            model_provider.servesSource(id, app.auth.credentialSource());
                         column.annotations[i] = providerAnnotation(id, is_current, app.auth.credentialSource());
                     }
                     if (comptime @hasField(App, "provider_selection")) {

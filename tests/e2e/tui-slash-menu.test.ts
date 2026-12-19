@@ -2982,21 +2982,21 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       const afterSlash = await capture("after-slash");
       expect(visibleTranscriptTailRow(afterSlash)).toBe(60);
       expect(composerRow(afterSlash)).toBe(64);
-      await session.sendLiteralText("f");
-      await session.waitForText("/feedback", 5_000);
-      const afterSlashF = await capture("after-slash-f");
-      await session.sendLiteralText("e");
-      await session.waitForText("/feedback", 5_000);
-      const afterSlashFe = await capture("after-slash-fe");
-      await session.sendLiteralText("edback");
-      await session.waitForText("/feedback", 5_000);
-      const afterSlashFeedback = await capture("after-slash-feedback");
+      await session.sendLiteralText("t");
+      await session.waitForText("/trace", 5_000);
+      const afterSlashT = await capture("after-slash-t");
+      await session.sendLiteralText("r");
+      await session.waitForText("/trace", 5_000);
+      const afterSlashTr = await capture("after-slash-tr");
+      await session.sendLiteralText("ace");
+      await session.waitForText("/trace", 5_000);
+      const afterSlashTrace = await capture("after-slash-trace");
 
       await session.sendKeys("Escape");
       await session.waitForPane(
         (pane) =>
-          composerContains(pane, "/feedback") &&
-          !pane.includes("open the fx feedback form"),
+          composerContains(pane, "/trace") &&
+          !pane.includes("copy a private diagnostic trace as JSONL"),
         5_000,
       );
       const afterDismiss = await capture("after-dismiss");
@@ -3006,8 +3006,8 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       await session.sendLiteralText("x");
       await session.waitForPane(
         (pane) =>
-          composerContains(pane, "/feedbackx") &&
-          !pane.includes("open the fx feedback form"),
+          composerContains(pane, "/tracex") &&
+          !pane.includes("copy a private diagnostic trace as JSONL"),
         5_000,
       );
       const afterDismissEdit = await capture("after-dismiss-edit");
@@ -3021,15 +3021,15 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
 
       const openComposerRows = [
         composerRow(afterSlash),
-        composerRow(afterSlashF),
-        composerRow(afterSlashFe),
-        composerRow(afterSlashFeedback),
+        composerRow(afterSlashT),
+        composerRow(afterSlashTr),
+        composerRow(afterSlashTrace),
       ];
       const openFooterRows = [
         footerStatusRow(afterSlash),
-        footerStatusRow(afterSlashF),
-        footerStatusRow(afterSlashFe),
-        footerStatusRow(afterSlashFeedback),
+        footerStatusRow(afterSlashT),
+        footerStatusRow(afterSlashTr),
+        footerStatusRow(afterSlashTrace),
       ];
       expect(new Set(openComposerRows).size).toBe(1);
       expect(new Set(openFooterRows).size).toBe(1);
@@ -3044,9 +3044,9 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       for (const grid of [
         afterResponse,
         afterSlash,
-        afterSlashF,
-        afterSlashFe,
-        afterSlashFeedback,
+        afterSlashT,
+        afterSlashTr,
+        afterSlashTrace,
         afterDismiss,
         afterDismissEdit,
         afterClear,
@@ -3057,9 +3057,9 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       const historyLabels = [
         "after-response",
         "after-slash",
-        "after-slash-f",
-        "after-slash-fe",
-        "after-slash-feedback",
+        "after-slash-t",
+        "after-slash-tr",
+        "after-slash-trace",
         "after-dismiss",
         "after-dismiss-edit",
         "after-clear",

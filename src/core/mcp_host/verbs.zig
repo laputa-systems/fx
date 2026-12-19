@@ -19,7 +19,6 @@ const secret = @import("../auth/secret.zig");
 const auth_oauth = @import("../auth/oauth.zig");
 const oauth_transport = @import("../auth/oauth_transport.zig");
 const pending_revocation = @import("../auth/pending_revocation.zig");
-const slack = @import("slack.zig");
 const login_words = @import("login_words.zig");
 const status_words = @import("status_words.zig");
 const menu = @import("menu.zig");
@@ -188,11 +187,8 @@ pub fn parse(arena: Allocator, surface: Surface, args: []const []const u8) Alloc
                 if (pair_flag == .header) return usage(arena, verb, "--header is for HTTP servers; use --env for a command.", .{});
                 return .{ .command = .{ .add = .{ .name = name, .file = file, .entry = .{ .stdio = .{ .command = command[0], .args = command[1..], .env = pairs.items } } } } };
             }
-            // fx knows Slack's address, as `add slack` did before.
-            const url = if (n.len == 1 and std.mem.eql(u8, name, "slack")) slack.server_url else url: {
-                if (n.len != 2) return usage(arena, verb, "{s} add needs a URL, or -- and a command.", .{p});
-                break :url n[1];
-            };
+            if (n.len != 2) return usage(arena, verb, "{s} add needs a URL, or -- and a command.", .{p});
+            const url = n[1];
             if (!std.mem.startsWith(u8, url, "https://") and !std.mem.startsWith(u8, url, "http://"))
                 return usage(arena, verb, "'{s}' isn't a URL. A stdio server's command goes after --.", .{url});
             if (pair_flag == .env) return usage(arena, verb, "--env is for stdio servers; use --header for HTTP.", .{});
@@ -342,7 +338,6 @@ const overview = [_][2][]const u8{
     .{ "show NAME", "connect to NAME: status, version, tools" },
     .{ "add NAME URL", "add an HTTP server" },
     .{ "add NAME -- CMD [ARGS...]", "add a stdio server" },
-    .{ "add slack", "add Slack's server" },
     .{ "remove NAME", "remove a server and its login" },
     .{ "login NAME", "sign in to an HTTP server" },
     .{ "logout NAME", "sign out and delete the login" },
@@ -371,12 +366,11 @@ pub fn writeUsage(w: *Writer, surface: Surface, verb: ?Verb) Writer.Error!void {
         .add => try fmt_rt.print(w,
             \\usage: {s} add [--global | --project] [--no-login] [--header K=V]... NAME URL
             \\       {s} add [--global | --project] [--env K=V]... NAME -- COMMAND [ARGS...]
-            \\       {s} add [--global | --project] [--no-login] slack
             \\  --global    write mcp.json in the fx profile (~/.fx, or $FX_HOME), the default
             \\  --project   write ./.mcp.json
             \\  --no-login  don't sign in to an HTTP server that needs a login
             \\
-        , .{ p, p, p }),
+        , .{ p, p }),
         .remove => try fmt_rt.print(w, "usage: {s} remove [--global | --project] NAME\n", .{p}),
         .login => try fmt_rt.print(w, "usage: {s} login [--no-browser] NAME\n  --no-browser  print the address instead of opening it\n", .{p}),
         .logout => try fmt_rt.print(w, "usage: {s} logout NAME\n", .{p}),
@@ -1777,11 +1771,6 @@ test "parse reads every verb, with flags before --" {
     // An HTTP server is signed in to when it needs a login, unless --no-login.
     try testing.expect(http.login);
     try testing.expect(!(try parseCli(a, &.{ "add", "--no-login", "web", "https://w/mcp" })).command.add.login);
-    try testing.expect(!(try parse(a, .shell, &.{ "add", "slack", "--no-login" })).command.add.login);
-
-    // Slack needs no URL; any other server does.
-    try testing.expectEqualStrings("https://mcp.slack.com/mcp", (try parseCli(a, &.{ "add", "slack" })).command.add.entry.http.url);
-    try testing.expectEqualStrings("https://slack.example/mcp", (try parseCli(a, &.{ "add", "slack", "https://slack.example/mcp" })).command.add.entry.http.url);
 
     const stdio = (try parseCli(a, &.{ "add", "--env", "A=1=2", "local", "--", "node", "server.js", "--help", "-h" })).command.add;
     try testing.expectEqual(config_file.File.profile, stdio.file);

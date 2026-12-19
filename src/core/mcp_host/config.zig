@@ -9,7 +9,6 @@ const command_lex = @import("../shell_command/command_lex.zig");
 const credentials = @import("credentials.zig");
 const mcp = @import("../../mcp/mcp.zig");
 const mcp_contract = @import("../mcp/mcp_contract.zig");
-const slack = @import("slack.zig");
 const saved_tool_names = @import("saved_tool_names.zig");
 const share_key = @import("share_key.zig");
 const text_utils = @import("../shared/text_utils.zig");
@@ -51,8 +50,6 @@ pub const Server = struct {
     /// What a stdio server runs, to show what is trusted.
     command: ?[]const u8,
     callback_port: ?u16,
-    /// Signs in as fx's Slack app, whose redirect says `localhost`.
-    slack_app: bool = false,
     held: ?Held = null,
     /// An editor's server whose tools go to the model every turn (ACP
     /// `_meta.fx.alwaysLoaded`).
@@ -200,23 +197,6 @@ pub fn resolve(
                 };
             }
         }
-        // Slack registers no clients: without an app of the user's own, fx's
-        // Slack app signs in.
-        if (auth.client_id == null and slack.isSlack(s.url)) auth.client_id = slack.client_id;
-        // Only Slack's own server signs in as fx's app, with the redirect
-        // and scopes the app has: another server that names fx's app signs
-        // in on its own, with a redirect Slack refuses.
-        const fx_slack_app = if (auth.client_id) |id| std.mem.eql(u8, id, slack.client_id) else false;
-        s.slack_app = fx_slack_app and slack.appServer(s.url);
-        if (s.slack_app) {
-            if (s.callback_port == null) s.callback_port = slack.callback_port;
-            if (auth.scopes == null) auth.scopes = slack.scopes;
-            // Slack's tokens are for its origin with a trailing slash; the engine
-            // takes it only if it is the server's own.
-            if (auth.resource == null) if (s.url) |url| {
-                auth.resource = try fmt_rt.allocPrint(arena, "{s}/", .{origin(url)});
-            };
-        }
         if (s.url != null and auth.client_metadata_url == null) auth.client_metadata_url = fx_client_metadata_url;
         // Where fx keeps logins, it decides each refresh.
         if (s.url != null) auth.refresh_via_host = true;
@@ -263,15 +243,6 @@ fn reuse(arena: Allocator, value: ?[]const u8, old: ?[]const u8) Allocator.Error
     const v = value orelse return null;
     if (old) |o| if (std.mem.eql(u8, o, v)) return o;
     return try arena.dupe(u8, v);
-}
-
-/// `url`'s scheme and authority, such as `https://mcp.slack.com`. Text before a
-/// `://` that is not a URI scheme gives no cut, so `url` is returned whole.
-fn origin(url: []const u8) []const u8 {
-    const scheme_end = std.mem.find(u8, url, "://") orelse return url;
-    if (!text_utils.isUriScheme(url[0..scheme_end])) return url;
-    const authority = scheme_end + "://".len;
-    return url[0 .. std.mem.findScalarPos(u8, url, authority, '/') orelse url.len];
 }
 
 fn heldFor(c: *const McpServerConfig) ?Held {
@@ -481,42 +452,6 @@ test "a server's saved tool names are keyed by its launch config and the folder 
     try testing.expect(!std.mem.eql(u8, &here.servers[6].list_key.?, &here.servers[3].list_key.?));
 }
 
-test "Slack signs in as fx's Slack app on port 3118 with the app's scopes, unless the config names its own app or port; no other server does" {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    var inherited: std.process.Environ.Map = .init(testing.allocator);
-    defer inherited.deinit();
-    const configs = [_]McpServerConfig{
-        .{ .name = "slack", .transport = .http, .url = "https://mcp.slack.com/mcp" },
-        .{ .name = "mine", .transport = .http, .url = "https://mcp.slack.com/mcp", .auth = .{ .client_id = @constCast("my-app") } },
-        .{ .name = "linear", .transport = .http, .url = "https://mcp.linear.app/mcp" },
-        .{ .name = "posing", .transport = .http, .url = "https://mcp.example.com/mcp", .auth = .{ .client_id = @constCast(slack.client_id) } },
-        .{ .name = "ported", .transport = .http, .url = "https://mcp.slack.com/mcp", .auth = .{ .callback_port = 4242 } },
-    };
-    const r = try resolve(arena_state.allocator(), &configs, &inherited, "/Users/example/repo", "/Users/example");
-    try testing.expectEqualStrings(slack.client_id, r.engine[0].auth.client_id.?);
-    try testing.expect(r.servers[0].slack_app);
-    try testing.expectEqual(@as(?u16, 3118), r.servers[0].callback_port);
-    try testing.expectEqualStrings(slack.scopes, r.engine[0].auth.scopes.?);
-    try testing.expectEqualStrings("https://mcp.slack.com/", r.engine[0].auth.resource.?);
-    try testing.expectEqualStrings("my-app", r.engine[1].auth.client_id.?);
-    try testing.expect(!r.servers[1].slack_app);
-    try testing.expect(r.servers[1].callback_port == null);
-    try testing.expect(r.engine[1].auth.scopes == null);
-    try testing.expect(r.engine[1].auth.resource == null);
-    try testing.expect(r.engine[2].auth.client_id == null);
-    try testing.expect(!r.servers[2].slack_app);
-    // Naming fx's Slack app doesn't make a server Slack: it signs in on its own.
-    try testing.expectEqualStrings(slack.client_id, r.engine[3].auth.client_id.?);
-    try testing.expect(!r.servers[3].slack_app);
-    try testing.expect(r.servers[3].callback_port == null);
-    try testing.expect(r.engine[3].auth.scopes == null);
-    try testing.expect(r.engine[3].auth.resource == null);
-    // A port the config names wins.
-    try testing.expect(r.servers[4].slack_app);
-    try testing.expectEqual(@as(?u16, 4242), r.servers[4].callback_port);
-}
-
 test "an HTTP server signs in with fx's client ID metadata document unless its config names one; a stdio server gets none" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -641,11 +576,6 @@ test "oauth.scopes reach the sign-in space-separated, and without them the serve
     const r = try resolve(arena_state.allocator(), &configs, &inherited, "/Users/example/repo", "/Users/example");
     try testing.expectEqualStrings("custom.scope other.scope", r.engine[0].auth.scopes.?);
     try testing.expectEqual(@as(?[]const u8, null), r.engine[1].auth.scopes);
-}
-
-test "origin cuts the authority only after a URI scheme, and a non-scheme :// gives no cut" {
-    try testing.expectEqualStrings("https://mcp.slack.com", origin("https://mcp.slack.com/mcp"));
-    try testing.expectEqualStrings("user:SECRET://ss@example.com/v1", origin("user:SECRET://ss@example.com/v1"));
 }
 
 test "a variable a header can't carry holds its server back, named, and never reaches a request" {

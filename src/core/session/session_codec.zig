@@ -1922,7 +1922,7 @@ fn validateStateWithPermissionMigration(
             return error.InvalidDurableField;
         }
         if (checkpoint.authority.credential_source) |source| {
-            if (!model_provider.authorizesCredential(checkpoint.authority.provider, source)) {
+            if (!model_provider.servesSource(checkpoint.authority.provider, source)) {
                 return error.InvalidDurableField;
             }
         }

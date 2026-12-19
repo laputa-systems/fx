@@ -232,7 +232,9 @@ test "a host that manages provider routes manages every route but Gateway" {
     try std.testing.expect(!hostManagesRoute(.gateway, false));
 }
 
-pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSource) bool {
+/// Whether a route supports this credential class. This does not authorize
+/// a particular connection's credential.
+pub fn servesSource(provider: ProviderId, source: ?types.CredentialSource) bool {
     const selected = source orelse return false;
     return switch (provider) {
         .gateway => selected == .ai_gateway_api_key,
@@ -241,11 +243,29 @@ pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSourc
     };
 }
 
-test "a configured provider authorizes only its own credential origin" {
-    const configured = parse("opencode-go").?;
-    try std.testing.expect(authorizesCredential(configured, .configured));
-    try std.testing.expect(!authorizesCredential(configured, .host_managed));
-    try std.testing.expect(!authorizesCredential(configured, null));
+/// Configured credentials carry the name resolved by the credential owner.
+/// Gateway still takes only its explicit API-key source.
+pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSource, account_id: ?[]const u8) bool {
+    if (!servesSource(provider, source)) return false;
+    if (provider != .configured) return true;
+    const connection = account_id orelse return false;
+    return std.mem.eql(u8, connection, provider.label());
+}
+
+test "configured credential authority matches exactly one connection" {
+    const local = parse("omlx").?;
+    const remote = parse("openrouter").?;
+    try std.testing.expect(servesSource(local, .configured));
+    try std.testing.expect(servesSource(remote, .configured));
+    try std.testing.expect(authorizesCredential(local, .configured, "omlx"));
+    try std.testing.expect(authorizesCredential(remote, .configured, "openrouter"));
+    try std.testing.expect(!authorizesCredential(remote, .configured, "omlx"));
+    try std.testing.expect(!authorizesCredential(local, .configured, "openrouter"));
+    try std.testing.expect(!authorizesCredential(local, .configured, "OMLX"));
+    try std.testing.expect(!authorizesCredential(local, .configured, null));
+    try std.testing.expect(!authorizesCredential(local, .configured, ""));
+    try std.testing.expect(!authorizesCredential(local, .host_managed, "omlx"));
+    try std.testing.expect(!authorizesCredential(local, null, "omlx"));
 }
 
 test "configured provider identity serializes its binding and rejects rebinding" {
@@ -269,8 +289,8 @@ test "configured provider identity serializes its binding and rejects rebinding"
     defer empty.deinit(alloc);
     try std.testing.expectError(error.ConfiguredProviderRemoved, bound.bind(empty));
     try std.testing.expectError(error.UnknownConfiguredProvider, unbound.bind(empty));
-    try std.testing.expect(!authorizesCredential(.gateway, .configured));
-    try std.testing.expect(!authorizesCredential(bound, .host_managed));
+    try std.testing.expect(!authorizesCredential(.gateway, .configured, null));
+    try std.testing.expect(!authorizesCredential(bound, .host_managed, null));
 }
 
 test "provider equality compares names and name keys stay name-only" {
@@ -312,7 +332,7 @@ test "fleet profile binds only approved configured connections and refuses saved
         const saved = try parse_saved(.{ .string = id });
         const bound = try saved.bind(registry);
         try std.testing.expectEqualStrings(id, bound.label());
-        try std.testing.expect(authorizesCredential(bound, .configured));
+        try std.testing.expect(authorizesCredential(bound, .configured, id));
     }
     const hex_binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const gateway = try parse_saved(.{ .string = "gateway" });
@@ -330,13 +350,13 @@ test "fleet profile binds only approved configured connections and refuses saved
         try std.testing.expectEqualStrings(id, parsed.value.label());
         try std.testing.expectError(error.ConfiguredProviderRemoved, parsed.value.bind(registry));
     }
-    try std.testing.expect(authorizesCredential(.gateway, .ai_gateway_api_key));
-    try std.testing.expect(!authorizesCredential(.gateway, .fx_login));
-    try std.testing.expect(!authorizesCredential(.gateway, .configured));
-    try std.testing.expect(!authorizesCredential(.gateway, null));
-    try std.testing.expect(!authorizesCredential(.codex, .chatgpt_subscription));
-    try std.testing.expect(!authorizesCredential(.grok, .grok_subscription));
-    try std.testing.expect(!authorizesCredential(.google, .gemini_api_key));
+    try std.testing.expect(authorizesCredential(.gateway, .ai_gateway_api_key, null));
+    try std.testing.expect(!authorizesCredential(.gateway, .fx_login, null));
+    try std.testing.expect(!authorizesCredential(.gateway, .configured, null));
+    try std.testing.expect(!authorizesCredential(.gateway, null, null));
+    try std.testing.expect(!authorizesCredential(.codex, .chatgpt_subscription, null));
+    try std.testing.expect(!authorizesCredential(.grok, .grok_subscription, null));
+    try std.testing.expect(!authorizesCredential(.google, .gemini_api_key, null));
     const configured = parse("openrouter").?;
-    try std.testing.expect(!authorizesCredential(configured, .host_managed));
+    try std.testing.expect(!authorizesCredential(configured, .host_managed, null));
 }

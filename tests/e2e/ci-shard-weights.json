@@ -1,5 +1,4 @@
 [
-  { "file": "slack-install.test.ts", "weight": 9 },
   { "file": "auto-mode-reliability.test.ts", "weight": 28 },
   { "file": "review-model-override.test.ts", "weight": 2 },
   { "file": "acp.test.ts", "weight": 387 },

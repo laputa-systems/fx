@@ -6291,7 +6291,7 @@ test "session recovery and fork text draw escapes in session ids as text" {
 test "core doctor snapshot text and json stay stable" {
     const checks = [_]doctor_runtime.Check{
         .{ .name = .auth, .status = .ok, .detail = @constCast("the connection's credential is configured") },
-        .{ .name = .gh, .status = .warn, .detail = @constCast("GitHub CLI not found in PATH"), .fix = "install gh from https://cli.github.com" },
+        .{ .name = .git, .status = .warn, .detail = @constCast("git not found in PATH"), .fix = "install git" },
     };
     const snapshot = DoctorSnapshot{
         .version = "0.0.16",
@@ -6318,8 +6318,8 @@ test "core doctor snapshot text and json stay stable" {
             "  \u{2713} auth       the connection's credential is configured\n" ++
             "\n" ++
             "Git\n" ++
-            "  ! gh         GitHub CLI not found in PATH\n" ++
-            "               fix: install gh from https://cli.github.com\n" ++
+            "  ! git        git not found in PATH\n" ++
+            "               fix: install git\n" ++
             "\n" ++
             "1 ok \u{00b7} 1 warning \u{00b7} 0 failures\n",
         text,
@@ -6329,12 +6329,12 @@ test "core doctor snapshot text and json stay stable" {
     defer std.testing.allocator.free(colored);
     try std.testing.expect(std.mem.find(u8, colored, "\x1b[1mfx doctor\x1b[0m") != null);
     try std.testing.expect(std.mem.find(u8, colored, "  \x1b[32m\u{2713}\x1b[0m \x1b[2mauth\x1b[0m       the connection's credential is configured\n") != null);
-    try std.testing.expect(std.mem.find(u8, colored, "  \x1b[33m!\x1b[0m \x1b[2mgh\x1b[0m         GitHub CLI not found in PATH\n") != null);
+    try std.testing.expect(std.mem.find(u8, colored, "  \x1b[33m!\x1b[0m \x1b[2mgit\x1b[0m        git not found in PATH\n") != null);
 
     const json = try snapshot.renderJson(std.testing.allocator);
     defer std.testing.allocator.free(json);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"doctor\",\"ok_count\":1,\"warn_count\":1,\"fail_count\":0,\"version\":\"0.0.16\",\"workspace\":\"/tmp/fx\",\"model\":\"alpha\",\"auth\":\"configured provider\",\"auth_refreshable\":false,\"permission_mode\":\"ask\",\"agent_step_limit\":24,\"areas\":[\"install\",\"config\",\"auth\",\"mcp\",\"sessions\",\"git\",\"skills\",\"themes\"],\"checks\":[{\"name\":\"auth\",\"area\":\"auth\",\"status\":\"ok\",\"detail\":\"the connection's credential is configured\"},{\"name\":\"gh\",\"area\":\"git\",\"status\":\"warn\",\"detail\":\"GitHub CLI not found in PATH\",\"fix\":\"install gh from https://cli.github.com\"}]}",
+        "{\"kind\":\"doctor\",\"ok_count\":1,\"warn_count\":1,\"fail_count\":0,\"version\":\"0.0.16\",\"workspace\":\"/tmp/fx\",\"model\":\"alpha\",\"auth\":\"configured provider\",\"auth_refreshable\":false,\"permission_mode\":\"ask\",\"agent_step_limit\":24,\"areas\":[\"install\",\"config\",\"auth\",\"mcp\",\"sessions\",\"git\",\"skills\",\"themes\"],\"checks\":[{\"name\":\"auth\",\"area\":\"auth\",\"status\":\"ok\",\"detail\":\"the connection's credential is configured\"},{\"name\":\"git\",\"area\":\"git\",\"status\":\"warn\",\"detail\":\"git not found in PATH\",\"fix\":\"install git\"}]}",
         json,
     );
 }
@@ -6343,7 +6343,6 @@ test "doctor shows each check under its area's heading, in the areas' order" {
     const checks = [_]doctor_runtime.Check{
         .{ .name = .themes, .status = .warn, .detail = "theme t", .fix = "f" },
         .{ .name = .skills, .status = .warn, .detail = "skill s", .fix = "f" },
-        .{ .name = .gh, .status = .ok, .detail = "gh g" },
         .{ .name = .git, .status = .ok, .detail = "git g" },
         .{ .name = .session, .status = .warn, .detail = "session s", .fix = "f" },
         .{ .name = .mcp, .status = .ok, .detail = "mcp m" },
@@ -6361,7 +6360,7 @@ test "doctor shows each check under its area's heading, in the areas' order" {
             "\nAuth and model\n  \u{2713} model      model m\n" ++
             "\nMCP servers\n  \u{2713} mcp        mcp m\n" ++
             "\nSessions\n  ! session    session s\n               fix: f\n" ++
-            "\nGit\n  \u{2713} gh         gh g\n  \u{2713} git        git g\n" ++
+            "\nGit\n  \u{2713} git        git g\n" ++
             "\nSkills\n  ! skills     skill s\n               fix: f\n" ++
             "\nThemes\n  ! themes     theme t\n               fix: f\n",
         body,
@@ -6586,43 +6585,6 @@ test "workspace text snapshot terminal-encodes paths" {
     try std.testing.expect(std.mem.findScalar(u8, output, 0x1b) == null);
     try std.testing.expect(std.mem.findScalar(u8, output, '\r') == null);
 }
-
-pub const SlackSnapshot = struct {
-    action: []const u8,
-    installed: bool,
-    app_id: ?[]const u8,
-    team_id: ?[]const u8,
-    bot_user_id: ?[]const u8,
-    expires_at_ms: ?i64,
-    refresh_expires_at_ms: ?i64,
-
-    pub fn render(self: SlackSnapshot, alloc: Allocator, format: OutputFormat) ![]u8 {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        if (format == .json) {
-            try text_utils.writeJsonCompact(self, &out.writer);
-        } else if (!self.installed) {
-            try out.writer.writeAll("No local Slack bot installation. Run fx slack install.\n");
-        } else {
-            try out.writer.writeAll(if (std.mem.eql(u8, self.action, "install"))
-                "fx is now installed in your Slack workspace.\n"
-            else
-                "Your fx Slack bot credentials are saved on this computer.\n");
-            if (self.expires_at_ms) |expiry| {
-                if (local_time.local(expiry)) |reading| {
-                    var date_buf: [24]u8 = undefined;
-                    try out.writer.print("Access expires on {s} at ", .{formatDate(&date_buf, &reading)});
-                    try writeClock(&out.writer, &reading);
-                    try out.writer.writeAll(".\n");
-                } else {
-                    try out.writer.writeAll("Access expiration time is unavailable.\n");
-                }
-                try out.writer.writeAll("Run fx slack refresh to renew locally.\n");
-            }
-        }
-        return out.toOwnedSlice();
-    }
-};
 
 test "hook list renders text and JSON from one snapshot" {
     const alloc = std.testing.allocator;
@@ -7024,34 +6986,6 @@ test "hook log with no run says so, names the log, and counts lines it could not
     const broken_text = try broken.render(alloc, .text);
     defer alloc.free(broken_text);
     try std.testing.expectEqualStrings("No hook has run yet.\nLog: /home/visitor/.fx/logs/hooks.jsonl\n2 lines could not be read.\n", broken_text);
-}
-
-test "slack text reads the access expiry in the local zone" {
-    const alloc = std.testing.allocator;
-    var snapshot: SlackSnapshot = .{
-        .action = "status",
-        .installed = true,
-        .app_id = null,
-        .team_id = null,
-        .bot_user_id = null,
-        // 2026-10-15 00:00 UTC.
-        .expires_at_ms = 20741 * std.time.ms_per_day,
-        .refresh_expires_at_ms = null,
-    };
-    const utc_text = try snapshot.render(alloc, .text);
-    defer alloc.free(utc_text);
-    try std.testing.expect(std.mem.find(u8, utc_text, "Access expires on Oct 15, 2026 at 00:00 UTC.\n") != null);
-
-    local_time.test_zone = .{ .offset_s = -7 * std.time.s_per_hour, .name = "PDT" };
-    defer local_time.test_zone = .utc;
-    const local_text = try snapshot.render(alloc, .text);
-    defer alloc.free(local_text);
-    try std.testing.expect(std.mem.find(u8, local_text, "Access expires on Oct 14, 2026 at 17:00 PDT.\n") != null);
-
-    snapshot.expires_at_ms = -1;
-    const unknown_text = try snapshot.render(alloc, .text);
-    defer alloc.free(unknown_text);
-    try std.testing.expect(std.mem.find(u8, unknown_text, "Access expiration time is unavailable.\n") != null);
 }
 
 pub const plain_build_label_bytes: usize = 96;

@@ -238,9 +238,6 @@ function startAuthFixtureOnce(
     omitScopes?: boolean;
     /** The metadata's token endpoint, in place of its own. */
     tokenEndpoint?: string;
-    slackBridgeClientId?: string;
-    /** fx's Slack app signs in with `http://localhost:<port>/callback`, as fx does now, not fx.sh's redirect. */
-    slackLocalhostRedirect?: boolean;
     /** Answer every refresh with this status and body, such as Slack's HTTP-200 `ok:false`. A string body is the raw JSON text. */
     refreshAnswer?: { status: number; body: unknown };
     challengeScope?: string;
@@ -307,7 +304,7 @@ function startAuthFixtureOnce(
   } = {},
 ) {
   const resourcePath = "/mcp";
-  const metadataResourcePath = (options.resourceAtOrigin ?? Boolean(options.slackBridgeClientId)) ? "" : resourcePath;
+  const metadataResourcePath = options.resourceAtOrigin ? "" : resourcePath;
   const requests: Array<{
     method: string;
     path: string;
@@ -391,15 +388,6 @@ function startAuthFixtureOnce(
         serverHold = null;
         hold.arrived();
         await hold.released;
-      }
-
-      if (url.pathname === "/api/slack/install/config" && options.slackBridgeClientId) {
-        expect(url.searchParams.get("flow")).toBe("auth");
-        return Response.json({
-          client_id: options.slackBridgeClientId,
-          redirect_uri: "https://fx.sh/api/slack/oauth/callback",
-          user_scopes: ["tools.read"],
-        });
       }
 
       if (protectedRoute && down) return new Response("", { status: request.headers.get("mcp-session-id") ? 404 : 503 });
@@ -598,13 +586,6 @@ function startAuthFixtureOnce(
           if (!await waitForFile(options.codeBarrierReleasePath, 10_000, stopBarrierWaits.signal).catch(() => false)) {
             return Response.json({ error: "code barrier timed out" }, { status: 504 });
           }
-        }
-        // Only a server playing Slack's bridge gets fx.sh's redirect; another
-        // server that names fx's Slack app signs in on its own.
-        if (options.slackBridgeClientId && form.get("client_id") === FX_SLACK_CLIENT_ID) {
-          if (options.slackLocalhostRedirect) expect(form.get("redirect_uri")).toMatch(/^http:\/\/localhost:\d+\/callback$/);
-          else expect(form.get("redirect_uri")).toBe("https://fx.sh/api/slack/oauth/callback");
-          expect(form.get("client_secret")).toBeNull();
         }
         if (options.rejectCodeExchange) return Response.json({ error: "invalid_grant" }, { status: 400 });
         if (options.codeExchangeAnswer) return configured(options.codeExchangeAnswer);
@@ -4213,58 +4194,6 @@ describe("MCP login", () => {
     expect(status.error).toContain("couldn't be renewed");
     expect(auth.refreshes).toBe(1);
     expect(readFileSync(store, "utf8")).toContain(REFRESH_INITIAL);
-  }, 60_000);
-
-  // Slack refreshes a PKCE app's tokens without its secret only for a
-  // localhost redirect, so fx's Slack app signs in with one.
-  test("Slack signs in as fx's Slack app at Slack's own page, with a localhost redirect on its port and the app's scopes, and refreshes without a secret", async () => {
-    upstream = startModernMcpHttpFixture("json");
-    // Slack's 401 names one of its own scopes; the login asks for it with
-    // the app's, so it adds nothing here.
-    auth = startAuthFixture(upstream.url, { slackBridgeClientId: FX_SLACK_CLIENT_ID, slackLocalhostRedirect: true, challengeScope: "chat:write" });
-    const root = createRoot(auth, true, "http", auth.url, true, FX_SLACK_CLIENT_ID);
-    // fx's Slack app with no scopes of the config's own, on a free port.
-    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    const port = probe.port;
-    probe.stop(true);
-    const profilePath = join(root.home, ".fx", "mcp.json");
-    const profile = JSON.parse(readFileSync(profilePath, "utf8"));
-    profile.mcp.fixture.oauth = { client_id: FX_SLACK_CLIENT_ID, callback_port: port };
-    writeFileSync(profilePath, JSON.stringify(profile));
-    const standIn = new URL(auth.url).origin;
-    const env = { ...v2Env(root), FX_TEST_SLACK_ORIGIN: standIn };
-    const login = await runFx(["mcp", "login", "fixture"], { cwd: root.workspace, env, timeoutMs: 20_000 });
-    expect(login.stderr).toBe("");
-    expectExit0(login);
-    expect(login.stdout).toContain("Signed in to fixture.");
-    // The browser goes to Slack's own page; nothing asks fx.sh.
-    const opened = new URL(readFileSync(root.openLog, "utf8").trim());
-    expect(opened.origin).toBe(standIn);
-    expect(opened.pathname).toBe("/authorize");
-    expect(opened.searchParams.get("client_id")).toBe(FX_SLACK_CLIENT_ID);
-    expect(opened.searchParams.get("redirect_uri")).toBe(`http://localhost:${port}/callback`);
-    // fx adds offline_access when the authorization server lists it, as
-    // the stand-in does; Slack doesn't list it.
-    expect(opened.searchParams.get("scope")!.split(" ").filter((x) => x !== "offline_access").sort()).toEqual([
-      "channels:history", "channels:read", "channels:write", "chat:write", "emoji:read", "files:write",
-      "groups:history", "groups:read", "im:history", "im:read", "mpim:history", "mpim:read",
-      "search:read.im", "search:read.mpim", "search:read.private", "search:read.public", "search:read.users", "users:read",
-    ]);
-    expect(auth.requests.some((r) => r.path.startsWith("/api/slack/"))).toBe(false);
-    expect(auth.tokenExchanges).toBe(1);
-    // Its token runs out: the refresh goes without a secret, and the server is ready.
-    const storePath = join(root.home, ".fx", "mcp-credentials", "credentials-v3.json");
-    const store = JSON.parse(readFileSync(storePath, "utf8"));
-    const credential = JSON.parse(store.servers[0].credential);
-    expect(credential.client_secret).toBeNull();
-    store.servers[0].credential = JSON.stringify({ ...credential, expires_at_ms: 0 });
-    writeFileSync(storePath, JSON.stringify(store), { mode: 0o600 });
-    const show = await runFx(["mcp", "show", "fixture", "--json"], { cwd: root.workspace, env, timeoutMs: 20_000 });
-    expect(show.stderr).toBe("");
-    expect(JSON.parse(show.stdout).status).toBe("ready");
-    expect(auth.refreshes).toBe(1);
-    const refresh = auth.requests.find((r) => r.path === "/token" && new URLSearchParams(r.body).get("grant_type") === "refresh_token");
-    expect(new URLSearchParams(refresh!.body).get("client_secret")).toBeNull();
   }, 60_000);
 
   test("a sign-in whose fixed callback port is taken says so, and sends nothing", async () => {

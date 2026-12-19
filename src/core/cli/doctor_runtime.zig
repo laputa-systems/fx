@@ -68,7 +68,6 @@ pub const CheckName = enum {
     session,
     sessions,
     git,
-    gh,
     skills,
     themes,
 
@@ -79,7 +78,7 @@ pub const CheckName = enum {
             .auth, .provider, .model => .auth,
             .mcp_config, .mcp => .mcp,
             .state, .session, .sessions => .sessions,
-            .git, .gh => .git,
+            .git => .git,
             .skills => .skills,
             .themes => .themes,
         };
@@ -117,8 +116,6 @@ pub const Snapshot = struct {
     permission_mode: types.PermissionMode,
     agent_step_limit: usize,
     checks: []Check,
-    /// The workspace is in a git repository, where fx pr and fx issue work.
-    in_git_repository: bool = false,
 
     pub fn deinit(self: *Snapshot, alloc: Allocator) void {
         alloc.free(self.workspace_root);
@@ -267,7 +264,7 @@ pub fn collect(
 /// the names two mods define, for the areas in `options.areas`.
 fn appendWorkspaceChecks(snapshot: *Snapshot, checks: *std.ArrayList(Check), alloc: Allocator, home_fx_dir: ?[]const u8, options: CollectOptions) !void {
     const areas = options.areas;
-    if (areas.contains(.git)) snapshot.in_git_repository = try appendGitCheck(checks, alloc, snapshot.workspace_root);
+    if (areas.contains(.git)) try appendGitCheck(checks, alloc, snapshot.workspace_root);
     if (areas.contains(.skills)) try appendSkillChecks(checks, alloc, snapshot.workspace_root, options.skill_root_policy);
     try appendModAssetChecks(checks, alloc, home_fx_dir, areas);
 }
@@ -820,11 +817,10 @@ fn appendSessionsCountCheck(
     try appendCheckOwned(checks, alloc, .sessions, .ok, detail);
 }
 
-/// Returns whether the workspace is in a git repository.
-fn appendGitCheck(checks: *std.ArrayList(Check), alloc: Allocator, workspace_root: []const u8) !bool {
+fn appendGitCheck(checks: *std.ArrayList(Check), alloc: Allocator, workspace_root: []const u8) !void {
     if (!try inGitRepository(alloc, workspace_root)) {
-        try checks.append(alloc, .{ .name = .git, .status = .warn, .detail = "this folder is not in a git repository; fx pr and fx issue need one", .fix = "run git init here, or run fx in a repository" });
-        return false;
+        try checks.append(alloc, .{ .name = .git, .status = .warn, .detail = "this folder is not in a git repository", .fix = "run git init here, or run fx in a repository" });
+        return;
     }
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -832,7 +828,7 @@ fn appendGitCheck(checks: *std.ArrayList(Check), alloc: Allocator, workspace_roo
         .ready => try appendCheck(checks, alloc, .git, .ok, "git is installed and this folder is in a repository"),
         .refused => |reason| {
             const text: struct { []const u8, []const u8 } = switch (reason) {
-                .git_missing => .{ "git was not found where fx looks for it, such as /usr/bin/git; fx pr and fx issue need it", "install git" },
+                .git_missing => .{ "git was not found where fx looks for it, such as /usr/bin/git", "install git" },
                 .git_version_unknown => .{ "fx could not read the version of git", "git --version" },
                 .git_too_old => .{ "git is too old for fx", "update git" },
                 .repo_config_unavailable => .{ "fx could not read this repository's git config", "git config --list --show-origin" },
@@ -846,7 +842,6 @@ fn appendGitCheck(checks: *std.ArrayList(Check), alloc: Allocator, workspace_roo
             try checks.append(alloc, .{ .name = .git, .status = .warn, .detail = text[0], .fix = text[1] });
         },
     }
-    return true;
 }
 
 /// Whether `workspace_root` or a folder above it has a `.git` file or folder.

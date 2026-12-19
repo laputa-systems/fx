@@ -1,7 +1,7 @@
 // Spec-to-code driver for tests/tla/cli_hangup/CliHangup.tla (design-a.cfg).
 //
 // Runs TLC to dump the reachable state graph of design-a.cfg, drives real
-// CLI commands (`fx ask`, `fx replay`, `fx status`, `fx login`, `fx teams`, `fx slack install`)
+// CLI commands (`fx ask`, `fx replay`, `fx status`, `fx login`, `fx teams`)
 // through non-controlling PTYs (`os.setsid()` without TIOCSCTTY so SIGHUP is
 // not delivered) and fake servers, and checks that every state key in TLC's
 // graph is either observed by a run or explicitly listed in UNREACHED_STATES.
@@ -524,85 +524,6 @@ describe.skipIf(!PYTHON)("CliHangup spec-to-code driver", () => {
       }
     }
 
-    // 3c. Open -> hung_up stdin_prompt (catch=false) via fx slack install: the
-    // browser wait ends quietly (FXC-2568). Its progress lines reach stderr, a file
-    // here, before the wait, so the driver reads the needle from that file, and this
-    // case pins only the exit; slack-install.test.ts pins the lines.
-    {
-      const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-wfd-slack-")));
-      const home = join(root, "home");
-      mkdirSync(join(home, ".fx"), { recursive: true });
-      const slackConfig = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        fetch(request) {
-          if (new URL(request.url).pathname !== "/api/slack/install/config") return new Response("Not found", { status: 404 });
-          return Response.json({ client_id: "123.456", app_id: "AFX", team_id: "TVERCEL", scope: "app_mentions:read", redirect_uri: "https://fx.sh/api/slack/oauth/callback" });
-        },
-      });
-      try {
-        mark({ termState: "open", phase: "stdin_prompt", errKind: "none", errOnOpenTerm: false, hasCatch: false, outcome: "running", msgPrinted: "none" });
-        const closedSlack = await runPty({
-          mode: "wait_needle",
-          argv: ["slack", "install"],
-          cwd: root,
-          needle: "Open on this computer",
-          env: {
-            HOME: home,
-            FX_SOUND: "0",
-            FX_NO_OPEN_BROWSER: "1",
-            FX_TEST_SLACK_ORIGIN: `http://127.0.0.1:${slackConfig.port}`,
-            FX_DISABLE_KEYCHAIN: "1",
-            FX_AUTO_UPGRADE: "0",
-            FX_TEST_SKIP_ONBOARDING: "1",
-          },
-        });
-        expect(closedSlack.status).toBe(129);
-        mark({ termState: "hung_up", phase: "done", errKind: "TerminalHungUp", errOnOpenTerm: false, hasCatch: false, outcome: "quiet_129", msgPrinted: "none" });
-      } finally {
-        slackConfig.stop(true);
-        rmSync(root, { recursive: true, force: true });
-      }
-    }
-
-    // 3d. fx slack install with stdin, stdout and stderr on a terminal that hung up
-    // before it started, in text and --json modes: its first progress write finds the
-    // terminal gone, so it exits 129 quietly (FXC-2595). The config comes from a local
-    // server, as in 3c.
-    for (const argv of [["slack", "install"], ["slack", "install", "--json"]]) {
-      const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-wfd-slack-closed-")));
-      const home = join(root, "home");
-      mkdirSync(join(home, ".fx"), { recursive: true });
-      const slackConfig = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        fetch(request) {
-          if (new URL(request.url).pathname !== "/api/slack/install/config") return new Response("Not found", { status: 404 });
-          return Response.json({ client_id: "123.456", app_id: "AFX", team_id: "TVERCEL", scope: "app_mentions:read", redirect_uri: "https://fx.sh/api/slack/oauth/callback" });
-        },
-      });
-      try {
-        const closedSlackStart = await runPty({
-          mode: "immediate_hung_err",
-          argv,
-          cwd: root,
-          env: {
-            HOME: home,
-            FX_SOUND: "0",
-            FX_NO_OPEN_BROWSER: "1",
-            FX_TEST_SLACK_ORIGIN: `http://127.0.0.1:${slackConfig.port}`,
-            FX_DISABLE_KEYCHAIN: "1",
-            FX_AUTO_UPGRADE: "0",
-            FX_TEST_SKIP_ONBOARDING: "1",
-          },
-        });
-        expect(closedSlackStart).toEqual({ status: 129, stderr: "" });
-      } finally {
-        slackConfig.stop(true);
-        rmSync(root, { recursive: true, force: true });
-      }
-    }
-
     // 3b. A bare fx login on a terminal that hung up before it started ends
     // quietly before its provider question, without starting the Vercel sign-in.
     // Linux reports such a pty as not a terminal, which must not read as a pipe.
@@ -1051,25 +972,6 @@ describe.skipIf(!PYTHON)("fx login vercel wait on a live pty", () => {
   }, 30_000);
 });
 
-// The install config `fx slack install` reads from its origin before its browser step.
-function slackInstallOrigin(): { origin: string; stop: () => void } {
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      if (new URL(request.url).pathname !== "/api/slack/install/config") return new Response("", { status: 404 });
-      return Response.json({
-        client_id: "123.456",
-        app_id: "AFX",
-        team_id: "TVERCEL",
-        scope: "app_mentions:read",
-        redirect_uri: "https://fx.sh/api/slack/oauth/callback",
-      });
-    },
-  });
-  return { origin: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
-}
-
 // An HTTP MCP server that asks for a sign-in, with the OAuth metadata that lets `fx mcp login` build
 // its authorize URL. The URL reaches the PATH launcher, so a test can tell a browser call happened.
 function mcpOAuthServer(): { url: string; stop: () => void } {
@@ -1126,71 +1028,6 @@ function browserFlowEnv(home: string, browserDir: string, extra: Record<string, 
 }
 
 describe.skipIf(!PYTHON)("browser flows on a hung-up stdin", () => {
-  test("fx slack install with stdin on a hung-up pty and live output ends quietly and opens no browser", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-browser-hung-slack-")));
-    const home = join(root, "home");
-    mkdirSync(join(home, ".fx"), { recursive: true });
-    const browser = fakeBrowserLauncher(root);
-    const origin = slackInstallOrigin();
-    try {
-      const observed = await runPty({
-        mode: "immediate_hung_in",
-        argv: ["slack", "install"],
-        cwd: root,
-        env: browserFlowEnv(home, browser.dir, { FX_TEST_SLACK_ORIGIN: origin.origin }),
-      });
-      expect(observed).toEqual({ status: 129, stderr: "" });
-      expect(existsSync(browser.opened)).toBe(false);
-    } finally {
-      origin.stop();
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  test("fx slack install with stdin on a hung-up pty and an unreachable origin ends quietly before its config request", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-browser-hung-slack-closed-")));
-    const home = join(root, "home");
-    mkdirSync(join(home, ".fx"), { recursive: true });
-    const browser = fakeBrowserLauncher(root);
-    const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
-    const origin = `http://127.0.0.1:${closed.port}`;
-    closed.stop(true);
-    try {
-      const observed = await runPty({
-        mode: "immediate_hung_in",
-        argv: ["slack", "install"],
-        cwd: root,
-        env: browserFlowEnv(home, browser.dir, { FX_TEST_SLACK_ORIGIN: origin }),
-      });
-      expect(observed).toEqual({ status: 129, stderr: "" });
-      expect(existsSync(browser.opened)).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  test("fx slack install with stdin on a closed pipe still opens its browser", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-browser-pipe-slack-")));
-    const home = join(root, "home");
-    mkdirSync(join(home, ".fx"), { recursive: true });
-    const browser = fakeBrowserLauncher(root);
-    const origin = slackInstallOrigin();
-    try {
-      const observed = await runPty({
-        mode: "immediate_closed_pipe_in",
-        argv: ["slack", "install"],
-        cwd: root,
-        env: browserFlowEnv(home, browser.dir, { FX_TEST_SLACK_ORIGIN: origin.origin }),
-        endWhenFile: browser.opened,
-      });
-      expect(existsSync(browser.opened)).toBe(true);
-      expect(observed.status).not.toBe(129);
-    } finally {
-      origin.stop();
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
   test("fx mcp login with stdin on a hung-up pty and a browser to open ends quietly and opens no browser", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-browser-hung-mcp-")));
     const home = join(root, "home");

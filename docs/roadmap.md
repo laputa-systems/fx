@@ -72,6 +72,8 @@ D3a removes the `Profile` type and takes the fleet side of every branch; D3b rem
 
 Remove the vendor web search and fetch tools, LLM session titles, cache warming, account/subscription/feedback UI and `src/core/{upgrade,mods,github,slack,talker,notifications,monitor,team_readiness}` with their commands, settings keys and UI. `src/core/tooling/` keeps only retained tools. Simplify `src/main.zig` as a consequence. Live steering survives only if it stays on the admitted connection; otherwise it goes with `talker`.
 
+The vendor command slice removes native GitHub PR/issue drafting and publishing, the vendor Slack bot installer and implicit MCP preset, the vendor feedback screen, and Herdr reporting. Configured MCP servers, including user-supplied Slack endpoints, retain explicit configuration, authorization and approval. Keep native hooks, generic terminal notifications, and the local Git context used by diagnostic traces. This is one D4 slice, not completion: broader product cuts and cache warming need separate evidence, especially now that the Gateway is retained.
+
 ### D5 — Tests, specs and tooling
 
 Delete tests, `tests/tla` models, `tests/fuzz` corpora, E2E fixtures, `scripts/` checks, `scripts/ci_check_inventory.json` entries and `ci/arch-v2` content that only cover removed surfaces. Port retained first-party checks to XSH when touched. Keep and strengthen TUI replay and golden tests, ACP, MCP, session, permission and accounting contracts.

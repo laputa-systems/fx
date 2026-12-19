@@ -9,7 +9,6 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FX_BIN, runFx } from "../evals/eval-helpers";
@@ -37,7 +36,6 @@ import {
 } from "./tmux-helpers";
 import { readWholeStdoutFrames, stdoutFrames } from "./render-lab/tape";
 import { PtySession } from "./pty-session";
-import { startFakeHerdr } from "./fake-herdr";
 import { traceReportNames, waitForNewTraceReport } from "./trace-report";
 import { logLines, onlySessionId } from "./saved-sessions";
 import { writtenBytesThroughEcho } from "./tape-writes";
@@ -3560,86 +3558,6 @@ describe.skipIf(SKIP)("tui: decision prompt input isolation", () => {
     TIMEOUT,
   );
 
-  test.each(["option", "freeform", "immediate"] as const)(
-    "Herdr returns to working after a question's %s answer before the turn ends",
-    async (answerKind) => {
-      const herdr = await startFakeHerdr();
-      const { reports, waitForReports } = herdr;
-      const continuation = controlledGatewayResponse(outerText("Herdr question continued"));
-      try {
-        const ctx = await launchScenario([outerQuestionCall(), continuation.next], "input", herdr.env);
-
-        await ctx.session.sendText("Ask me which path to take.");
-        await ctx.session.waitForText(QUESTION_PROMPT, TIMEOUT);
-        await waitForReports(["idle", "working", "blocked"]);
-        if (answerKind === "immediate") continuation.release();
-        if (answerKind === "freeform") {
-          await ctx.session.sendLiteralText("3");
-          await expectQuestionSelection(ctx.session, 3, "");
-          await ctx.session.sendLiteralText("Inspect the integration");
-          await ctx.session.sendKeys("Enter");
-        } else {
-          await resolveQuestionWithSecondOption(ctx.session);
-        }
-        await continuation.requested;
-        if (answerKind !== "immediate") {
-          await waitForReports(["idle", "working", "blocked", "working"]);
-          await assertProcessAliveAndClean(ctx);
-        }
-
-        continuation.release();
-        await ctx.session.waitForText("Herdr question continued", TIMEOUT);
-        await waitForReports(["idle", "working", "blocked", "working", "idle"]);
-        await assertProcessAliveAndClean(ctx);
-      } finally {
-        continuation.release();
-        if (session) {
-          await session.kill();
-          session = null;
-        }
-        await herdr.close();
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "Herdr stays working when one instance's turn ends while another's still runs",
-    async () => {
-      const herdr = await startFakeHerdr();
-      const first = controlledGatewayResponse(outerText("HERDR_FIRST_DONE"));
-      try {
-        const ctx = await launchScenario([first.next, outerText("HERDR_SECOND_DONE")], "input", herdr.env);
-        await ctx.session.sendText("Take your time on this.");
-        await first.requested;
-        await herdr.waitForReports(["idle", "working"]);
-
-        // fx 2 answers at once while fx 1's turn is still out.
-        await ctx.session.sendText("/launch");
-        await ctx.session.waitForPane((pane) => pane.includes("fx 2/2"), TIMEOUT);
-        await ctx.session.waitForComposer(TIMEOUT);
-        await ctx.session.sendText("Answer right away.");
-        await ctx.session.waitForText("HERDR_SECOND_DONE", TIMEOUT);
-        await ctx.session.waitForComposer(TIMEOUT);
-        await sleep(500);
-        expect(herdr.reports).toEqual(["idle", "working"]);
-
-        // The pane goes idle only once fx 1 is done too.
-        first.release();
-        await herdr.waitForReports(["idle", "working", "idle"]);
-        await assertProcessAliveAndClean(ctx);
-      } finally {
-        first.release();
-        if (session) {
-          await session.kill();
-          session = null;
-        }
-        await herdr.close();
-      }
-    },
-    TIMEOUT,
-  );
-
   test(
     "question ordinary typing stays modal-owned while option controls still work",
     async () => {
@@ -5116,81 +5034,6 @@ describe.skipIf(SKIP)("tui: decision prompt input isolation", () => {
       const finalGrid = await ctx.session.capturePaneGrid();
       expect(currentFooterText(finalGrid)).not.toContain("yp123 hjkl");
       await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "a full Herdr connection queue cannot hold startup, input or exit",
-    async () => {
-      const root = createIsolatedRoot();
-      const socketPath = join(root.root, "herdr.sock");
-      const listener = Bun.spawn(["python3", "-c", `
-import socket, sys
-server = socket.socket(socket.AF_UNIX)
-server.bind(sys.argv[1])
-server.listen(0)
-filler = socket.socket(socket.AF_UNIX)
-filler.connect(sys.argv[1])
-print('ready', flush=True)
-sys.stdin.read()
-`, socketPath], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
-      try {
-        const { value } = await listener.stdout.getReader().read();
-        expect(new TextDecoder().decode(value).trim()).toBe("ready");
-        const ctx = await launchScenario([outerText("queue still full")], "herdr", {
-          FX_HERDR: "1", HERDR_SOCKET_PATH: socketPath, HERDR_PANE_ID: "w1:p1",
-        });
-        expect(readFileSync(ctx.tracePath, "utf8")).toContain("[herdr] enabled");
-        await ctx.session.sendText("Answer before Herdr accepts a connection.");
-        await ctx.session.waitForReplyAndTurnEnd("queue still full", TIMEOUT);
-        await assertProcessAliveAndClean(ctx);
-        await ctx.session.sendText("/quit");
-        expect(await ctx.session.waitForSessionEnd(5_000)).toBe(true);
-        expect(listener.exitCode).toBeNull();
-      } finally {
-        listener.stdin.end();
-        await listener.exited;
-      }
-    },
-    TIMEOUT * 2,
-  );
-
-  test(
-    "a herdr socket that never answers leaves fx running",
-    async () => {
-      const socketRoot = createIsolatedRoot();
-      const socketPath = join(socketRoot.root, "herdr.sock");
-      const requests: string[] = [];
-      const sockets = new Set<Socket>();
-      // Takes every connection and reads its request, but never replies.
-      const server = createServer((socket) => {
-        sockets.add(socket);
-        socket.on("close", () => sockets.delete(socket));
-        socket.on("data", (chunk) => requests.push(chunk.toString()));
-      });
-      try {
-        await new Promise<void>((resolve, reject) => {
-          server.once("error", reject);
-          server.listen(socketPath, resolve);
-        });
-        const ctx = await launchScenario(
-          [outerText("silent herdr handled")],
-          "input",
-          { FX_HERDR: "1", HERDR_SOCKET_PATH: socketPath, HERDR_PANE_ID: "w1:p1" },
-        );
-        await ctx.session.sendText("Answer while herdr stays silent.");
-        await ctx.session.waitForText("silent herdr handled", TIMEOUT);
-        expect(requests.some((request) => request.includes("pane.report_agent"))).toBe(true);
-        await assertProcessAliveAndClean(ctx);
-      } finally {
-        if (session) {
-          await session.kill();
-          session = null;
-        }
-        for (const socket of sockets) socket.destroy();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-      }
     },
     TIMEOUT,
   );

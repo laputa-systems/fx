@@ -3175,15 +3175,6 @@ fn cutShortSecretStart(text: []const u8, floor: usize, end: usize) ?usize {
 /// What a redacted value is shown as.
 const redacted_marker = "[redacted]";
 
-/// RFC 3986 section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
-pub fn isUriScheme(text: []const u8) bool {
-    if (text.len == 0 or !std.ascii.isAlphabetic(text[0])) return false;
-    for (text[1..]) |byte| {
-        if (!std.ascii.isAlphanumeric(byte) and byte != '+' and byte != '-' and byte != '.') return false;
-    }
-    return true;
-}
-
 pub fn sanitizeAssistantText(text: []const u8) []const u8 {
     var trimmed = std.mem.trim(u8, text, " \r\n\t");
     if (trimmed.len == 0) return trimmed;

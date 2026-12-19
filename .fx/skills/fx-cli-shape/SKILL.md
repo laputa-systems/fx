@@ -38,7 +38,6 @@ fx  ask      "fix the login bug"  --model <id>
 | `fx -c`, `fx -r [last\|<id>]`, `fx session resume` | Reopens a saved session | The agent-run set, after the target: `fx -c --model <id>` |
 | `fx ask "<prompt>"` | Runs one request and exits. Scripts use this | The agent-run set, plus `--json`, `--timeout`, and `--config key=value` |
 | `fx acp` | Serves an editor over ACP | The agent-run set without the 2 provider-order flags, which do nothing in ACP; `fx acp login` runs the sign-in a client's terminal auth method starts |
-| `fx pr`, `fx issue` | Runs the agent on a pull request or an issue | The agent-run set, plus `--create` |
 | Every other command | Does one job without the agent, such as `fx status` | Only its own flags |
 
 A flag goes in one of 2 places:

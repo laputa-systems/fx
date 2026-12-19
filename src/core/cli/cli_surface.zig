@@ -45,8 +45,6 @@ const model_catalog_metadata = @import("../gateway/model_catalog_metadata.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const provider_set = @import("../gateway/provider_set.zig");
 const execution_process_provider = @import("../execution/process_provider.zig");
-const github_publish = @import("../github/github_publish.zig");
-const github_workflows = @import("../github/github_workflows.zig");
 const host = @import("../hosts/host.zig");
 const login_flow = @import("../auth/login_flow.zig");
 const pending_revocation = @import("../auth/pending_revocation.zig");
@@ -79,7 +77,6 @@ const hook_verbs = @import("hook_verbs.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");
 const workspace_commands = @import("../workspace/workspace_commands.zig");
 
-const slack_install = @import("../slack/install.zig");
 const Allocator = std.mem.Allocator;
 const CommandCatalog = command_specs.TopLevelRegistry;
 const TopLevelKind = command_specs.TopLevelKind;
@@ -89,14 +86,11 @@ pub const Command = union(enum) {
     help,
     ask: []const [:0]const u8,
     acp: []const [:0]const u8,
-    pr: []const [:0]const u8,
-    issue: []const [:0]const u8,
     status: []const [:0]const u8,
     permissions: []const [:0]const u8,
     mcp: []const [:0]const u8,
     hook: []const [:0]const u8,
     mod: []const [:0]const u8,
-    slack: []const [:0]const u8,
     models: []const [:0]const u8,
     provider: []const [:0]const u8,
     doctor: []const [:0]const u8,
@@ -411,17 +405,6 @@ const AcpOptions = struct {
 
     fn deinit(self: *AcpOptions, alloc: Allocator) void {
         self.agent.deinit(alloc);
-    }
-};
-
-const WorkflowOptions = struct {
-    agent: agent_run_flags.Overrides = .{},
-    create: bool = false,
-    context: []u8 = &.{},
-
-    fn deinit(self: *WorkflowOptions, alloc: Allocator) void {
-        self.agent.deinit(alloc);
-        alloc.free(self.context);
     }
 };
 
@@ -852,16 +835,12 @@ pub fn parse(command_catalog: CommandCatalog, args: []const [:0]const u8) Comman
         'd' => {
             if (command_specs.matchesTopLevel(command_catalog, command, .doctor)) return .{ .doctor = args[1..] };
         },
-        'i' => {
-            if (command_specs.matchesTopLevel(command_catalog, command, .issue)) return .{ .issue = args[1..] };
-        },
         'm' => {
             if (command_specs.matchesTopLevel(command_catalog, command, .mcp)) return .{ .mcp = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .mod)) return .{ .mod = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .models)) return .{ .models = args[1..] };
         },
         'p' => {
-            if (command_specs.matchesTopLevel(command_catalog, command, .pr)) return .{ .pr = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .permissions)) return .{ .permissions = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .provider)) return .{ .provider = args[1..] };
         },
@@ -878,7 +857,6 @@ pub fn parse(command_catalog: CommandCatalog, args: []const [:0]const u8) Comman
                 }
                 return .{ .session = args[1..] };
             }
-            if (command_specs.matchesTopLevel(command_catalog, command, .slack)) return .{ .slack = args[1..] };
         },
         't' => {
             if (command_specs.matchesTopLevel(command_catalog, command, .theme)) return .{ .theme = args[1..] };
@@ -1364,7 +1342,7 @@ fn configureCommandTrace(alloc: Allocator) void {
 /// the model list, and the team's credits of `fx login` and `fx provider`,
 /// the sign-in refresh and the list or lookup of `fx models`, `fx credits`,
 /// and `fx usage`, the team list and checks of `fx teams`, the checks of
-/// `fx doctor`, the requests of `fx slack`, the revocations of `fx logout`,
+/// `fx doctor`, the revocations of `fx logout`,
 /// the sign-ins of `fx login` and `fx provider`, the waits of `fx mcp` on
 /// a server's sign-out, and the kept sign-outs that `fx login`,
 /// `fx logout`, `fx provider`, and `fx mcp` send again. When the terminal
@@ -1750,8 +1728,6 @@ fn runNonInteractiveWithDeps(
             });
             return .handled_success;
         },
-        .pr => |rest| return runGithubWorkflow(alloc, rest, cfg, global_args.modifiers, deps, .pull_request),
-        .issue => |rest| return runGithubWorkflow(alloc, rest, cfg, global_args.modifiers, deps, .issue),
         .provider => |rest| {
             if (rest.len != 1) {
                 try writeStderr(deps, "usage: fx provider <name>\n");
@@ -1861,37 +1837,6 @@ fn runNonInteractiveWithDeps(
                 .tools = cfg.tool_set.registry,
                 .mcp_servers = mcp_servers,
             }).render(alloc, opts.format);
-            defer alloc.free(text);
-            try writeFormattedOutput(deps, text, opts.format);
-            return .handled_success;
-        },
-        .slack => |rest| {
-            if (rest.len == 0) {
-                const help = try command_specs.renderTopLevelCommandHelp(alloc, cfg.command_catalog, .slack);
-                defer alloc.free(help);
-                try writeStdout(deps, help);
-                return .handled_success;
-            }
-            const opts = slack_install.parse(rest) catch |err| {
-                try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .slack, "slack", err, rest);
-                return usage_failure;
-            };
-            var arena: std.heap.ArenaAllocator = .init(alloc);
-            defer arena.deinit();
-            var hangup_watch: StdoutHangupWatch = .{};
-            hangup_watch.start();
-            defer hangup_watch.stop();
-            var slack_transport = hangup_watch.signInTransport(cfg.gateway_provider.oauth_transport);
-            const snapshot = slack_install.run(arena.allocator(), opts.action, slack_transport.provider(), cfg.url_opener) catch |err| {
-                // The terminal hung up while a request waited: an exchange
-                // that was sent ran to its end, and fx exits quietly.
-                if (hangup_watch.hungUp()) return error.TerminalHungUp;
-                if (isTerminalOrOutputGone(err)) return err;
-                try writeCommandFailure(alloc, deps, "slack", err, opts.format);
-                return .handled_failure;
-            };
-            if (hangup_watch.hungUp()) return error.TerminalHungUp;
-            const text = try snapshot.render(alloc, opts.format);
             defer alloc.free(text);
             try writeFormattedOutput(deps, text, opts.format);
             return .handled_success;
@@ -2258,89 +2203,6 @@ fn writeTopLevelHelp(
         .stdout => try writeStdout(deps, text),
         .stderr => try writeStderr(deps, text),
     }
-}
-
-fn runGithubWorkflow(
-    alloc: Allocator,
-    args: []const [:0]const u8,
-    cfg: Config,
-    launch_modifiers: LaunchModifiers,
-    deps: RunDeps,
-    workflow: github_workflows.Workflow,
-) !RunResult {
-    var bad: ?BadAgentValue = null;
-    var opts = parseWorkflowArgs(alloc, args, &bad) catch |err| switch (err) {
-        error.InvalidWorkflowArgs, error.InvalidAgentRunValue => {
-            const kind: TopLevelKind = switch (workflow) {
-                .pull_request => .pr,
-                .issue => .issue,
-            };
-            if (bad) |value| {
-                try writeBadAgentValue(alloc, deps, fleet_profile.tagName(kind), value);
-            } else {
-                try writeFlagFailure(alloc, deps, kind, args);
-            }
-            try writeTopLevelUsage(cfg.command_catalog, deps, kind);
-            return usage_failure;
-        },
-        else => return err,
-    };
-    defer opts.deinit(alloc);
-
-    const prompt = switch (workflow) {
-        .pull_request => github_workflows.buildPrompt(alloc, workflow, workflowLanguagePlaceholder(), opts.context) catch |err| switch (err) {
-            error.NotGitRepository => {
-                try writeStderr(deps, "fx pr: requires running inside a git repository\n");
-                return .handled_failure;
-            },
-            else => return err,
-        },
-        .issue => try github_workflows.buildPrompt(alloc, workflow, workflowLanguagePlaceholder(), opts.context),
-    };
-    defer alloc.free(prompt);
-
-    const workflow_cfg = workflowConfigWithLaunchModifiers(cfg, launch_modifiers);
-    if (!opts.create) {
-        const exit_code = try cli_ask.runPrompt(alloc, prompt, opts.agent, workflow_cfg, cfg.context_registry, cfg.tool_set);
-        return if (exit_code == 0) .handled_success else .handled_failure;
-    }
-
-    const run_result = try cli_ask.runPromptCapture(alloc, prompt, opts.agent, workflow_cfg, cfg.context_registry, cfg.tool_set);
-    defer run_result.deinit(alloc);
-    if (run_result.exit_code != 0) return .handled_failure;
-
-    const draft = draftFromRun(alloc, run_result) catch {
-        try writeStderr(deps, switch (workflow) {
-            .pull_request => "fx pr: failed to parse drafted PR title/body\n",
-            .issue => "fx issue: failed to parse drafted issue title/body\n",
-        });
-        return .handled_failure;
-    };
-    defer draft.deinit(alloc);
-
-    const published = try github_publish.publish(alloc, switch (workflow) {
-        .pull_request => .pull_request,
-        .issue => .issue,
-    }, draft);
-    defer published.deinit(alloc);
-    if (!published.ok) {
-        try writeStderr(deps, switch (workflow) {
-            .pull_request => "fx pr: ",
-            .issue => "fx issue: ",
-        });
-        try writeStderr(deps, published.text);
-        try writeStderr(deps, "\n");
-        return .handled_failure;
-    }
-    try writeStdout(deps, published.text);
-    try writeStdout(deps, "\n");
-    return .handled_success;
-}
-
-/// Parses the draft from the completed final response only, so text the model
-/// wrote before a tool call never becomes the title or body.
-fn draftFromRun(alloc: Allocator, run_result: cli_ask.PromptRunResult) !github_publish.Draft {
-    return github_publish.parseDraft(alloc, run_result.final_source);
 }
 
 fn writeStdout(deps: RunDeps, text: []const u8) !void {
@@ -3351,14 +3213,12 @@ fn parsedOptions(kind: TopLevelKind) ?command_specs.PackedOptionList {
     return switch (kind) {
         .status, .models, .permissions, .theme => builtin_commands.json_only_options,
         .doctor => builtin_commands.doctor_options,
-        .slack => command_specs.packed_slack_options,
         .sessions => builtin_commands.sessions_options,
         .workspace => builtin_commands.workspace_options,
         .hook => builtin_commands.hook_parse_options,
         .config => builtin_commands.config_parse_options,
         .session => builtin_commands.session_options,
         .acp => builtin_commands.acp_options,
-        .pr, .issue => builtin_commands.pr_options,
         else => null,
     };
 }
@@ -3383,7 +3243,7 @@ fn flagProblem(alloc: Allocator, kind: TopLevelKind, args: anytype) !?[]u8 {
     if (cli_flags.failureOf(parser)) |failure| {
         try failure.write(&writer.writer);
         switch (kind) {
-            .acp, .pr, .issue => try flag_placement.writeLaunchFlagHint(&writer.writer, fleet_profile.tagName(kind), failure),
+            .acp => try flag_placement.writeLaunchFlagHint(&writer.writer, fleet_profile.tagName(kind), failure),
             else => {},
         }
     } else if (!try cli_flags.writeRangeFailure(&writer.writer, parser)) {
@@ -3478,10 +3338,6 @@ test "argsContainJson uses cli_flags and skips flag values and operands after --
     try std.testing.expect(!argsContainJson(.sessions, &.{ "--", "--json" }));
     try std.testing.expect(argsContainJson(.config, &.{ "list", "--json" }));
     try std.testing.expect(!argsContainJson(.config, &.{ "set", "model", "--", "--json" }));
-}
-
-fn workflowLanguagePlaceholder() types.ConversationLanguage {
-    return types.ConversationLanguage.default();
 }
 
 /// The session modes `fx status` reports, so a client can show the mode
@@ -4284,7 +4140,6 @@ fn commandFailureMessage(err: anyerror) ?[]const u8 {
         error.InvalidResumeArgs,
         error.InvalidConfigArgs,
         error.InvalidThemeArgs,
-        error.InvalidSlackArguments,
         => "invalid arguments",
         error.UnknownConfigSetting => "unknown setting",
         error.WorkspaceConfigWrite => workspace_write_message,
@@ -4516,7 +4371,7 @@ fn workflowConfigWithLaunchModifiers(
 
 fn commandSupportsWorkspaceModifiers(command: Command) bool {
     return switch (command) {
-        .interactive, .ask, .acp, .pr, .issue, .resume_session => true,
+        .interactive, .ask, .acp, .resume_session => true,
         else => false,
     };
 }
@@ -4524,7 +4379,7 @@ fn commandSupportsWorkspaceModifiers(command: Command) bool {
 fn writeWorkspaceModifierUsage(deps: RunDeps) !void {
     try writeStderr(
         deps,
-        "fx: --add-dir and --no-additional-dirs are only supported for interactive, resume, ask, ACP, PR, and issue launches\n",
+        "fx: --add-dir and --no-additional-dirs are only supported for interactive, resume, ask, and ACP launches\n",
     );
 }
 
@@ -4535,8 +4390,6 @@ fn writeModelModifierUsage(alloc: Allocator, deps: RunDeps, command: Command, mo
     const routing = modifiers.provider_order_override != null or modifiers.provider_strict_override != null;
     const target: ?[]const u8 = switch (command) {
         .ask => "ask",
-        .pr => "pr",
-        .issue => "issue",
         // ACP sessions don't apply gateway provider routing.
         .acp => if (routing) null else "acp",
         else => null,
@@ -4544,7 +4397,7 @@ fn writeModelModifierUsage(alloc: Allocator, deps: RunDeps, command: Command, mo
     const message = if (target) |name|
         try alloc.print("fx: put agent-run flags after the command, as in fx {s} {s}\n", .{ name, example })
     else
-        try alloc.print("fx: agent-run flags such as {s} apply to a session and to fx ask, fx pr, fx issue, and fx acp\n", .{example[0 .. std.mem.findScalar(u8, example, ' ') orelse example.len]});
+        try alloc.print("fx: agent-run flags such as {s} apply to a session and to fx ask and fx acp\n", .{example[0 .. std.mem.findScalar(u8, example, ' ') orelse example.len]});
     defer alloc.free(message);
     try writeStderr(deps, message);
 }
@@ -4631,23 +4484,6 @@ test "ACP arguments take the agent-run flags and a log file" {
         try std.testing.expect(std.mem.endsWith(u8, bad.?.rule.?, "is unavailable in this build profile"));
     }
     try std.testing.expectError(error.InvalidAcpArgs, parseAcpArgs(alloc, &.{ "--provider-order", "a" }, &bad));
-}
-
-test "pr and issue take the agent-run flags before their context" {
-    const alloc = std.testing.allocator;
-    var bad: ?BadAgentValue = null;
-    var opts = try parseWorkflowArgs(alloc, &.{ "--auto", "--model", "m", "--effort=low", "--create", "fix", "the", "--model", "x" }, &bad);
-    defer opts.deinit(alloc);
-    try std.testing.expectEqual(types.PermissionMode.auto, opts.agent.permission.?);
-    try std.testing.expectEqualStrings("m", opts.agent.model.?);
-    try std.testing.expect(opts.create);
-    // Flags after the context are part of it.
-    try std.testing.expectEqualStrings("fix the --model x", opts.context);
-
-    try std.testing.expectError(error.InvalidAgentRunValue, parseWorkflowArgs(alloc, &.{ "--permission-mode", "sometimes" }, &bad));
-    try std.testing.expectEqualStrings("--permission-mode", bad.?.flag);
-    try std.testing.expectError(error.InvalidAgentRunValue, parseWorkflowArgs(alloc, &.{ "--provider-order", "a,b" }, &bad));
-    try std.testing.expectEqualStrings("--provider-order", bad.?.flag);
 }
 
 /// Prints the settings `fx config list` or `fx config get` asks for. `get` of a
@@ -4981,12 +4817,11 @@ const DoctorProbes = struct {
     /// The limit `deadline` ends, in milliseconds.
     limit_ms: i64,
     catalog: ?*doctor_probes.CatalogProbe = null,
-    /// The MCP server checks first, then gh.
+    /// The MCP server checks.
     processes: std.ArrayList(*doctor_probes.ProcessProbe) = .empty,
     server_children: usize = 0,
     /// The MCP server checks, which `wait` starts from as slots free.
     servers: doctor_probes.ServerChecks = .{},
-    gh: ?*doctor_probes.ProcessProbe = null,
     waiters: std.Io.Group = .init,
     mcp_statuses: []const mcp_runtime.Status = &.{},
     mcp_checked: bool = false,
@@ -4996,7 +4831,7 @@ const DoctorProbes = struct {
     /// `GoneIsQuiet`).
     hangup_watch: *StdoutHangupWatch,
 
-    /// Starts the provider, MCP server, and gh checks of the areas in
+    /// Starts the provider and MCP server checks of the areas in
     /// `areas`, and no other. Whatever it started before an error is still in
     /// `self`, for `wait` to stop.
     fn start(self: *DoctorProbes, cfg: Config, deps: RunDeps, snapshot: *const doctor_runtime.Snapshot, workspace_root: []const u8, areas: doctor_areas.Selection) !void {
@@ -5021,12 +4856,6 @@ const DoctorProbes = struct {
                 self.servers = try doctor_probes.startServerChildren(probe_alloc, &self.waiters, &self.processes, self.mcp_statuses, exe_path, self.deadline, self.limit_ms, doctor_probes.serverCap(), &self.hangup_watch.hung_up);
                 self.mcp_checked = true;
             }
-        }
-        // gh matters only to fx pr and fx issue, which need a repository; outside
-        // one, doctor does not run it, so gh writes nothing on its behalf. Unit
-        // tests run inside this repository and must not reach GitHub.
-        if (areas.contains(.git) and snapshot.in_git_repository and !builtin.is_test) {
-            self.gh = try doctor_probes.startGh(probe_alloc, &self.waiters, &self.processes, &self.hangup_watch.hung_up);
         }
     }
 
@@ -5075,11 +4904,9 @@ const DoctorProbes = struct {
         for (self.processes.items[0..self.server_children]) |probe| {
             if (!probe.not_started and probe.spawn_error == null) servers += 1;
         }
-        const gh_started = if (self.gh) |gh| gh.spawn_error == null else false;
         const notice = try doctor_probes.waitNotice(alloc, .{
             .provider_catalog = self.catalog != null,
             .mcp_servers = servers,
-            .gh = if (gh_started) .checking else .not_checked,
         }, deadline_ms) orelse return;
         defer alloc.free(notice);
         progress.line(notice);
@@ -5097,7 +4924,6 @@ const DoctorProbes = struct {
         if (self.catalog) |probe| try doctor_probes.catalogChecks(out, alloc, probe, provider, deadline_ms);
         try doctor_probes.serverStatusChecks(out, alloc, self.mcp_statuses);
         try doctor_probes.serverChildChecks(out, results, alloc, self.processes.items[0..self.server_children], deadline_ms);
-        try doctor_probes.ghCheck(out, alloc, self.gh, deadline_ms);
     }
 };
 
@@ -5211,7 +5037,7 @@ fn appendMcpAreaChecks(
 }
 
 /// `fx doctor <area>...`: the local checks of the areas named, then their
-/// provider, MCP, and gh checks under one deadline (`doctor_probes.zig`). An
+/// provider and MCP checks under one deadline (`doctor_probes.zig`). An
 /// area the person did not name starts nothing. Exits 1 when a check fails.
 fn runDoctor(alloc: Allocator, cfg: Config, deps: RunDeps, opts: DoctorOptions) !RunResult {
     const workspace_root = try io_mod.realpathAlloc(alloc, ".");
@@ -5791,43 +5617,7 @@ fn removedSpellingHint(err: anyerror) ?[]const u8 {
     };
 }
 
-const WorkflowFlag = enum { permission_mode, ask, auto, full_access, yolo, provider, model, effort, fast, no_fast, ultrafast, no_ultrafast, provider_order, provider_strict, no_provider_strict, create };
 // `fx issue` documents the same flags as `fx pr`.
-const workflow_flag_ids = cli_flags.idTable(WorkflowFlag, builtin_commands.pr_options);
-
-/// Reads `--auto` and `--create`, then joins the rest into the context.
-fn parseWorkflowArgs(alloc: Allocator, args: []const [:0]const u8, bad: *?BadAgentValue) !WorkflowOptions {
-    var opts: WorkflowOptions = .{};
-    errdefer opts.agent.deinit(alloc);
-    var parser: cli_flags.Parser = .initPrefix(builtin_commands.pr_options, args);
-    // Prefix mode stops at positionals, so every item is an option.
-    while (parser.next() catch return error.InvalidWorkflowArgs) |item| {
-        const id = workflow_flag_ids[item.option.index].?;
-        if (agent_run_flags.fromId(id)) |flag| {
-            try applyAgentFlag(alloc, &opts.agent, flag, builtin_commands.pr_options, item.option, bad);
-            continue;
-        }
-        switch (id) {
-            .create => opts.create = true,
-            else => unreachable,
-        }
-    }
-    // Context starts at the first argument that isn't a flag. A dash word
-    // there is a flag this command doesn't take, such as a typo, not
-    // context: context that starts with a dash follows `--`. Words after the
-    // context starts are all context.
-    var context_start = parser.index;
-    if (context_start < args.len) {
-        const arg = args[context_start];
-        if (std.mem.eql(u8, arg, "--")) {
-            context_start += 1;
-        } else if (arg.len >= 2 and arg[0] == '-') {
-            return error.InvalidWorkflowArgs;
-        }
-    }
-    opts.context = try joinArgs(alloc, args[context_start..]);
-    return opts;
-}
 
 fn joinArgs(alloc: Allocator, args: []const [:0]const u8) ![]u8 {
     if (args.len == 0) return alloc.dupe(u8, "");
@@ -5979,14 +5769,6 @@ test "parse recognizes every top-level command and preserves unknown commands" {
     }
     switch (parse(command_catalog, &.{ @constCast("acp"), @constCast("--model"), @constCast("m") })) {
         .acp => |rest| try std.testing.expectEqual(@as(usize, 2), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("pr"), @constCast("ready") })) {
-        .pr => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("issue"), @constCast("flaky") })) {
-        .issue => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
         else => return error.TestExpectedEqual,
     }
     switch (parse(command_catalog, &.{ @constCast("status"), @constCast("--json") })) {
@@ -6869,59 +6651,6 @@ test "parseInteractiveLaunch shares native resume grammar" {
     );
 }
 
-test "workflow drafts come only from the completed final response" {
-    const alloc = std.testing.allocator;
-    const final = "Add greeting constant\n\n## Summary\n\n- Export `greeting` from **greeting.ts**.";
-
-    const draft = try draftFromRun(alloc, .{
-        .exit_code = 0,
-        .assistant_output = @constCast("Let me look at the branch first.\n\n" ++ final),
-        .final_source = @constCast(final),
-    });
-    defer draft.deinit(alloc);
-    try std.testing.expectEqualStrings("Add greeting constant", draft.title);
-    try std.testing.expectEqualStrings("## Summary\n\n- Export `greeting` from **greeting.ts**.", draft.body);
-
-    for ([_][]const u8{ "", "Done." }) |final_source| {
-        try std.testing.expectError(error.InvalidGithubDraft, draftFromRun(alloc, .{
-            .exit_code = 0,
-            .assistant_output = @constCast("Let me look at the branch first."),
-            .final_source = @constCast(final_source),
-        }));
-    }
-}
-
-test "parse workflow args consumes leading flags and joins remaining context exactly" {
-    var bad: ?BadAgentValue = null;
-    var opts = try parseWorkflowArgs(std.testing.allocator, &.{ "--auto", "--create", "ready", "for", "review" }, &bad);
-    defer opts.deinit(std.testing.allocator);
-    try std.testing.expectEqual(types.PermissionMode.auto, opts.agent.permission.?);
-    try std.testing.expect(opts.create);
-    try std.testing.expectEqualStrings("ready for review", opts.context);
-
-    var later_flag = try parseWorkflowArgs(std.testing.allocator, &.{ "context", "--auto" }, &bad);
-    defer later_flag.deinit(std.testing.allocator);
-    try std.testing.expect(later_flag.agent.permission == null);
-    try std.testing.expect(!later_flag.create);
-    try std.testing.expectEqualStrings("context --auto", later_flag.context);
-
-    var empty = try parseWorkflowArgs(std.testing.allocator, &.{}, &bad);
-    defer empty.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("", empty.context);
-}
-
-test "pr and issue reject a flag they don't take instead of sending it as context" {
-    var bad: ?BadAgentValue = null;
-    try std.testing.expectError(error.InvalidWorkflowArgs, parseWorkflowArgs(std.testing.allocator, &.{ "--modle", "x" }, &bad));
-    try std.testing.expectError(error.InvalidWorkflowArgs, parseWorkflowArgs(std.testing.allocator, &.{ "--auto", "--add-dir", "/tmp" }, &bad));
-    try std.testing.expectError(error.InvalidWorkflowArgs, parseWorkflowArgs(std.testing.allocator, &.{ "--config", "fast_mode=true" }, &bad));
-
-    var dashed = try parseWorkflowArgs(std.testing.allocator, &.{ "--create", "--", "--verbose", "is", "gone" }, &bad);
-    defer dashed.deinit(std.testing.allocator);
-    try std.testing.expect(dashed.create);
-    try std.testing.expectEqualStrings("--verbose is gone", dashed.context);
-}
-
 test "runIfRequested help writes top-level help" {
     var capture = CaptureOutput.init(std.testing.allocator);
     defer capture.deinit();
@@ -7016,7 +6745,7 @@ test "workspace launch modifiers still reject unsupported local command help" {
     );
     try std.testing.expectEqual(usage_failure, result);
     try std.testing.expectEqualStrings("", capture.stdout.written());
-    try std.testing.expect(std.mem.find(u8, capture.stderr.written(), "only supported for interactive, resume, ask, ACP, PR, and issue launches") != null);
+    try std.testing.expect(std.mem.find(u8, capture.stderr.written(), "only supported for interactive, resume, ask, and ACP launches") != null);
 }
 
 test "global workspace launch option errors use user-facing copy" {
@@ -8039,7 +7768,7 @@ test "writeRenderedJsonLine renders doctor json through output contract" {
 
     var checks = [_]doctor_runtime.Check{
         .{ .name = .auth, .status = .ok, .detail = "the connection's credential is configured" },
-        .{ .name = .gh, .status = .warn, .detail = "GitHub CLI not found in PATH" },
+        .{ .name = .git, .status = .warn, .detail = "git not found in PATH" },
     };
     const snapshot = doctor_runtime.Snapshot{
         .workspace_root = @constCast("/tmp/fx"),
@@ -8059,7 +7788,7 @@ test "writeRenderedJsonLine renders doctor json through output contract" {
     );
 
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"doctor\",\"ok_count\":1,\"warn_count\":1,\"fail_count\":0,\"workspace\":\"/tmp/fx\",\"model\":\"test-model\",\"auth\":\"configured provider\",\"auth_refreshable\":false,\"permission_mode\":\"auto\",\"agent_step_limit\":42,\"areas\":[\"install\",\"config\",\"auth\",\"mcp\",\"sessions\",\"git\",\"skills\",\"themes\"],\"checks\":[{\"name\":\"auth\",\"area\":\"auth\",\"status\":\"ok\",\"detail\":\"the connection's credential is configured\"},{\"name\":\"gh\",\"area\":\"git\",\"status\":\"warn\",\"detail\":\"GitHub CLI not found in PATH\"}]}\n",
+        "{\"kind\":\"doctor\",\"ok_count\":1,\"warn_count\":1,\"fail_count\":0,\"workspace\":\"/tmp/fx\",\"model\":\"test-model\",\"auth\":\"configured provider\",\"auth_refreshable\":false,\"permission_mode\":\"auto\",\"agent_step_limit\":42,\"areas\":[\"install\",\"config\",\"auth\",\"mcp\",\"sessions\",\"git\",\"skills\",\"themes\"],\"checks\":[{\"name\":\"auth\",\"area\":\"auth\",\"status\":\"ok\",\"detail\":\"the connection's credential is configured\"},{\"name\":\"git\",\"area\":\"git\",\"status\":\"warn\",\"detail\":\"git not found in PATH\"}]}\n",
         capture.stdout.written(),
     );
 }

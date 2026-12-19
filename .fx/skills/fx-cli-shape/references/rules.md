@@ -76,7 +76,7 @@ Each env var has one job and that job's namespace:
 | Override a setting for one process | `FX_<SETTING>`, same name and values as the setting | `FX_MODEL` |
 | CI credentials | The provider's own name | `AI_GATEWAY_API_KEY` |
 | Location of fx's home | `FX_HOME` | `FX_HOME=/tmp/fx-test` |
-| Integration with the surroundings | `FX_<INTEGRATION>` | `FX_HERDR=0`, `FX_NO_OPEN_BROWSER=1` |
+| Integration with the surroundings | `FX_<INTEGRATION>` | `FX_NO_OPEN_BROWSER=1` |
 | Diagnostics | `FX_TRACE*`, `FX_RECORD*`, `FX_DEBUG_*` | `FX_TRACE=1` |
 | Test hooks | `FX_TEST_*` | Every test hook uses it, and nothing else does |
 | Unix standards | As defined | `NO_COLOR`, `TERM`, `HOME` |
