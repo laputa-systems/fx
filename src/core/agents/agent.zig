@@ -209,6 +209,9 @@ pub const Agent = struct {
     session_title: std.ArrayList(u8) = .empty,
     total_input_tokens: u64 = 0,
     total_output_tokens: u64 = 0,
+    /// Latest main-model cache hit in tenths plus one; zero means unknown.
+    /// Worker writes and UI reads through agents.storeTotal/loadTotal.
+    latest_cache_hit_encoded: u64 = 0,
     total_web_search_requests: u64 = 0,
     routed_model: routed_model_mod.RoutedModel = .{},
     /// A top-level instance, every one alike, or a subagent.

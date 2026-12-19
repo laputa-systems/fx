@@ -5,12 +5,12 @@ import { endPending, untilStopped } from "./held-replies";
 
 /// `cachedTokens` adds the detail a server that caches prompts reports, as
 /// `fixtures/custom-endpoint-captures/chat-text.sse` shows it.
-export function completion(model: string, text = "local reply", inputTokens = 12, cachedTokens?: number) {
+export function completion(model: string, text = "local reply", inputTokens = 12, cachedTokens?: number, requestId = "chat-local") {
   const details = cachedTokens === undefined ? {} : { prompt_tokens_details: { cached_tokens: cachedTokens } };
   const chunks = [
-    { id: "chat-local", model, choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] },
-    { id: "chat-local", model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-    { id: "chat-local", model, choices: [], usage: { prompt_tokens: inputTokens, ...details, completion_tokens: 3, total_tokens: inputTokens + 3 } },
+    { id: requestId, model, choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] },
+    { id: requestId, model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    { id: requestId, model, choices: [], usage: { prompt_tokens: inputTokens, ...details, completion_tokens: 3, total_tokens: inputTokens + 3 } },
   ];
   return new Response(chunks.map(value => `data: ${JSON.stringify(value)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
 }

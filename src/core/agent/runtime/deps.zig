@@ -604,6 +604,8 @@ pub const AgentRuntimeDeps = struct {
     /// such as libfx, which then links no network record.
     note_steering_replaced_request: ?*const fn (ctx: *anyopaque, turn_id: u64, step_id: u64, subagent_id: u64) void = null,
     report_usage: ?*const fn (ctx: *anyopaque, usage: types.Usage) void = null,
+    /// Every observed main-model completion, including absent usage.
+    report_latest_model_usage: ?*const fn (ctx: *anyopaque, usage: types.Usage) void = null,
     report_inner_tool_usage: ?*const fn (ctx: *anyopaque, tool_name: []const u8, usage: types.ToolUsage) void = null,
     // Accent for the +N / -N counts in a committed file's status line.
     // Captured by value at construction; that is safe only while the marker
