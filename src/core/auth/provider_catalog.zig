@@ -55,6 +55,17 @@ const configured_entry = Entry{
     .login_source = .configured,
 };
 
+const gateway_entry = Entry{
+    .id = .gateway,
+    .slug = "vercel",
+    .aliases = &.{ "gateway", "ai-gateway" },
+    .name = "Vercel AI Gateway",
+    .route_name = "Vercel AI Gateway",
+    .description = "AI Gateway billing through AI_GATEWAY_API_KEY",
+    .subscription = false,
+    .login_source = .ai_gateway_api_key,
+};
+
 const unavailable_entry = Entry{
     .id = .gateway,
     .slug = "unavailable",
@@ -66,8 +77,11 @@ const unavailable_entry = Entry{
 };
 
 pub fn find(id: model_provider.ProviderId) *const Entry {
-    if (id == .configured) return &configured_entry;
-    return &unavailable_entry;
+    return switch (id) {
+        .gateway => &gateway_entry,
+        .configured => &configured_entry,
+        .codex, .grok, .google => &unavailable_entry,
+    };
 }
 
 pub fn label(id: model_provider.ProviderId) []const u8 {

@@ -10663,7 +10663,7 @@ test "golden byte-exact JSONL for trace_report record emitters" {
     // 6. writeNetworkCallFields: populated + minimal.
     var nc_full: diagnostics.NetworkCall = .{
         .started_at_ms = 1_700_000_001_000,
-        .kind = .gateway,
+        .kind = .provider,
         .subagent_id = 9,
         .status = 502,
         .duration_ms = 420,

@@ -9793,7 +9793,7 @@ const HistoryProjectionTrace = struct {
             "history",
             "projection_start",
             ctx,
-            "history_turns={d} gateway_messages_before={d} interrupted_turns={d} history_turn_kinds={s}",
+            "history_turns={d} provider_messages_before={d} interrupted_turns={d} history_turn_kinds={s}",
             .{ active_history.len, gateway_messages_before, trace.interrupted_turns, trace.history_turn_kinds },
         );
         return trace;
@@ -9813,7 +9813,7 @@ const HistoryProjectionTrace = struct {
             "history",
             "projection_end",
             ctx,
-            "history_turns={d} gateway_messages={d} added_gateway_messages={d} interrupted_turns={d} history_turn_kinds={s} projected_message_roles={s} partial_interrupted_closures={d}",
+            "history_turns={d} provider_messages={d} added_provider_messages={d} interrupted_turns={d} history_turn_kinds={s} projected_message_roles={s} partial_interrupted_closures={d}",
             .{
                 active_history_len,
                 stable_prefix_len + history_messages.len,
@@ -12837,7 +12837,7 @@ fn processQueuedPromptLoop(
         var current_user_message_index = provider_prompt.current_user_index;
 
         debug_trace.logf("agent", "step start step={d} limit={d} messages={d}", .{ current_step_index, config.agent_step_limit, gateway_instructions.items.len + gateway_messages.items.len });
-        debug_trace.eventf("agent", "step_begin", step_ctx, "step_index={d} step_limit={d} gateway_messages={d}", .{ current_step_index, config.agent_step_limit, gateway_instructions.items.len + gateway_messages.items.len });
+        debug_trace.eventf("agent", "step_begin", step_ctx, "step_index={d} step_limit={d} provider_messages={d}", .{ current_step_index, config.agent_step_limit, gateway_instructions.items.len + gateway_messages.items.len });
 
         var stream_ctx = runtime_assistant_stream.StreamChunkContext{
             .hooks = deps,

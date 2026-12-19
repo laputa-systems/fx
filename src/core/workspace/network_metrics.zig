@@ -34,13 +34,13 @@ pub const ring_capacity: usize = 32;
 pub const failure_ring_capacity: usize = 32;
 
 pub const NetworkCallKind = enum {
-    gateway,
+    provider,
     web_search,
     web_fetch_target,
 };
 
 pub const NetworkCall = struct {
-    kind: NetworkCallKind = .gateway,
+    kind: NetworkCallKind = .provider,
     started_at_ms: i64 = 0,
     duration_ms: u32 = 0,
     status: u16 = 0,

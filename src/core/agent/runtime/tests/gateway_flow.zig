@@ -3232,7 +3232,7 @@ test "processQueuedPrompt traces selected live controls without request payloads
 
     debug_trace.resetForTest();
     defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "planner");
+    try debug_trace.configureForTestWithScopes(alloc, trace_path, "gateway");
 
     const completions = [_]FakeCompletion{.{ .content = "Done" }};
     var gateway = FakeGateway.init(alloc, &completions);
@@ -7185,7 +7185,7 @@ test "processQueuedPrompt resolves catalog capabilities for opaque effort" {
 
     debug_trace.resetForTest();
     defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "planner");
+    try debug_trace.configureForTestWithScopes(alloc, trace_path, "gateway");
 
     const completions = [_]FakeCompletion{.{ .content = "Done" }};
     var gateway = FakeGateway.init(alloc, &completions);
@@ -7231,7 +7231,7 @@ test "processQueuedPrompt traces why stale controls are omitted" {
 
     debug_trace.resetForTest();
     defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "planner");
+    try debug_trace.configureForTestWithScopes(alloc, trace_path, "gateway");
 
     const completions = [_]FakeCompletion{.{ .content = "Done" }};
     var gateway = FakeGateway.init(alloc, &completions);
@@ -11102,7 +11102,7 @@ test "processQueuedPrompt retries replay-safe ReadFailed before success" {
 
     debug_trace.resetForTest();
     defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "planner");
+    try debug_trace.configureForTestWithScopes(alloc, trace_path, "gateway");
 
     const final_chunks = [_][]const u8{"Recovered"};
     const completions = [_]FakeCompletion{

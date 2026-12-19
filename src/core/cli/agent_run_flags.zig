@@ -174,7 +174,7 @@ test "a flag's value rule starts with the flag it is for" {
 test "fleet profile rejects retired provider flags and admits only approved connections" {
     const alloc = std.testing.allocator;
     const configured_provider = @import("../config/configured_provider.zig");
-    for ([_][]const u8{ "gateway", "google", "codex", "grok" }) |name| {
+    for ([_][]const u8{ "google", "codex", "grok" }) |name| {
         var overrides: Overrides = .{};
         defer overrides.deinit(alloc);
         try overrides.apply(alloc, .provider, name);

@@ -38,7 +38,7 @@ Sequence. Profile collapse comes first because the inference collapse depends on
 | D0 | Verification | none | Recorded baseline and the offline contract suite that gates every later slice |
 | D3a | Inference | D0 | One build: the `Profile` enum and every `fleet_profile.enabled` branch gone, the fleet side kept; `-Dprofile=fleet` accepted as a no-op alias, any other value rejected |
 | D1 | Distribution | D0 | SDK, examples, `benchmarks/libfx`, NAPI/WASM/libfx/browser/JS hosts, npm and vendor distribution automation physically absent |
-| D2 | Inference | D3a | Gateway, Codex, Gemini, Grok, OAuth, browser callback, subscription and catalog code and the non-Chat-Completions protocols absent; one configured-connection provider path |
+| D2 | Inference | D3a | Codex, Gemini, Grok, OAuth, browser callback, Vercel sign-in, subscription code and their protocols absent; the configured-connection path and the API-key Gateway remain |
 | D3b | Inference | D2 | Diagnostic string rewriting, retired-name hashing and the hard-gate neutralizer removed (nothing left to neutralize) |
 | D4 | Product | D1, D2 | Web search/fetch, generated titles, cache warming, account/subscription/feedback UI, upgrade, mods/marketplace, GitHub/Slack/talker/notifications/monitoring and team features absent; `src/main.zig` simplified |
 | D5 | Verification | each slice | Tests, TLA+ specs, fuzz corpora, fixtures and CI inventory entries that cover only removed surfaces deleted; retained contracts kept or strengthened |
@@ -58,11 +58,13 @@ Delete `sdk/`, `examples/`, `benchmarks/libfx/`, `src/napi_core_main.zig`, `src/
 
 ### D2 — Inference and auth collapse
 
-One provider path: a configured Chat Completions connection admitted by typed id, endpoint and auth binding. Remove the Vercel gateway, Codex, Gemini and Grok providers, their permission reviewers and catalogs, OAuth and browser callback flows, subscription and credits code, the Responses, Anthropic Messages and Gemini Interactions protocols, and the provider picker UI for them. Preserve OpenRouter ZDR constraints, OpenCode session affinity, oMLX metadata, streaming and tool reduction, usage, connection pooling, retry bounds and cancellation. A retired provider in settings, flags, a saved session or a child request is rejected with a typed error before any effect; never silently rerouted.
+Owner decision 2026-12-18: keep the Vercel AI Gateway. An earlier version of this slice removed it.
+
+Two provider paths: a configured Chat Completions connection admitted by typed id, endpoint and auth binding, and the native Gateway authenticated by `AI_GATEWAY_API_KEY` or a `gateway_endpoint` key file. Keep the Gateway's client, protocol, model catalog and permission reviewer; its web search stays only as long as D4 keeps the tool. Remove Vercel browser sign-in, Token Pass, the team, usage and credits commands, the Codex, Gemini and Grok providers with their permission reviewers and catalogs, OAuth and browser callback flows, subscription code, the Responses, Anthropic Messages and Gemini Interactions protocols, and the provider picker UI for them. Preserve OpenRouter ZDR constraints, OpenCode session affinity, oMLX metadata, streaming and tool reduction, usage, connection pooling, retry bounds and cancellation. A retired provider in settings, flags, a saved session or a child request is rejected with a typed error before any effect; never silently rerouted.
 
 ### D3 — One build
 
-D3a removes the `Profile` type and takes the fleet side of every branch; D3b removes `neutralizeHardGate`, `matchesRetiredCode` and the `tagName` rewriting once D2 leaves nothing to hide. Keep typed connection admission (`approvedConnection`). The strings hard gate stays in the release check.
+D3a removes the `Profile` type and takes the fleet side of every branch; D3b removes `neutralizeHardGate`, `matchesRetiredCode` and the `tagName` rewriting once D2 leaves nothing to hide. Keep typed connection admission (`approvedConnection`). The strings hard gate stays in the release check for the names still retired; `gateway` is no longer one of them.
 
 ### D4 — Product pruning
 
@@ -76,7 +78,7 @@ Delete tests, `tests/tla` models, `tests/fuzz` corpora, E2E fixtures, `scripts/`
 
 Finalize the charter, `AGENTS.md` (drop upstream-merge guidance and removed paths) and this roadmap; add the `fx-rebase` skill modeled on Forge's `forge-rebase`; classify the repository `fork-diverged`. Publish the before/after report (D0 measurements repeated). Release a new immutable fork artifact set only after qualification, keep the previous release as rollback, and update usr and qwen4 pins together.
 
-Hard acceptance: removed surfaces physically absent; one build and one inference architecture; the three connections pass deterministic contract tests; no unauthorized route, credential fallback or permission bypass; usr installer, interactive, Code Mode, ACP and resume contracts pass; qwen4 headless, interactive, local-only, delegation, worktree and concurrency behavior works; replay, accounting and session tests pass; Linux static artifacts build; no material performance regression.
+Hard acceptance: removed surfaces physically absent; one build; the three Chat Completions connections and the Gateway pass deterministic contract tests; no unauthorized route, credential fallback or permission bypass; usr installer, interactive, Code Mode, ACP and resume contracts pass; qwen4 headless, interactive, local-only, delegation, worktree and concurrency behavior works; replay, accounting and session tests pass; Linux static artifacts build; no material performance regression.
 
 The immediate status line (fork PR #1) and Ctrl+G editor (#2) rebase onto the trimmed tree after D3a and D1; their full-session replay captures use OpenRouter while the OpenCode Go quota is exhausted.
 

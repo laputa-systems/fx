@@ -546,7 +546,11 @@ pub fn requestedSource(
     provider: model_provider.ProviderId,
     _: ?credentials.Source,
 ) ?credentials.Source {
-    return if (provider == .configured) .configured else null;
+    return switch (provider) {
+        .configured => .configured,
+        .gateway => .ai_gateway_api_key,
+        .codex, .grok, .google => null,
+    };
 }
 
 pub fn preparationError(failure: CredentialFailure) ?CredentialPreparationError {
@@ -2490,13 +2494,17 @@ pub const StatusSnapshot = struct {
 
     pub fn missingHelp(self: StatusSnapshot, _: MissingHelpSurface) ?[]const u8 {
         if (self.active_source != null) return null;
+        if (self.failure) |failure| if (failure.cause) |cause| if (gateway_endpoint.failureText(cause)) |text| return text;
+        if (self.required_source == .ai_gateway_api_key) return credentials.missing_credential_message;
         return profile_paths.displayText(configured_or_mod_help);
     }
 
     /// `missingHelp`, except that a custom connection's text names where its
     /// auth is set: its mod when `definition` came from one, else settings.json.
     /// Null exactly when `missingHelp` is. Caller owns the text.
-    pub fn missingHelpFor(_: StatusSnapshot, alloc: Allocator, _: MissingHelpSurface, definition: ?*const configured_provider.Definition) Allocator.Error!?[]u8 {
+    pub fn missingHelpFor(self: StatusSnapshot, alloc: Allocator, surface: MissingHelpSurface, definition: ?*const configured_provider.Definition) Allocator.Error!?[]u8 {
+        const help = self.missingHelp(surface) orelse return null;
+        if (!std.mem.eql(u8, help, profile_paths.displayText(configured_or_mod_help))) return try alloc.dupe(u8, help);
         const where = try config_runtime.connectionAuthHome(alloc, definition);
         defer alloc.free(where);
         return try alloc.print(configured_help_for_place, .{where});

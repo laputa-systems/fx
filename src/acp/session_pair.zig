@@ -84,7 +84,7 @@ pub const Choice = struct {
 pub fn choose(in: Inputs) config_runtime.ModelSelectionError!Choice {
     const run_provider: ?ProviderId = if (in.run_provider) |value| value.id else null;
     const provider = run_provider orelse if (in.saved) |pair| pair.provider else in.initialize_provider;
-    if (provider != .configured) return error.FleetProviderUnavailable;
+    if (provider != .configured and provider != .gateway) return error.FleetProviderUnavailable;
     const model = try chooseModel(in, provider, run_provider);
     if (in.saved != null) return .{ .provider = provider, .model = model, .seed_model = null, .flag_provider_model = null };
     const flag_provider: ?ProviderId = if (in.run_provider) |value| (if (value.origin == .flag) value.id else null) else null;
@@ -257,6 +257,7 @@ test "the session pair rule, row by row" {
         .{ .name = "N1 the launch workspace keeps initialize's model", .initialize_provider = omlx(), .launch = .{ .model = "launch-model", .seed_model = "launch-model", .flag_provider_model = null }, .expect = .{ .pair = .{ .provider = omlx(), .model = "launch-model", .seed = "launch-model" } } },
         .{ .name = "N3 --provider in the launch workspace saves initialize's model for it", .initialize_provider = omlx(), .run_provider = .{ .id = remote(), .origin = .flag }, .launch = .{ .model = "remote-model", .seed_model = "local-model", .flag_provider_model = "remote-model" }, .expect = .{ .pair = .{ .provider = remote(), .model = "remote-model", .seed = "local-model", .flag = "remote-model" } } },
         // Loads keep the saved pair and run the flags over it (row A).
+        .{ .name = "L0 a saved Gateway session", .initialize_provider = omlx(), .saved = .{ .provider = .gateway, .model = "saved-model" }, .expect = .{ .pair = .{ .provider = .gateway, .model = "saved-model" } } },
         .{ .name = "L1 a saved model", .initialize_provider = omlx(), .saved = .{ .provider = remote(), .model = "saved-model" }, .models = &.{.{ remote(), "w-remote" }}, .expect = .{ .pair = .{ .provider = remote(), .model = "saved-model" } } },
         .{ .name = "L2 a saved no model takes the workspace's model", .initialize_provider = omlx(), .saved = .{ .provider = remote(), .model = no_model }, .models = &.{.{ remote(), "w-remote" }}, .expect = .{ .pair = .{ .provider = remote(), .model = "w-remote" } } },
         .{ .name = "L3 (row A) --provider runs its workspace model", .initialize_provider = omlx(), .saved = .{ .provider = local(), .model = "saved-model" }, .run_provider = .{ .id = remote(), .origin = .flag }, .models = &.{.{ remote(), "w-remote" }}, .expect = .{ .pair = .{ .provider = remote(), .model = "w-remote" } } },
@@ -266,7 +267,7 @@ test "the session pair rule, row by row" {
         .{ .name = "R2 --provider names a connection the workspace has no model for", .initialize_provider = omlx(), .run_provider = .{ .id = remote(), .origin = .flag }, .expect = .{ .refused = error.ConfiguredModelNotSelected } },
         .{ .name = "X4 a saved no model with none for its provider", .initialize_provider = omlx(), .saved = .{ .provider = local(), .model = no_model }, .expect = .{ .refused = error.ConfiguredModelNotSelected } },
         // A retired provider is refused whoever names it, before anything runs.
-        .{ .name = "X5 a saved session on a retired provider", .initialize_provider = omlx(), .saved = .{ .provider = .gateway, .model = "saved-model" }, .expect = .{ .refused = error.FleetProviderUnavailable } },
+        .{ .name = "X5 a saved session on a retired provider", .initialize_provider = omlx(), .saved = .{ .provider = .google, .model = "saved-model" }, .expect = .{ .refused = error.FleetProviderUnavailable } },
         .{ .name = "X6 --provider names a retired provider", .initialize_provider = omlx(), .run_provider = .{ .id = .codex, .origin = .flag }, .models = &.{.{ omlx(), "w-omlx" }}, .expect = .{ .refused = error.FleetProviderUnavailable } },
         .{ .name = "X7 initialize's provider is a retired one", .initialize_provider = .grok, .expect = .{ .refused = error.FleetProviderUnavailable } },
         // Speed flags: each sets the speed of every new session.
