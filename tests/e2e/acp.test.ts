@@ -12789,6 +12789,68 @@ describe("acp: model-independent", () => {
   );
 
   test(
+    "ACP keeps steering on its selected connection with retired Talker settings",
+    async () => {
+      const firstRequest = deferred<void>();
+      const releaseFirst = deferred<void>();
+      let chats = 0;
+      const fixture = createConfiguredProviderFixture(async body => {
+        const index = ++chats;
+        if (index === 1) {
+          firstRequest.resolve();
+          await releaseFirst.promise;
+        }
+        return configuredCompletion(body.model, index === 1 ? "Initial reply." : "Steered reply.", 12, undefined, "steering-" + index);
+      });
+      Object.assign(fixture.settings, {
+        provider: "omlx",
+        providers: { omlx: fixture.settings.providers.local },
+        models: { omlx: "local-model" },
+        session_titles: false,
+        experimental: { live_steering: true },
+        fast_talker: { omlx: { model: "retired-aux-model", effort: "low" } },
+      });
+      try {
+        fixture.save();
+        client = await AcpClient.create({
+          cwd: fixture.workspace,
+          env: { ...fixture.env, FX_DISABLE_KEYCHAIN: "1" },
+        });
+        const init = await client.request("initialize", { protocolVersion: 1 }, 1) as any;
+        expect(init.result.agentCapabilities._meta.fx.steering).toBe(true);
+        const created = await client.request("session/new", { cwd: fixture.workspace, mcpServers: [] }, 2) as any;
+        expect(created.error).toBeUndefined();
+        await client.readLine();
+
+        sendPrompt(client, 100, "Summarize the first tab.");
+        await firstRequest.promise;
+        sendSteeringPrompt(client, 101, "Use the other tab.");
+        sendPrompt(client, 102, "Unopted second prompt.");
+        expect((await readResponse(client, 102)).error.code).toBe(-32600);
+        expect(fixture.requests.map(request => request.path)).toEqual(["/v1/chat/completions"]);
+        releaseFirst.resolve();
+
+        const { responses } = await readUntilResponses(client, [100, 101]);
+        expect(responses.get(100)!.result.stopReason).toBe("end_turn");
+        const steered = responses.get(101)!.result;
+        expect(steered._meta.fx.steering).toBe("absorbed");
+        expect(steered.usage).toBeUndefined();
+        expect(fixture.requests.map(request => [request.path, request.body.model, request.authorization])).toEqual([
+          ["/v1/chat/completions", "local-model", null],
+          ["/v1/chat/completions", "local-model", null],
+        ]);
+        expect(JSON.stringify(fixture.requests[0]!.body)).not.toContain("Use the other tab.");
+        expect(JSON.stringify(fixture.requests[1]!.body)).toContain("Use the other tab.");
+      } finally {
+        releaseFirst.resolve();
+        await client?.close();
+        fixture.close();
+      }
+    },
+    TIMEOUT,
+  );
+
+  test(
     "ACP reports queued steering as cancelled when the turn is cancelled",
     async () => {
       const root = createIsolatedRoot("fx-acp-steer-cancel-");

@@ -74,6 +74,8 @@ Remove the vendor web search and fetch tools, LLM session titles, cache warming,
 
 The vendor command slice removes native GitHub PR/issue drafting and publishing, the vendor Slack bot installer and implicit MCP preset, the vendor feedback screen, and Herdr reporting. Configured MCP servers, including user-supplied Slack endpoints, retain explicit configuration, authorization and approval. Keep native hooks, generic terminal notifications, and the local Git context used by diagnostic traces. This is one D4 slice, not completion: broader product cuts and cache warming need separate evidence, especially now that the Gateway is retained.
 
+Remove Fast Talker and its experimental auxiliary live-steering path. Native TUI and ACP still steer the active turn on its selected connection and model without a separate consultation. Preserve the session-store v2 accepted-input journal for queued, absorbed, cancelled and replayed steering. This cut does not remove prompt-cache warming or generated titles.
+
 ### D5 — Tests, specs and tooling
 
 Delete tests, `tests/tla` models, `tests/fuzz` corpora, E2E fixtures, `scripts/` checks, `scripts/ci_check_inventory.json` entries and `ci/arch-v2` content that only cover removed surfaces. Port retained first-party checks to XSH when touched. Keep and strengthen TUI replay and golden tests, ACP, MCP, session, permission and accounting contracts.
