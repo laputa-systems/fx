@@ -23,7 +23,6 @@
 //! `scripts/check-recovery-boundary.sh` enforces both in CI.
 
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 
 /// The one entry point. `now_ms` is `std.Io.Clock.boot` in milliseconds,
 /// which keeps counting while the machine sleeps. fx carries out the plan's
@@ -2501,7 +2500,7 @@ test "a question after a send fx could not make is asked again on relaunch, neve
             var resumed: State = .{};
             const relaunch = step(&resumed, .{ .start = .{ .resume_from = saved } }, 20_000);
             testing.expect(relaunch.send == null) catch |err| {
-                std.debug.print("a relaunch sent the request that waited on {s}\n", .{fleet_profile.tagName(later.kind)});
+                std.debug.print("a relaunch sent the request that waited on {s}\n", .{@tagName(later.kind)});
                 return err;
             };
             try testing.expect(waitsForUser(&resumed));
