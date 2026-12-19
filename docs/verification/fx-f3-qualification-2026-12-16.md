@@ -1,7 +1,7 @@
 # FX F3 native composition qualification on the fleet binary (2026-12-16)
 
 Local deterministic qualification of the fork `-Dprofile=fleet` binary for native tool composition. Worktree
-`/Users/josh/repos/laputa-systems/fx/.work/wt/fx-f3`, branch `lane/fx-f3-qualification`, base `8f5051ca3`.
+`/Users/example/repos/laputa-systems/fx/.work/wt/fx-f3`, branch `lane/fx-f3-qualification`, base `8f5051ca3`.
 This lane changes no product code. It adds the fork-specific harness adapter under `tools/code-mode/` and this
 record. Scratch files stay under the ignored `.work/tmp`.
 
@@ -21,7 +21,7 @@ are unmeasured: 0 live jobs, 0 new spend.
 | Date | 2026-12-16 |
 | Worktree / branch / base | `.work/wt/fx-f3`, `lane/fx-f3-qualification`, `8f5051ca3` |
 | Host | macOS 27.2.1 (26B131), Darwin 27.2.0 arm64, Apple M5 Max, 18 CPUs |
-| Owned Zig | `/Users/josh/.local/bin/zig`, version `0.17.1`, sha256 `f8471d0deafcfceef54c881f4bff66cecd0380bb4e36732ff171d2aeff4c7b44` |
+| Owned Zig | `/Users/example/.local/bin/zig`, version `0.17.1`, sha256 `f8471d0deafcfceef54c881f4bff66cecd0380bb4e36732ff171d2aeff4c7b44` |
 | Fork build command | `TMPDIR="$PWD/.work/tmp" zig build -Doptimize=ReleaseSafe -Dprofile=fleet` |
 | Fork build exit | 0 |
 | Fork binary | `zig-out/bin/fx` |

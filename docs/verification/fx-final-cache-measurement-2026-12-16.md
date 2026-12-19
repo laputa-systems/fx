@@ -1,7 +1,7 @@
 # FX final cache measurement on the released fleet binary (2026-12-16)
 
 Bounded live cache measurement of the released fork fleet binary after the session-affinity fix. Worktree
-`/Users/josh/repos/laputa-systems/fx/.work/wt/fx-final-cache`, branch `lane/fx-final-cache-measure`, base
+`/Users/example/repos/laputa-systems/fx/.work/wt/fx-final-cache`, branch `lane/fx-final-cache-measure`, base
 `5c344d9a2` (`5c344d9a264d415147260e62868f3bed5cb5f0e3`). Only this record is tracked; scratch inputs and
 runner outputs live under the worktree's ignored `.work/tmp` and are disposable. No product code, roadmap,
 usr checkout, or main checkout was changed.
@@ -27,7 +27,7 @@ with the workload differences stated below.
 Release assets were verified against `SHA256SUMS` before extraction:
 
 ```sh
-(cd /Users/josh/repos/laputa-systems/fx/.work/tmp/fx-release-set && shasum -a 256 -c SHA256SUMS)
+(cd /Users/example/repos/laputa-systems/fx/.work/tmp/fx-release-set && shasum -a 256 -c SHA256SUMS)
 # exit 0: all six assets OK
 ```
 
@@ -107,8 +107,8 @@ visible in the first two requests and excluded by the turns 3+ steady-state defi
 
 | Command (cwd worktree root unless noted) | Exit | Result |
 | --- | ---: | --- |
-| `(cd /Users/josh/repos/laputa-systems/fx/.work/tmp/fx-release-set && shasum -a 256 -c SHA256SUMS)` | 0 | 6/6 assets OK |
-| `tar -xJf /Users/josh/repos/laputa-systems/fx/.work/tmp/fx-release-set/fx-0.0.20-aarch64-apple-darwin.tar.xz -C .work/tmp/fx-final-cache-tools` | 0 | Extracted verified Darwin asset |
+| `(cd /Users/example/repos/laputa-systems/fx/.work/tmp/fx-release-set && shasum -a 256 -c SHA256SUMS)` | 0 | 6/6 assets OK |
+| `tar -xJf /Users/example/repos/laputa-systems/fx/.work/tmp/fx-release-set/fx-0.0.20-aarch64-apple-darwin.tar.xz -C .work/tmp/fx-final-cache-tools` | 0 | Extracted verified Darwin asset |
 | `shasum -a 256 .work/tmp/fx-final-cache-tools/fx-0.0.20-aarch64-apple-darwin/bin/fx` | 0 | `088d22ce3fd2491be7087876bdfc80cc41654a188a6e38b1f5562ad873b12d90` |
 | `.work/tmp/fx-final-cache-tools/fx-0.0.20-aarch64-apple-darwin/bin/fx --version` | 0 | `0.0.20` |
 | `node .work/tmp/fx-final-cache-tools/run-live.mjs --setup` | 0 | Scratch fixture, settings, shim, token export prepared; settings auth helper unchanged |

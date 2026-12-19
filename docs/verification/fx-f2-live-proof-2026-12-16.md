@@ -2,7 +2,7 @@
 
 Live proof of F2 inclusive accounting on the fork-built `-Dprofile=fleet`
 binary, not upstream 0.0.20. Worktree
-`/Users/josh/repos/laputa-systems/fx/.work/wt/fx-f2-live`, branch
+`/Users/example/repos/laputa-systems/fx/.work/wt/fx-f2-live`, branch
 `lane/fx-f2-live-proof`, base `ac0f3abfb15d3f427bba82ce4ecdebbadffebdad`.
 The only tracked change is this record. Scratch inputs and outputs are under
 the worktree's ignored `.work/tmp` and are disposable.
@@ -10,7 +10,7 @@ the worktree's ignored `.work/tmp` and are disposable.
 ## Binary identity and build
 
 Host: macOS 27.2.1 (26B131), Darwin 27.2.0 arm64. Owned Zig:
-`/Users/josh/.local/bin/zig`, version `0.17.1`, sha256
+`/Users/example/.local/bin/zig`, version `0.17.1`, sha256
 `f8471d0deafcfceef54c881f4bff66cecd0380bb4e36732ff171d2aeff4c7b44`.
 
 Command run from the worktree root:
@@ -304,7 +304,7 @@ the run is recorded.
 
 ## usr `fx-acp-supervisor.ts` double-count analysis (document only; `~/usr` not edited)
 
-Inspected `/Users/josh/usr/tools/pi-subagent-bridge/src/fx-acp-supervisor.ts`:
+Inspected `/Users/example/usr/tools/pi-subagent-bridge/src/fx-acp-supervisor.ts`:
 
 - Lines 30–38: `ModelCallPurpose = "turn" | "auxiliary"`; `TOKEN_KEYS`
   accepts `inputTokens`/`input_tokens`, `outputTokens`/`output_tokens`,

@@ -9,7 +9,7 @@ published, pushed to a release channel, or routed by usr.
 
 **Release artifact set produced and qualified for all three supported targets; publication not
 performed.** Three immutable fleet-profile `ReleaseSafe` archives, per-target provenance manifests,
-and a sorted `SHA256SUMS` are in `/Users/josh/repos/laputa-systems/fx/.work/wt/fx-f4/.work/tmp/fx-f4-release/`.
+and a sorted `SHA256SUMS` are in `/Users/example/repos/laputa-systems/fx/.work/wt/fx-f4/.work/tmp/fx-f4-release/`.
 Every target has execution evidence with an explicit label: Darwin arm64 on the native host,
 Linux arm64 in an arm64 container, and Linux x86_64 in a QEMU x86_64 system guest under TCG
 emulation. The x86_64 target is not claimed native.
@@ -62,7 +62,7 @@ instead, keep the same tag name and update the target SHA in the publish command
   (`LICENSE`, `THIRD_PARTY_NOTICES.md`, `bin`, `bin/fx`), uid/gid 0 with empty names, mtime epoch
   0, and `xz -6 -T1`. The manifest records `"deterministic": true`; rebuilding the same source
   commit reproduced both the binary and archive bytes exactly (below).
-- `.work/` is excluded by `/Users/josh/repos/laputa-systems/fx/.git/info/exclude` line 10
+- `.work/` is excluded by `/Users/example/repos/laputa-systems/fx/.git/info/exclude` line 10
   (`git check-ignore -v .work/tmp/fx-f4-release .work/tmp/fx-f4-release.log` matches `.work/`).
   The repository `.gitignore` does not list `.work/`; it was left unchanged. Artifacts are not
   committed.
@@ -113,7 +113,7 @@ fields:
 Buildlib verification check:
 
 ```sh
-PYTHONPATH=/Users/josh/repos/laputa-systems/buildlib/src python3 - <<'PY'
+PYTHONPATH=/Users/example/repos/laputa-systems/buildlib/src python3 - <<'PY'
 from pathlib import Path
 import json
 from buildlib import release, locks
@@ -132,7 +132,7 @@ the required fields.
 ## Build and reproduction commands
 
 ```sh
-cd /Users/josh/repos/laputa-systems/fx/.work/wt/fx-f4
+cd /Users/example/repos/laputa-systems/fx/.work/wt/fx-f4
 make release OUT_DIR="$PWD/.work/tmp/fx-f4-release"
 # exit 0; runs xsh scripts/release.xsh "$PWD" "$PWD/.work/tmp/fx-f4-release"
 ```
@@ -204,8 +204,8 @@ The parent/owner runs these after moving or referencing the local artifact direc
 or tag exists yet. `SHA256SUMS` must verify before upload.
 
 ```sh
-cd /Users/josh/repos/laputa-systems/fx
-artifacts=/Users/josh/repos/laputa-systems/fx/.work/wt/fx-f4/.work/tmp/fx-f4-release
+cd /Users/example/repos/laputa-systems/fx
+artifacts=/Users/example/repos/laputa-systems/fx/.work/wt/fx-f4/.work/tmp/fx-f4-release
 source=c5d61cadad3e1d0262bc15f40031f2024bda7362
 tag="release-$source"
 (cd "$artifacts" && shasum -a 256 -c SHA256SUMS)
