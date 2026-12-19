@@ -15,6 +15,12 @@ Make forwards `ZIG_FLAGS` to Zig; CI names a native musl target and fixed CPU fl
 
 Linux amd64/arm64 are the ordinary CI gate; native Apple silicon tests are separate and required before publishing that target. No macOS PR gating. No fork release is currently qualified. An unrun test is not a pass. Record exact failures and reasons here rather than broad skips.
 
+### Packaging a qualified source
+
+Run `make release XSH=/path/to/verified/xsh OUT_DIR=/path/to/new/output` from a clean checkout. The bootstrap accepts the owned XSH runtime pinned in `scripts/release-bootstrap.xsh`, verifies the locked Buildlib module archive and installs Zig from the exact host asset in `.github/tools.lock.json`, not from an existing PATH compiler. For offline assembly set `FX_RELEASE_BUILDLIB_ARCHIVE` and `FX_RELEASE_ZIG_ARCHIVE` to those pinned archives; the same length/digest checks still apply.
+
+The command stages the three target artifacts, normalized tar.xz archives, per-target ABI/compiler provenance, and verified checksums. Building or packaging a target does not qualify it. Execute the appropriate native tests and retain per-target evidence before publication; notably, cross-compiled Apple silicon or Linux arm64 is not a native test. The entrypoint does not tag, publish, or update a consumer.
+
 ### Known failures
 
 Known failures at revision `d09ab5f8d` (owned Zig 0.17.1 / CPython 3.15.1 / Bun 1.4.6-dev.eb788fcf, local macOS arm64 host and recorded in [the F0 gates record](verification/fx-f0-gates-2026-12-16.md)):

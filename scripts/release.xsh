@@ -1,14 +1,17 @@
 ##! Build the immutable fleet release artifact set for the three supported targets.
 
+use release_assets
+use release_packaging
+
 type Target = {triple: Str, zig_target: Str, cpu: Str}
 type Captured = {code: Int, out: Str, err: Str}
 
 const PRODUCT = "fx"
-const PROFILE = "fleet"
 const OPTIMIZE = "ReleaseSafe"
 const UPSTREAM_REPOSITORY = "vercel-labs/fx"
 const UPSTREAM_BASE = "ac9f0e85b6c0cfce9530242dcc0ffeb6e9332190"
-const TAR_MTIME = "197001010000.00"
+# Advance only after the corresponding upstream range has been dispositioned and qualified.
+const UPSTREAM_REVIEWED = UPSTREAM_BASE
 
 const TARGETS = [
   Target(triple: "aarch64-apple-darwin", zig_target: "aarch64-macos.27.0", cpu: "apple_m1"),
@@ -55,7 +58,7 @@ proc file_size(file: Path) -> Result[Int, Error] {
   Ok(info.size)
 }
 
-proc build_target(root: Path, out: Path, work: Path, target: Target, version: Str, source: Str, sources_lock: Str, compiler: Map[Any]) -> Result[Unit, Error] {
+proc build_target(root: Path, out: Path, work: Path, target: Target, version: Str, source: Str, sources_lock: Str, compiler_path: Path, compiler: Map[Any], buildlib: Map[Any]) -> Result[Unit, Error] {
   let stem = f"{PRODUCT}-{version}-{target.triple}"
   let archive_name = f"{stem}.tar.xz"
   let manifest_name = f"{stem}.manifest.json"
@@ -69,7 +72,7 @@ proc build_target(root: Path, out: Path, work: Path, target: Target, version: St
     f"-Dtarget={target.zig_target}",
     f"-Dcpu={target.cpu}",
   ]
-  let argv = ["zig", "build"] + flags + [
+  let argv = [compiler_path.display(), "build"] + flags + [
     "--prefix", prefix.display(),
     "--cache-dir", cache.display(),
   ]
@@ -95,46 +98,13 @@ proc build_target(root: Path, out: Path, work: Path, target: Target, version: St
   run_ok(stage_parent, ["cp", "-f", fp"{root}/THIRD_PARTY_NOTICES.md".display(), fp"{stage}/THIRD_PARTY_NOTICES.md".display()], {})?
   run_ok(stage_parent, ["chmod", "755", stage.display(), bin_dir.display(), fp"{bin_dir}/fx".display()], {})?
   run_ok(stage_parent, ["chmod", "644", fp"{stage}/LICENSE".display(), fp"{stage}/THIRD_PARTY_NOTICES.md".display()], {})?
-  let touch_env: Map[Str] = {TZ: "UTC"}
-  let touched = ["touch", "-t", TAR_MTIME,
-    fp"{stage}/LICENSE".display(),
-    fp"{stage}/THIRD_PARTY_NOTICES.md".display(),
-    fp"{bin_dir}/fx".display(),
-    bin_dir.display(),
-    stage.display(),
-  ]
-  run_ok(stage_parent, touched, touch_env)?
-
-  let tar_path = fp"{stage_parent}/{stem}.tar"
-  let tar_argv = [
-    "tar", "-cf", tar_path.display(),
-    "--format", "ustar",
-    "--uid", "0",
-    "--gid", "0",
-    "--uname", "",
-    "--gname", "",
-    "--no-xattrs",
-    "--no-mac-metadata",
-    "-n",
-    stem,
-    f"{stem}/LICENSE",
-    f"{stem}/THIRD_PARTY_NOTICES.md",
-    f"{stem}/bin",
-    f"{stem}/bin/fx",
-  ]
-  run_ok(stage_parent, tar_argv, {})?
-  run_ok(stage_parent, ["xz", "-6", "-T1", "-k", "-f", tar_path.display()], {})?
-  let archive_scratch = fp"{stage_parent}/{archive_name}"
   let archive_out = fp"{out}/{archive_name}"
-  if !archive_scratch.exists()? {
-    fail f"xz produced no {archive_scratch.display()}"
-  }
-  run_ok(stage_parent, ["cp", "-f", archive_scratch.display(), archive_out.display()], {})?
+  let _ = release_packaging.pack(stage, archive_out, target.triple, stem)?
+
   let archive_sha = digest(archive_out)?
   let archive_size = file_size(archive_out)?
 
   var build: Map[Any] = {}
-  build["profile"] = PROFILE
   build["optimize"] = OPTIMIZE
   build["target"] = target.zig_target
   build["cpu"] = target.cpu
@@ -146,14 +116,15 @@ proc build_target(root: Path, out: Path, work: Path, target: Target, version: St
   archive_meta["prefix"] = stem
   archive_meta["members"] = ["LICENSE", "THIRD_PARTY_NOTICES.md", "bin/fx"]
   archive_meta["mtime_epoch"] = 0
-  archive_meta["ordering"] = "explicit sorted path order"
+  archive_meta["ordering"] = "sorted relative paths"
   archive_meta["ownership"] = "uid 0, gid 0, empty names"
-  archive_meta["compression"] = "xz -6 -T1"
+  archive_meta["compression"] = "Buildlib native xz level 6"
   archive_meta["deterministic"] = true
 
   var upstream: Map[Any] = {}
   upstream["repository"] = UPSTREAM_REPOSITORY
   upstream["base_revision"] = UPSTREAM_BASE
+  upstream["reviewed_revision"] = UPSTREAM_REVIEWED
 
   var source_map: Map[Any] = {}
   source_map["repository"] = "laputa-systems/fx"
@@ -175,6 +146,7 @@ proc build_target(root: Path, out: Path, work: Path, target: Target, version: St
   manifest["build_dirty"] = false
   manifest["build"] = build
   manifest["compiler"] = compiler
+  manifest["buildlib"] = buildlib
   manifest["source"] = source_map
   manifest["upstream"] = upstream
   manifest["archive"] = archive_meta
@@ -184,7 +156,7 @@ proc build_target(root: Path, out: Path, work: Path, target: Target, version: St
   Ok()
 }
 
-proc release(root: Path, out: Path) -> Result[Unit, Error] {
+proc release(root: Path, out: Path, buildlib_revision: Str, buildlib_digest: Str, xsh_revision: Str) -> Result[Unit, Error] {
   let dirty = git(root, ["status", "--porcelain", "--untracked-files=no"])?
   if dirty.trim() != "" {
     fail "release requires a clean tracked worktree; commit changes first"
@@ -212,61 +184,49 @@ proc release(root: Path, out: Path) -> Result[Unit, Error] {
   if version == "" {
     fail "cannot read version from src/version.zig"
   }
-  let lock = json.read(fp"{root}/.github/tools.lock.json")?
+  let work_parent = fp"{root}/.work/tmp"
+  work_parent.mkdir(parents: true)?
+  let scratch = fs.tempdir_in(work_parent)?
+  defer { let _ = scratch.close() }
+  let work = scratch.host_path()?
+  let lock_path = fp"{root}/.github/tools.lock.json"
+  let lock = json.read(lock_path)?
   let lock_version = json_text(lock, ["tools", "zig", "version"], "tools.lock zig version")?
   let lock_repository = json_text(lock, ["tools", "zig", "repository"], "tools.lock zig repository")?
   let lock_tag = json_text(lock, ["tools", "zig", "tag"], "tools.lock zig tag")?
-  let target_asset = f"aarch64-apple-darwin"
-  let lock_asset = json_text(lock, ["tools", "zig", "assets", target_asset, "sha256"], "tools.lock zig darwin asset sha256")?
+  let selected = release_packaging.install_compiler(lock_path, fp"{work}/tools")?
   let zig_version_file = fp"{root}/.zig-version".read_text()?.trim()
-  let zig_version = checked(root, ["zig", "version"], {})?.trim()
+  let zig_version = checked(root, [selected.path.display(), "version"], {})?.trim()
   if zig_version != lock_version or zig_version != zig_version_file {
     fail f"zig version mismatch: binary {zig_version}, lock {lock_version}, .zig-version {zig_version_file}"
   }
-  let zig_path_text = checked(root, ["sh", "-c", "command -v zig"], {})?.trim()
-  if zig_path_text == "" {
-    fail "zig is not on PATH"
-  }
-  let zig_real = Path(zig_path_text).resolve()?
-  let zig_sha = digest(zig_real)?
   let sources_lock = digest(fp"{root}/sources.lock.json")?
   var compiler: Map[Any] = {}
   compiler["product"] = "zig"
   compiler["version"] = lock_version
   compiler["repository"] = lock_repository
   compiler["release_tag"] = lock_tag
-  compiler["darwin_asset_sha256"] = lock_asset
-  compiler["binary_sha256"] = zig_sha
+  compiler["host_target"] = selected.host
+  compiler["asset_name"] = selected.asset_name
+  compiler["asset_sha256"] = selected.asset_sha256
+  compiler["binary_sha256"] = selected.binary_sha256
+  let buildlib: Map[Any] = {revision: buildlib_revision, archive_sha256: buildlib_digest, xsh_revision: xsh_revision}
 
-  print f"source {source} version {version} zig {zig_version} {zig_sha}"
-  let work_parent = fp"{root}/.work/tmp"
-  work_parent.mkdir(parents: true)?
-  let scratch = fs.tempdir_in(work_parent)?
-  defer { let _ = scratch.close() }
-  let work = scratch.host_path()?
+  print f"source {source} version {version} zig {zig_version} {selected.binary_sha256}"
   out.mkdir(parents: true)?
   for target in TARGETS {
-    build_target(root, out, work, target, version, source, sources_lock, compiler)?
+    build_target(root, out, work, target, version, source, sources_lock, selected.path, compiler, buildlib)?
   }
 
-  let sums_path = fp"{out}/SHA256SUMS"
-  var sums = ""
-  for target in TARGETS {
-    let stem = f"{PRODUCT}-{version}-{target.triple}"
-    let manifest_name = f"{stem}.manifest.json"
-    let archive_name = f"{stem}.tar.xz"
-    sums = sums + f"{digest(fp"{out}/{manifest_name}")?}  {manifest_name}\n"
-    sums = sums + f"{digest(fp"{out}/{archive_name}")?}  {archive_name}\n"
-  }
-  sums_path.write(sums)?
-  run_ok(out, ["shasum", "-a", "256", "-c", "SHA256SUMS"], {})?
+  let sums_path = release_assets.write_sha256sums(out)?
+  release_assets.verify_sha256sums(out)?
   print f"wrote {sums_path.display()}"
   Ok()
 }
 
 proc entry() -> Int {
-  if args.len() != 2 {
-    eprint "usage: release.xsh REPO_ROOT OUT_DIR"
+  if args.len() != 5 {
+    eprint "internal release entry; run make release to verify the Buildlib inputs"
     return 2
   }
   let root = match Path(args[0]).resolve() {
@@ -277,7 +237,7 @@ proc entry() -> Int {
     }
   }
   let out = Path(args[1])
-  match release(root, out) {
+  match release(root, out, args[2], args[3], args[4]) {
     Ok(_) => 0
     Err(problem) => {
       eprint ("release: " + problem.message)
