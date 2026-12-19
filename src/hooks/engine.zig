@@ -1,7 +1,6 @@
 //! Runs the hooks that match one event and merges their answers into one outcome.
 
 const std = @import("std");
-const fleet_profile = @import("../core/config/fleet_profile.zig");
 const event = @import("event.zig");
 const answer = @import("answer.zig");
 const config = @import("config.zig");
@@ -200,7 +199,7 @@ pub const Engine = struct {
                 .failure => |failed| try arena.print("hook {s} {s} failed ({s}) in {d} ms", .{
                     hook.id,
                     ev.name.fileName(),
-                    fleet_profile.tagName(failed.kind),
+                    @tagName(failed.kind),
                     elapsed,
                 }),
                 // A hook that changed never starts, so it continues above and never reaches this line.
@@ -734,6 +733,11 @@ test "process endings become failures" {
     try std.testing.expectEqualStrings("sig failed: was stopped by signal 9", outcome.notices[1].text);
     try std.testing.expectEqualStrings("big failed: wrote more output than fx reads", outcome.notices[2].text);
     try std.testing.expectEqualStrings("blocker failed: timed out", outcome.notices[3].text);
+    try std.testing.expectEqual(@as(usize, 4), fake.traces.items.len);
+    try std.testing.expectEqualStrings("hook slow PreToolUse failed (timed_out) in 5 ms", fake.traces.items[0]);
+    try std.testing.expectEqualStrings("hook sig PreToolUse failed (signaled) in 5 ms", fake.traces.items[1]);
+    try std.testing.expectEqualStrings("hook big PreToolUse failed (output_too_large) in 5 ms", fake.traces.items[2]);
+    try std.testing.expectEqualStrings("hook blocker PreToolUse failed (timed_out) in 5 ms", fake.traces.items[3]);
 }
 
 test "a signaled hook names the first line of its stderr" {

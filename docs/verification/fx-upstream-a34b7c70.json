@@ -2,14 +2,14 @@
   "base": "ac9f0e85b6c0cfce9530242dcc0ffeb6e9332190",
   "tip": "a34b7c700de90d2aa019d1377809cd10994cd26a",
   "fork": "ccf12c7ea24da137a8933f3837eb5c152d6e3199",
-  "status": "Exact ancestry enumeration (99 landing groups / 444 unique SHAs). Scoped semantic source comparison for 28 landing groups; other entries remain first-pass triage. Mixed groups are not whole-PR approvals. Reviewed upstream pin remains at the prior base.",
+  "status": "All 99 landing scopes compared with exact fork main; 444 constituent commits recorded by landing group. Dispositions apply to the net landing behavior, not every intermediate topic state or the uninspected bodies below. This is source review, not full executable qualification or a change to the reviewed upstream pin.",
   "groups": [
     {
       "pr": 6795,
       "merge": "b551c5751d7df30293d5f2ce4382354111ed0615",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream PGSO hot-inspection harness has no active fleet qualification consumer",
+      "reason": "Upstream PGSO hot-inspection harness has no retained caller.",
       "title": "vercel-labs/fazxes/pgso-hot-inspect-cancel-and-zig-names",
       "members": [
         "b551c5751d7df30293d5f2ce4382354111ed0615",
@@ -23,7 +23,7 @@
       "merge": "b181050e5ff40b82f50e76655cccc92e7de23bd7",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "removed Google account and sign-out flow",
+      "reason": "Shared ACP/CLI/recovery hunks are exclusively removed Google subscription sign-in/sign-out and account state.",
       "title": "vercel-labs/fazxes/stop-google-sign-out-promotion",
       "members": [
         "b181050e5ff40b82f50e76655cccc92e7de23bd7",
@@ -51,7 +51,7 @@
       "merge": "9c4dfbf2c3f497c9582c51f78377f9292c497834",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "retained fx ask live-presentation resize; needs port around current terminal owner and actual PTY replay",
+      "reason": "Retained ask resize/scrollback: current lacks splitAtNewSize and committed-prefix removal. Verify byte ordering, blocked writer, queued mid-paste approval and resize with or without Working.",
       "title": "vercel-labs/fazxes/split-ask-at-resize",
       "members": [
         "9c4dfbf2c3f497c9582c51f78377f9292c497834",
@@ -79,7 +79,7 @@
       "merge": "374878ab171c0612e2aa3e8ada18a69ad533dde7",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "Close already cancels/reaps before server destruction, but TLA Close does not model this. Defer model parity to pinned TLC/JRE; verify ordinary loopback close/reload separately.",
+      "reason": "Actual TLA model and driver only: production server already cancels/reaps before closing; model Close leaves state unchanged. Require pinned JRE/TLC for model and isolate fixture child close if useful.",
       "title": "vercel-labs/fazxes/fix-session-state-model-and-driver",
       "members": [
         "374878ab171c0612e2aa3e8ada18a69ad533dde7",
@@ -98,7 +98,7 @@
       "merge": "51868abd495f6bfdc4aeea9457d04d2472e4b3b4",
       "disposition": "carried",
       "area": "sessions",
-      "reason": "FX #5 carries stale resend-wait cleanup on terminal error/provider switch, verified in focused native tests. The residual image-only Up case has an equivalent focused fork test; no legacy Gateway or experimental capture fixture.",
+      "reason": "FX #5 carries terminal error/switch resend-wait cleanup and verified ordinary focused controls. Image-only Up behavior has a current focused equivalent; no legacy-provider PTY or experimental capture fixture carried.",
       "title": "vercel-labs/fazxes/clear-resend-wait-on-error-end",
       "members": [
         "51868abd495f6bfdc4aeea9457d04d2472e4b3b4",
@@ -111,7 +111,7 @@
       "merge": "c7828625d1f10bf52bfa7f4f036e749579dff483",
       "disposition": "deferred",
       "area": "build",
-      "reason": "Zig skill scanner UX; check whether fleet invokes this old tool and identify Linux-specific impact",
+      "reason": "Active Zig developer-skill checks need explicit unreadable-directory diagnostics. Preserve symlink/nonregular behavior and verify under an ordinary nonprivileged fixture; no new product Python.",
       "title": "vercel-labs/fazxes/refuse-unsearchable-folders-in-zig-source",
       "members": [
         "c7828625d1f10bf52bfa7f4f036e749579dff483",
@@ -126,7 +126,7 @@
       "merge": "9471ae6f197a00ac15c483d7663df7b111895723",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "Normalize an evaluation schema corpus only when a retained matching evaluation consumes it. No session or compaction behavior.",
+      "reason": "Optional retained test fixture only: tool-schema eval still conflates finalized call IDs. Normalize the fixture only if an existing offline eval consumes it; no runtime port.",
       "title": "vercel-labs/fazxes/pair-renamed-tool-call-ids",
       "members": [
         "9471ae6f197a00ac15c483d7663df7b111895723",
@@ -139,7 +139,7 @@
       "merge": "ecab8f0753b1db6530f55f0dcf5f24788d63b2b7",
       "disposition": "deferred",
       "area": "build",
-      "reason": "tests/scripts exist but upstream arch-move changes need evidence the exact helper has an active fleet consumer",
+      "reason": "Manual arch-move staging hygiene only if repository still uses that command; not an active retained required gate.",
       "title": "vercel-labs/fazxes/arch-move-stage-ignored-tracked",
       "members": [
         "ecab8f0753b1db6530f55f0dcf5f24788d63b2b7",
@@ -152,7 +152,7 @@
       "merge": "10a62e89484b6b5934b60f3ca836a5b37f5120c7",
       "disposition": "deferred",
       "area": "sessions",
-      "reason": "Changes the literal result-only system-prompt exception, not compaction. Review as a separate user-visible decision.",
+      "reason": "Changes a literal result-only exception in the system prompt, not storage or compaction mechanics. Treat as product wording only after a local retained use case.",
       "title": "vercel-labs/fazxes/keep-progress-for-summaries",
       "members": [
         "10a62e89484b6b5934b60f3ca836a5b37f5120c7",
@@ -164,7 +164,7 @@
       "merge": "e4ca89b59d01ba30dc02298e1c46de969265eaba",
       "disposition": "deferred",
       "area": "build",
-      "reason": "old architecture check shapes need actual active fleet requirement before bringing new ratchet rules",
+      "reason": "Narrow actual checker gap: retained architecture lane checks Git R records, missing mapped same-basename moves after heavy editing. Port that guard with ordinary move and unrelated-edit fixtures, not older arch-v2 distribution.",
       "title": "vercel-labs/fazxes/lane-same-name-moves",
       "members": [
         "e4ca89b59d01ba30dc02298e1c46de969265eaba",
@@ -177,9 +177,9 @@
     {
       "pr": 6958,
       "merge": "993133bcfe304e11e5d0dc252a7b54c7ac015324",
-      "disposition": "deferred",
+      "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "named approved Token Pass is not in fork; concurrency tests only become useful behind smallest authorized route",
+      "reason": "Multiwriter test covers saved interactive vendor account answers, not native explicit Gateway keys.",
       "title": "vercel-labs/fazxes/wait-out-other-token-pass-writer",
       "members": [
         "993133bcfe304e11e5d0dc252a7b54c7ac015324",
@@ -191,7 +191,7 @@
       "merge": "a828932183c9a44547239222cda5ff121918c3c1",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Grouping/retry/cancellation replay already works; stable early release measured in displayed rows is not demonstrated. Port only if #7020 live/replayed oracle shows the gap.",
+      "reason": "Actual f7684038 slice still needed: matched and orphan tool loops write feedback inside the command batch. Compare live/resume completed rows before feedback with two benign commands; keep permission decisions immutable. Stable painted-group release remains tied to #7020.",
       "title": "vercel-labs/fazxes/group-live-tool-rows",
       "members": [
         "a828932183c9a44547239222cda5ff121918c3c1",
@@ -205,7 +205,7 @@
       "merge": "eda15214181475339e40fd6c2fe879d536312e5a",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "Termux plus host-backed SDK are not supported fleet targets",
+      "reason": "Termux/vendor sign-in/SDK shared changes excluded; consider ordinary typed DNS log naming only if independently useful. No change to x86 poll behavior.",
       "title": "vercel-labs/fazxes/fix-termux-login",
       "members": [
         "eda15214181475339e40fd6c2fe879d536312e5a",
@@ -220,7 +220,7 @@
       "merge": "000a9cf791bbc628ed6a5c0eb0d2b5a818e30525",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "exact-edit contract change affects callers; coordinate model schema, editor operations and permission regression tests",
+      "reason": "User-visible exact edit contract changes across schema, admission and execution. Current edit permits old_string or range-only; qualify existing callers and unchanged file permissions first.",
       "title": "vercel-labs/fazxes/guard-range-edits",
       "members": [
         "000a9cf791bbc628ed6a5c0eb0d2b5a818e30525",
@@ -232,7 +232,7 @@
       "merge": "e54f156125334c33b9bf87148494d56a373ac505",
       "disposition": "deferred",
       "area": "build",
-      "reason": "only upstream architecture-guard documentation until retained checker applicability shown",
+      "reason": "Old architecture guard documentation only with an adopted checker.",
       "title": "vercel-labs/fazxes/exact-guard-docs",
       "members": [
         "e54f156125334c33b9bf87148494d56a373ac505",
@@ -246,7 +246,7 @@
       "merge": "3e0c35d434ada99f69f543905d684595b51305bd",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "bridge capability env ABI/experiment scope changes require explicit consumer and review of environment authority",
+      "reason": "Mixed child environment, shell runtime and bridge wire changes; no consumer for proposed env ABI. Preserve existing scoped bridge and nested cleanup and require explicit user need before switch.",
       "title": "vercel-labs/fazxes/fx-socket-names",
       "members": [
         "3e0c35d434ada99f69f543905d684595b51305bd",
@@ -263,7 +263,7 @@
       "merge": "87a3e778c837efed0fa1c6227c96c577f4afbb0e",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Current replay folds a repeat only after sufficient facts; donor suppresses the phantom running child earlier. Port with #7020 and prove live/replayed repeated rows.",
+      "reason": "Existing repeat merge does not prove there is no phantom pre-arguments row. Include with #7020 and validate early/late repeated call.",
       "title": "vercel-labs/fazxes/keep-command-rows",
       "members": [
         "87a3e778c837efed0fa1c6227c96c577f4afbb0e",
@@ -275,7 +275,7 @@
       "merge": "37a03c66edb94f0cef98a77537db4bc08c095f41",
       "disposition": "deferred",
       "area": "build",
-      "reason": "arch-move policy increase requires evidence of retained CI/tool use",
+      "reason": "Exact old arch-v2 paths only if a retained caller is established.",
       "title": "vercel-labs/fazxes/exact-move-paths",
       "members": [
         "37a03c66edb94f0cef98a77537db4bc08c095f41",
@@ -288,9 +288,9 @@
     {
       "pr": 6922,
       "merge": "db2aa3083a2ed9a9a4b3dca67d6c63bb6e43b9bf",
-      "disposition": "deferred",
+      "disposition": "irrelevant",
       "area": "build",
-      "reason": "narrow TLA helper visibility unrelated to runtime; verify retained build roots first",
+      "reason": "Visibility-only UTC stamp export cleanup; retained ACP driver imports are unused, pinned TLC/JRE parity not in scope here.",
       "title": "vercel-labs/fazxes/keep-utcstamp-private",
       "members": [
         "db2aa3083a2ed9a9a4b3dca67d6c63bb6e43b9bf",
@@ -303,7 +303,7 @@
       "merge": "1551c9e8264dd224509b4a6a766d750c76acb681",
       "disposition": "deferred",
       "area": "build",
-      "reason": "bounded architecture-check input is defensive but target guard applicability not yet established; no exploit reproduction",
+      "reason": "Defensive bounded old checker input handling; source remains but no retained workflow calls that exact old arch-v2 checker. Do not replace the narrower active architecture gate.",
       "title": "vercel-labs/fazxes/limit-arch-v2-check-file-reads",
       "members": [
         "1551c9e8264dd224509b4a6a766d750c76acb681",
@@ -317,7 +317,7 @@
       "merge": "92567cfec6fcc07c10ecfbe35e8cea2b02f3d2e0",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "retained missing-model retry mixed with removed picker/login surfaces; extract only against configured connections",
+      "reason": "When a definitive missing-model response opens recovery, bind intentional same-authority user model selection to that generation. Preserve no stale/duplicate request, no tool replay, and no legacy login or team.",
       "title": "vercel-labs/fazxes/resume-missing-model-wait",
       "members": [
         "92567cfec6fcc07c10ecfbe35e8cea2b02f3d2e0",
@@ -331,7 +331,7 @@
       "merge": "3fc16b6e5f51ff12daf60903a02a0252dd3b3065",
       "disposition": "deferred",
       "area": "build",
-      "reason": "upstream architecture guard updates need active fleet caller evidence",
+      "reason": "Old arch-v2 review corrections require an actual retained caller.",
       "title": "vercel-labs/fazxes/arch-v2-move-rule-review-fixes",
       "members": [
         "3fc16b6e5f51ff12daf60903a02a0252dd3b3065",
@@ -345,7 +345,7 @@
       "merge": "c08091ff7de0614f8df8ce125e7efebe218f819e",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "potentially useful shutdown timing telemetry only if present fleet trace consumes it; avoid reintroducing removed timing/host paths",
+      "reason": "Current has bounded last_shutdown persistence/parser; donor removes delayed stopping feedback and aggregates stage timing. Compare normal/slow quit and pressure, keeping signal/deadline/save semantics; no monitor flush.",
       "title": "vercel-labs/fazxes/quiet-exit-timings",
       "members": [
         "c08091ff7de0614f8df8ce125e7efebe218f819e",
@@ -358,7 +358,7 @@
       "merge": "c8198cc7b486afbb97e77903d10b26b319614ebf",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "larger protocol-module refactor; no named consumer benefit and overlaps codec/schema groups",
+      "reason": "Architecture stack #6970/#6982/#7028/#7045 has no named current consumer. Existing direct ACP JSON-RPC/framing and tests are retained; no broad named-module sharding transplant.",
       "title": "vercel-labs/fazxes/arch-v2-protocol-module",
       "members": [
         "c8198cc7b486afbb97e77903d10b26b319614ebf",
@@ -371,7 +371,7 @@
       "merge": "cdb5cc166b77f9030162b9dfe16e87661d73a4d7",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "Port the final supported_parameters quartet together only at the Gateway serializer. Explicit no-tools transforms the wire request; missing metadata preserves current behavior. Keep image-bearing receipts, native route, canonical history and approvals.",
+      "reason": "Coherent supported_parameters tri-state and wire-only history conversion for explicit native Gateway. Keep canonical tool/image history and approvals; absent metadata preserves current support.",
       "title": "vercel-labs/fazxes/send-no-tools-to-toolless-models",
       "members": [
         "cdb5cc166b77f9030162b9dfe16e87661d73a4d7",
@@ -387,7 +387,7 @@
       "merge": "5c85a6d5420b8d559872e37b6ac36d434cf3f66a",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "Optional report origin can distinguish historical monitor rows from subagent rows, display only. No revival of monitor execution or restart.",
+      "reason": "Display-only old monitor origin label can reuse current parsed monitor-vs-child input and preserve separate rows. No scheduler, approval or stored format changes.",
       "title": "vercel-labs/fazxes/name-monitor-updates",
       "members": [
         "5c85a6d5420b8d559872e37b6ac36d434cf3f66a",
@@ -399,7 +399,7 @@
       "merge": "8696086582b7d62c4b50c1e5d94a9f240fe4fc9f",
       "disposition": "irrelevant",
       "area": "protocol",
-      "reason": "Do not auto-readmit saved monitors or restore restart/journaling under the current product policy; preserve old records' readability.",
+      "reason": "Monitor restore/restart contract excluded; current replay loads old records only to reserve IDs and post a note. Do not revive unattended command starts.",
       "title": "vercel-labs/fazxes/restore-monitors",
       "members": [
         "8696086582b7d62c4b50c1e5d94a9f240fe4fc9f",
@@ -421,9 +421,9 @@
     {
       "pr": 6972,
       "merge": "24cd6834852214591bf91482fc15a060dbf4b3c7",
-      "disposition": "superseded",
+      "disposition": "deferred",
       "area": "gateway",
-      "reason": "chat_completions_protocol.zig::assign_tool_ids already reserves streamed IDs; no duplicated implementation.",
+      "reason": "Older reducer reserves provisional IDs, but omits reservation when wire source equals the accepted live ID. Extract the live-owner/prior-ID preservation only with a benign repeated-ID fixture; five donor tests absent by name.",
       "title": "vercel-labs/fazxes/reserve-streamed-tool-ids",
       "members": [
         "24cd6834852214591bf91482fc15a060dbf4b3c7",
@@ -435,7 +435,7 @@
       "merge": "f2dfe802f015327a65128d3c1eaddb2bfefdc0a2",
       "disposition": "irrelevant",
       "area": "tui",
-      "reason": "automatic update notice intentionally removed",
+      "reason": "Updater-specific welcome/update ordering; ordinary session/fork opens have no upgrade restart or timestamp reset.",
       "title": "vercel-labs/fazxes/show-update-notice-at-bottom",
       "members": [
         "f2dfe802f015327a65128d3c1eaddb2bfefdc0a2",
@@ -449,7 +449,7 @@
       "merge": "04ac1bc7dbbbb8a7ef742a29c8e8f4d07b1d017c",
       "disposition": "deferred",
       "area": "build",
-      "reason": "upstream guard mechanics need verified fleet consumer",
+      "reason": "Old arch-v2 detector support requires an actual retained caller.",
       "title": "vercel-labs/fazxes/arch-v2-move-rule-kept-detectors",
       "members": [
         "04ac1bc7dbbbb8a7ef742a29c8e8f4d07b1d017c",
@@ -460,9 +460,9 @@
     {
       "pr": 6971,
       "merge": "c606fe5f3a5d5f57b4b5b6205cb951549e16b9db",
-      "disposition": "deferred",
+      "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "superseded sign-in model-pick flow; review only independently useful configured-route invariant, no old login revival",
+      "reason": "All shared-file recovery additions implement removed vendor old-login binding/waits; no native API-key standalone fix.",
       "title": "vercel-labs/fazxes/keep-old-login-in-place",
       "members": [
         "c606fe5f3a5d5f57b4b5b6205cb951549e16b9db",
@@ -478,7 +478,7 @@
       "merge": "23683b0c56c3705a2a8e009b3256503d1c6e3ab5",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Live tool keys still have only turn and call identity. Integrate step_id through the in-memory worker/provisional/replay ownership before #7020. Run repeated benign call IDs in distinct steps and same-step collision controls; keep persisted file_review unchanged.",
+      "reason": "Runtime ToolLifecycleId has turn/call, while step order is a separate fact. Scope in-memory lifecycle by step before display stack; preserve persisted IDs and same-step collision handling.",
       "title": "vercel-labs/fazxes/scope-repeated-tool-lifecycles",
       "members": [
         "23683b0c56c3705a2a8e009b3256503d1c6e3ab5",
@@ -494,7 +494,7 @@
       "merge": "9455fcfbf0692fcc151ceb0d535b20c614c3b97a",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Projection counts skill opens but lacks typed skill-name facts and a grouped stream/completion row. Port with #7020, retaining literal C1 controls.",
+      "reason": "Current counts skill opens without typed skill name. Adopt display-only named row facts with #7020 and test collapsed/expanded/replayed grouping and literal control handling.",
       "title": "vercel-labs/fazxes/group-skill-reads",
       "members": [
         "9455fcfbf0692fcc151ceb0d535b20c614c3b97a",
@@ -507,7 +507,7 @@
       "merge": "93e6653e45242922a80dfad51b2c0433ee40b0b0",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "legacy vendor login TLA model no matching retained feature",
+      "reason": "Vendor account-runtime TLA/test runner only.",
       "title": "vercel-labs/fazxes/rebalance-login-per-team-main-parts",
       "members": [
         "93e6653e45242922a80dfad51b2c0433ee40b0b0",
@@ -519,7 +519,7 @@
       "merge": "5cde48e29fb1788e22296190f53221504f08de8c",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "raw provider error propagation needs bounded, typed/redacted review and no policy evasion",
+      "reason": "Retain only a bounded typed/redacted parent-facing reason after defensive redaction and old-schema read checks; no raw detail, route or retry changes.",
       "title": "vercel-labs/fazxes/keep-provider-failure-words",
       "members": [
         "5cde48e29fb1788e22296190f53221504f08de8c",
@@ -532,7 +532,7 @@
       "merge": "f8dbd109a28b601592c2d4189433c03d874b1fc0",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "pure codec split needs exact build/test ownership; review combined with module/protocol consumer rather than copying architecture guards",
+      "reason": "Pure codec split belongs to named protocol redesign only if a consumer requires it; current direct ACP framing remains covered.",
       "title": "vercel-labs/fazxes/arch-v2-jsonrpc-codec-split",
       "members": [
         "f8dbd109a28b601592c2d4189433c03d874b1fc0",
@@ -545,7 +545,7 @@
       "merge": "21cd42fffdd7e47d17c832edec6544645a592ab8",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "broad system-prompt policy text requires retained prompt/eval evidence, not an incidental patch",
+      "reason": "System prompt wording only, no named retained behavioral gap. Current consequential-ambiguity policy remains; no live evaluation.",
       "title": "vercel-labs/fazxes/restore-continue-line",
       "members": [
         "21cd42fffdd7e47d17c832edec6544645a592ab8",
@@ -557,7 +557,7 @@
       "merge": "52c2d780ca157b3d51963c122f96b426c42972d7",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "stable/dev build channels directly conflict with one fleet build and physical source deletion",
+      "reason": "Upstream stable/dev multi-channel exclusions do not transfer to one fleet build with physical removal. No blanket delegation to vendor feature switches.",
       "title": "vercel-labs/fazxes/exclude-experiments",
       "members": [
         "52c2d780ca157b3d51963c122f96b426c42972d7",
@@ -601,7 +601,7 @@
       "merge": "7f281fdb775c120c458f44e8420def21106aff8e",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "raw provider failure propagation across hosts needs safe typed/redacted policy and tests; no raw text path transplant",
+      "reason": "Do not forward raw provider error words into parent output; if needed port only bounded typed/redacted reasons, verify ordinary local failure/success and old read compatibility.",
       "title": "vercel-labs/fazxes/report-subagent-failure-cause",
       "members": [
         "7f281fdb775c120c458f44e8420def21106aff8e",
@@ -611,9 +611,9 @@
     {
       "pr": 6984,
       "merge": "e3712e71ca95c9757da7adefd3fdf3d80b257342",
-      "disposition": "superseded",
+      "disposition": "deferred",
       "area": "tui",
-      "reason": "Native OSC deduplicates identical reports already; ordinary session fork avoids the removed upgrade timestamp reset. No updater re-exec or keep-record environment.",
+      "reason": "Mixed: keep only RIS-gated OSC reporting. Current invalidate/resend runs even for non-RIS repaint; ordinary clear must not duplicate, actual detached/RIS reset must replay once. No updater/process/env restoration.",
       "title": "vercel-labs/fazxes/send-status-only-on-change",
       "members": [
         "e3712e71ca95c9757da7adefd3fdf3d80b257342",
@@ -627,7 +627,7 @@
       "merge": "5bea02c5c8b3a5c65e6f9ea96a7836e8e6af20ba",
       "disposition": "irrelevant",
       "area": "protocol",
-      "reason": "Keep stop/restore policy and readable legacy records without vendor monitor reinstatement, journal or restart.",
+      "reason": "Retired monitor journal and autostart/permission changes do not apply. Keep prior monitor history readable without execution.",
       "title": "vercel-labs/fazxes/auto-start-monitors",
       "members": [
         "5bea02c5c8b3a5c65e6f9ea96a7836e8e6af20ba",
@@ -642,7 +642,7 @@
       "merge": "57b3d46c9544868607badae9210271bedb9d038f",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Draft capture bypasses the stashed Agents composer; quit snapshots pending-open state early; failed reads can be treated as absence. Preserve v1 bytes and key-entry suppression; gate on agent-list/child overlay, early quit, read failure and retry without a provider.",
+      "reason": "Isolated fork follow-on preserves owned draft over overlays and quit after pending-open, retaining v1 bytes and failure distinction. Before merge run exact UI masked-entry/early quit/retry controls; storage-only evidence is not full qualification.",
       "title": "vercel-labs/fazxes/keep-unsent-drafts",
       "members": [
         "57b3d46c9544868607badae9210271bedb9d038f",
@@ -655,7 +655,7 @@
       "merge": "971ae7bf791076dff7b9ddf7d918d9cc6e00dd04",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "stop-key trace retained if current event schema benefits; avoid log churn and compare cancellation behavior",
+      "reason": "Current classifies generic active input, not typed stop-key metrics. Optional bounded metadata for delivered Esc/Ctrl+C; no key/text logging or synthetic events for programmatic/undelivered cancel.",
       "title": "vercel-labs/fazxes/record-stop-keys",
       "members": [
         "971ae7bf791076dff7b9ddf7d918d9cc6e00dd04",
@@ -669,7 +669,7 @@
       "merge": "075be697daaa48a92c7535d1a3e4e84c6f275f3f",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Separate system/hook context from a real answer for #7027, without treating user steering/assistant/tools as answer-free.",
+      "reason": "For #7027, distinguish initial system/hook context from an answer. Actual steering/tool/assistant activity or resumed checkpoints must not trigger give-back.",
       "title": "vercel-labs/fazxes/restore-prompt-after-model-switch",
       "members": [
         "075be697daaa48a92c7535d1a3e4e84c6f275f3f",
@@ -681,7 +681,7 @@
       "merge": "6f7e0299218990379c3890bad887d1e093849ffa",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "prioritize shared defensive error table; inspect currently retained protocols and reject unrelated decoder paths",
+      "reason": "After D2, factor retained resendable/status classification only if exact HTTP and SSE parity. Current overload is already typed; leave excluded protocols and aliases out.",
       "title": "vercel-labs/fazxes/one-provider-error-table",
       "members": [
         "6f7e0299218990379c3890bad887d1e093849ffa",
@@ -694,7 +694,7 @@
       "merge": "1183798c7ff1445b6ff6b5ec03325a7327df0b61",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "dev mods build preparation has no approved retained build channel",
+      "reason": "Mods development distribution channel has no retained caller.",
       "title": "vercel-labs/fazxes/build-mods-serve-lab-as-dev",
       "members": [
         "1183798c7ff1445b6ff6b5ec03325a7327df0b61",
@@ -706,7 +706,7 @@
       "merge": "7a0afb6cbd34985d788518dc5a98c1d62ad4bc35",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "early model pick useful but must respect usr, provider identity and configured-route selection",
+      "reason": "Fold into #6961: early explicit model choice satisfies only the matching recovery generation. Current lacks the exact early claim path; no stale retry.",
       "title": "vercel-labs/fazxes/keep-early-model-pick",
       "members": [
         "7a0afb6cbd34985d788518dc5a98c1d62ad4bc35",
@@ -718,7 +718,7 @@
       "merge": "7e0bcb1ceb865db994f576d92331f93511b344a5",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "base prompt rules/eval surface behavior needs a grounded model-policy and local fixture review",
+      "reason": "Broad prompt restore and eval pipeline; isolate a concrete ordinary local failure before updating retained prompt contracts.",
       "title": "vercel-labs/fazxes/restore-prompt-rules",
       "members": [
         "7e0bcb1ceb865db994f576d92331f93511b344a5",
@@ -730,7 +730,7 @@
       "merge": "a5eb1b5cff4504ea056e554879a86c505b53bafb",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "model image feature retained; newer 7007 and 7059 affect the same capability path, port coherently",
+      "reason": "With #7007/#7059, re-evaluate image capabilities after selecting a same-authority model while preserving attachment and explicit route. No vision tool assumption or provider fallback.",
       "title": "vercel-labs/fazxes/route-images-for-picked-model",
       "members": [
         "a5eb1b5cff4504ea056e554879a86c505b53bafb",
@@ -742,7 +742,7 @@
       "merge": "6fb7790ed8429a082c2eff2d985583f22dfe4e03",
       "disposition": "deferred",
       "area": "build",
-      "reason": "named-module move helper/guard admission depends on actual fleet use",
+      "reason": "Old named-module move table is redundant without a retained named protocol architecture.",
       "title": "vercel-labs/fazxes/arch-v2-named-module-moves",
       "members": [
         "6fb7790ed8429a082c2eff2d985583f22dfe4e03",
@@ -760,7 +760,7 @@
       "merge": "288c9d4a83daeda5b840877375945dd570ca0764",
       "disposition": "deferred",
       "area": "build",
-      "reason": "dead declaration cleanup should use current fork graph rather than upstream deletion sweep",
+      "reason": "Large dead-code sweep is inappropriate against a diverged graph. Recalculate actual fork reachability rather than importing these deletions.",
       "title": "vercel-labs/fazxes/delete-unreferenced-code",
       "members": [
         "288c9d4a83daeda5b840877375945dd570ca0764",
@@ -773,7 +773,7 @@
       "merge": "a8bae61933e4ff6fc77d52fd0d83ea8e96f6aa7d",
       "disposition": "superseded",
       "area": "gateway",
-      "reason": "Existing endpoint-configured native Gateway key with headless non-sign-in is exercised by gateway-api-key.test.ts; no vendor auth picker.",
+      "reason": "Existing saved-credential check sees configured endpoint; real local key-file precedence and API-key controls passed.",
       "title": "vercel-labs/fazxes/count-endpoint-as-saved-key",
       "members": [
         "a8bae61933e4ff6fc77d52fd0d83ea8e96f6aa7d",
@@ -786,7 +786,7 @@
       "merge": "27d1e7ba85e754fba2cd8e77e73491a69158dcec",
       "disposition": "superseded",
       "area": "protocol",
-      "reason": "Valid-empty supports the upstream persisted next-monitor-ID format; this fork intentionally saves no empty record and does not adopt that restart schema.",
+      "reason": "Current writer removes empty snapshots and reader discards them; donor preserves next-monitor-ID in a new persisted empty form for an excluded restart contract.",
       "title": "vercel-labs/fazxes/load-empty-monitor-records",
       "members": [
         "27d1e7ba85e754fba2cd8e77e73491a69158dcec",
@@ -799,7 +799,7 @@
       "merge": "f161596e26da18949042a616701b983939beaca6",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "defensive typed error-field redaction high-priority on retained gateways, match exact signals and safe outward status",
+      "reason": "Defensive redaction: classify decoded secret-field names as well as held/known value forms before trace/session output. Preserve ordinary numeric counters; no provider-message echo path.",
       "title": "vercel-labs/fazxes/mask-secret-named-error-fields",
       "members": [
         "f161596e26da18949042a616701b983939beaca6",
@@ -809,9 +809,9 @@
     {
       "pr": 6998,
       "merge": "45284f1a069852c61679a2b99a86533058ffbce9",
-      "disposition": "irrelevant",
+      "disposition": "deferred",
       "area": "gateway",
-      "reason": "removed interactive vendor sign-in picker and cancellation UI",
+      "reason": "Exclude vendor sign-in. Only consolidate ordinary Ctrl+C/D menu ownership if retained-menu fixture exposes actual gap after D4; current checks already cover close, running and draft.",
       "title": "vercel-labs/fazxes/step-back-sign-in-on-ctrl-c",
       "members": [
         "45284f1a069852c61679a2b99a86533058ffbce9",
@@ -825,7 +825,7 @@
       "merge": "b1fdb7c9be4628f79a1dd80ec7401744e8576969",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream PGSO parallel scripts absent from active fleet build; don't transplant profiling infra",
+      "reason": "Upstream PGSO build scheduling only; not Buildlib shipping or retained tests.",
       "title": "vercel-labs/fazxes/parallelize-pgso-builds",
       "members": [
         "b1fdb7c9be4628f79a1dd80ec7401744e8576969",
@@ -839,7 +839,7 @@
       "merge": "d90babc50ec9d3325d86c94bd7271f0f1dff06d0",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "replacement model effort/speed useful only with usr policy and related 7058 guard",
+      "reason": "In #6961/#7058 preserve explicit same-route replacement effort and speed under usr policy. Current ContinueSelection lacks those values.",
       "title": "vercel-labs/fazxes/carry-picked-effort-and-speed",
       "members": [
         "d90babc50ec9d3325d86c94bd7271f0f1dff06d0",
@@ -854,7 +854,7 @@
       "merge": "2a12ec6557d525a829d7e224d571e8b271e39269",
       "disposition": "deferred",
       "area": "build",
-      "reason": "upstream source-comment cleanup only; don't churn intentionally diverged files",
+      "reason": "522 paths of history/renames and active public-surface guard expansion, not just comments. Avoid broad churn; oversized TLA README reviewed by path/stat, not textual body.",
       "title": "vercel-labs/fazxes/drop-history-notes",
       "members": [
         "2a12ec6557d525a829d7e224d571e8b271e39269",
@@ -871,7 +871,7 @@
       "merge": "0572c28f4416001dcf35ac4ee50ab3f927712514",
       "disposition": "deferred",
       "area": "build",
-      "reason": "architecture guard docs alone, check retained guard footprint first",
+      "reason": "Architecture guard wording only with the exact adopted checker.",
       "title": "vercel-labs/fazxes/arch-docs-gap-claims",
       "members": [
         "0572c28f4416001dcf35ac4ee50ab3f927712514",
@@ -884,7 +884,7 @@
       "merge": "1efd21174f8005bdc9082d8f544f6ac2063b28fe",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "configured image-unsupported versus missing model errors require combined provider tests with 7008/7059",
+      "reason": "In #7008/#7059 distinguish definitive missing model from unsupported image and retain attachment when model absent; benign loopback test.",
       "title": "vercel-labs/fazxes/wait-for-pick-on-missing-model-image",
       "members": [
         "1efd21174f8005bdc9082d8f544f6ac2063b28fe",
@@ -900,7 +900,7 @@
       "merge": "a09b35501cd1d16d63ae999b0fd33084b61026d2",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "removed vendor login followups and model sign-in machinery; no whole carry",
+      "reason": "Preflight/outage and shared CLI JSON changes all serve removed vendor login.",
       "title": "vercel-labs/fazxes/old-login-follow-ups",
       "members": [
         "a09b35501cd1d16d63ae999b0fd33084b61026d2",
@@ -916,7 +916,7 @@
       "merge": "a9fa947357896b5471b628a397d8a65bca055610",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Display-only stack after #6974: replay repeated/queued commands, failed/denied retries, named skill/C1, late targets, resize and once-only scrollback. Preserve persisted identity/permissions. Three binary fuzz-seed bodies unreviewed.",
+      "reason": "After #6974 extract typed display facts and monotonic replay/paint only. Cover late call args, repeated/queued, failed/denied retry, named skill and resize/once-only scrollback. Three binary fuzz seed bodies not inspected.",
       "title": "vercel-labs/fazxes/place-tool-rows-by-facts",
       "members": [
         "a9fa947357896b5471b628a397d8a65bca055610",
@@ -932,7 +932,7 @@
       "merge": "4f101d0f7e6591f82fdbdde2f77255b429cd173f",
       "disposition": "deferred",
       "area": "build",
-      "reason": "isolated temp fixtures improvement narrows to upstream architecture/CI tests; verify exact retained callers",
+      "reason": "Optional retained detect-ci fixture only: keep sibling paths inside each private temp directory. Split from dormant architecture runner tests.",
       "title": "vercel-labs/fazxes/keep-test-files-in-private-temp",
       "members": [
         "4f101d0f7e6591f82fdbdde2f77255b429cd173f",
@@ -944,7 +944,7 @@
       "merge": "82ade6f59d3458aa8aa5728cb819dd2eb369ba00",
       "disposition": "deferred",
       "area": "build",
-      "reason": "source visibility shrink should come from fork reachability rather than an upstream treewide migration",
+      "reason": "437 paths of mechanical visibility changes; use the fork's actual reachability and consumer evidence instead.",
       "title": "vercel-labs/fazxes/narrow-file-local-pub",
       "members": [
         "82ade6f59d3458aa8aa5728cb819dd2eb369ba00",
@@ -958,7 +958,7 @@
       "merge": "4c31532cf83a42b2609ef567e2c15736f92c7664",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "external Grok/Codex vendor provider pins do not govern this native product",
+      "reason": "Retired vendor executable pins.",
       "title": "vercel-labs/fazxes/refresh-provider-pins",
       "members": [
         "4c31532cf83a42b2609ef567e2c15736f92c7664",
@@ -970,7 +970,7 @@
       "merge": "ee0247f01aa7f769656960bf6aabba6d720707be",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "legacy account TLA part outside retained providers",
+      "reason": "Legacy vendor account TLA runner only.",
       "title": "vercel-labs/fazxes/move-legacy-account-to-main-2",
       "members": [
         "ee0247f01aa7f769656960bf6aabba6d720707be",
@@ -982,7 +982,7 @@
       "merge": "b6ef45d0aecdf0c25dd71d1a472b236985ce81e5",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "retained activity clock from Enter through setup, verify async restart/timing witness",
+      "reason": "Mixed: an Enter-to-matching-turn activity clock can cover ordinary setup including hook pause, not team/login/picker restoration. Test queued hidden owner, fake monotonic time and approval pause.",
       "title": "vercel-labs/fazxes/keep-turn-clock",
       "members": [
         "b6ef45d0aecdf0c25dd71d1a472b236985ce81e5",
@@ -999,7 +999,7 @@
       "merge": "a90ac10ad191e74d37eef97e1a747395f721fbea",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "pure-codec move follows 6970/6982; no named consumer requires architectural rename",
+      "reason": "Move codec through a new named door only with an actual consumer and retained layout/framing test coverage.",
       "title": "vercel-labs/fazxes/protocol-codec-move",
       "members": [
         "a90ac10ad191e74d37eef97e1a747395f721fbea",
@@ -1009,9 +1009,9 @@
     {
       "pr": 7009,
       "merge": "255072b77a3a66fcf6a075fb0e86f246efd92d7b",
-      "disposition": "irrelevant",
+      "disposition": "deferred",
       "area": "tui",
-      "reason": "Removed vendor updater restart/status is excluded; preserve ordinary Ctrl+G and native resume sidecar.",
+      "reason": "Mixed: ordinary-exit status should not flash stale working/blocked and should allow a natural final result exactly once. Donor also has removed updater restart; never carry that portion.",
       "title": "vercel-labs/fazxes/hold-status-through-restart-release",
       "members": [
         "255072b77a3a66fcf6a075fb0e86f246efd92d7b",
@@ -1026,7 +1026,7 @@
       "merge": "a7e2a3e3b37899af02c0547e857ea6cba647f7aa",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream temporary draft uploads/external release dry-run not applicable to immutable fleet Buildlib",
+      "reason": "Vendor draft release upload/constraints; not the independent Buildlib publication path.",
       "title": "vercel-labs/fazxes/receive-dry-run-builds",
       "members": [
         "a7e2a3e3b37899af02c0547e857ea6cba647f7aa",
@@ -1040,7 +1040,7 @@
       "merge": "449f78946e5ed00386a16f6c5831b6c3b64b7be3",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "removed generic vendor sign-in popup/policy; Token Pass route must be separately approved and narrow",
+      "reason": "Browser sign-in and team modal lifetime; no retained generic body.",
       "title": "vercel-labs/fazxes/open-sign-in-only-on-screen",
       "members": [
         "449f78946e5ed00386a16f6c5831b6c3b64b7be3",
@@ -1054,7 +1054,7 @@
       "merge": "255e814a1f89e3f9970f12ad9d2a226eacf3cd18",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "nightly upstream fuzz matrix not activated on fleet; don't resurrect dispatch",
+      "reason": "Vendor nightly fuzz matrix workflows absent. Retained local fixtures stay under the existing gate.",
       "title": "vercel-labs/fazxes/split-fuzz-matrix",
       "members": [
         "255e814a1f89e3f9970f12ad9d2a226eacf3cd18",
@@ -1066,7 +1066,7 @@
       "merge": "23c52ca630068d6a6f011cd0cefbe832dffd2006",
       "disposition": "carried",
       "area": "tui",
-      "reason": "FX #5 carries final bounded literal normalization and eight focused controls; native filtered Zig witness passed, and no extra provider dependency.",
+      "reason": "Final bounded literal normalization exact blob 137405667aadef1e465bafe8be836d538d5bac22 in FX #5, with focused native controls. No unmet behavior in the literal slice.",
       "title": "vercel-labs/fazxes/keep-literal-stars",
       "members": [
         "23c52ca630068d6a6f011cd0cefbe832dffd2006",
@@ -1085,7 +1085,7 @@
       "merge": "595d0c38368a4615005245f60b047ca97d350635",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "PTY timing around approval paint; grouped with retained test proof, no change to permission rules",
+      "reason": "One test file only: retained driver includes pre-resize paints; update oracle to use the actually held postcut rows. The normal file wrapper still requires pinned tmux; no bypass to count a skip as pass.",
       "title": "vercel-labs/fazxes/wait-for-kept-approval-paint",
       "members": [
         "595d0c38368a4615005245f60b047ca97d350635",
@@ -1097,7 +1097,7 @@
       "merge": "df80e905fdc8178e7b8519e950b35c32e0773746",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "PGSO native runner/worktree infrastructure intentionally outside fleet Buildlib; retain measurement evidence principle",
+      "reason": "Upstream PGSO native runner/worktree infrastructure; no retained call path.",
       "title": "vercel-labs/fazxes/add-pgso-native-runner",
       "members": [
         "df80e905fdc8178e7b8519e950b35c32e0773746",
@@ -1114,7 +1114,7 @@
       "merge": "a4aa5a6381a726eb2e50cbe09147e6ea8599fb8c",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "saved vendor login parser unused without removed sign-in surface",
+      "reason": "Retired saved-login index parser, not the native key file parser.",
       "title": "vercel-labs/fazxes/read-full-size-login-entries",
       "members": [
         "a4aa5a6381a726eb2e50cbe09147e6ea8599fb8c",
@@ -1126,7 +1126,7 @@
       "merge": "ae05a7abdddb9c0621aa9044044ad37754ec3f73",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Port the final table-only unfinished suffix/entity hold, not global cancellation suppression. Gate ordinary cancelled literal punctuation and stable committed/open table frame across widths.",
+      "reason": "Port final table-only incomplete token suffix/entity hold, not global cancellation suppression. Compare committed/open table frame across widths and preserve plain cancellation punctuation.",
       "title": "vercel-labs/fazxes/keep-table-frame-while-streaming",
       "members": [
         "ae05a7abdddb9c0621aa9044044ad37754ec3f73",
@@ -1139,7 +1139,7 @@
       "merge": "ba0be39b309cd72c416cc7506adfa4abadb01436",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "terminal WASM excluded explicitly",
+      "reason": "Removed terminal SDK and WASM input limit.",
       "title": "vercel-labs/fazxes/lift-term-wasm-ceiling",
       "members": [
         "ba0be39b309cd72c416cc7506adfa4abadb01436",
@@ -1151,7 +1151,7 @@
       "merge": "dedca783c1665810dae5ab736cc0bbbb52bf4a85",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "system prompt reply-language logic changes broad behavior; try cleanly scoped local eval first",
+      "reason": "Existing reply policy already honors user language. Adopt only a specific local user-language failure fixture; no global prompt/transcript transplant.",
       "title": "vercel-labs/fazxes/keep-user-language",
       "members": [
         "dedca783c1665810dae5ab736cc0bbbb52bf4a85",
@@ -1163,7 +1163,7 @@
       "merge": "c14224183953358845240b8acb2ce37a2e97780b",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Current cut completion snapshots final covers and misses a transient ordinary overlay. Latch queued and active copy covers; proof needs clipboard content and preserved draft during transient cover, deletion in uninterrupted control.",
+      "reason": "Completion sees final cover only; latch transient ordinary overlays for active/queued copy. Copy should land but text remain during a transient cover; uninterrupted cut still deletes.",
       "title": "vercel-labs/fazxes/keep-cut-text-after-covers-close",
       "members": [
         "c14224183953358845240b8acb2ce37a2e97780b",
@@ -1175,7 +1175,7 @@
       "merge": "4aa73138dbe271f5908a5b98ef52edbb64c2fbae",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "parent-denied/unanswered typed labels high-priority if both denial preservation and no authority changes tested",
+      "reason": "Present explicit parent denied versus no answer as typed non-execution outcomes, retaining the same approval decision and backwards record decoding. Do not import an authority change.",
       "title": "vercel-labs/fazxes/parent-approval-denial-reasons",
       "members": [
         "4aa73138dbe271f5908a5b98ef52edbb64c2fbae",
@@ -1188,7 +1188,7 @@
       "merge": "c79d96a4d178998a68d1bf1b5822420674b374f1",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream externally staged PGSO release signing is not fleet release policy",
+      "reason": "Vendor staged release infrastructure is outside the Buildlib-native fork.",
       "title": "vercel-labs/fazxes/receive-release-builds",
       "members": [
         "c79d96a4d178998a68d1bf1b5822420674b374f1",
@@ -1200,7 +1200,7 @@
       "merge": "c2c38e44249d8e0a1e4caeaf6ddbef6fb0d8ecf1",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Optional Fast badge: use explicit catalog capability when listed, pending binding while unlisted; no provider, session or picker-auth changes.",
+      "reason": "Fast badge only: available catalog must override stale native capability binding; pending explicit binding useful while unlisted. Keep model routes, actual Fast settings and credentials untouched.",
       "title": "vercel-labs/fazxes/fix-resumed-fast-mark",
       "members": [
         "c2c38e44249d8e0a1e4caeaf6ddbef6fb0d8ecf1",
@@ -1213,7 +1213,7 @@
       "merge": "a2bf7e8ad2203e13b58786655b9ad9c80eaadf22",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream PGSO profile application has no selected fleet pipeline",
+      "reason": "Upstream PGSO profile-application order, not fleet product builds.",
       "title": "vercel-labs/fazxes/apply-profile-before-opt-size",
       "members": [
         "a2bf7e8ad2203e13b58786655b9ad9c80eaadf22",
@@ -1225,7 +1225,7 @@
       "merge": "a5fa2b7a5f250cc0b18266d7b98b78c30f64831a",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "removed Grok vendor release",
+      "reason": "Retired direct vendor model executable pin.",
       "title": "vercel-labs/fazxes/refresh-grok-release-pin",
       "members": [
         "a5fa2b7a5f250cc0b18266d7b98b78c30f64831a",
@@ -1237,7 +1237,7 @@
       "merge": "11fa29e8eba3288c50a8a8129be6f7ddf2b3622a",
       "disposition": "deferred",
       "area": "build",
-      "reason": "declaration-use guard may improve debt only after existing fork runtime reachability/formatters boundary check",
+      "reason": "Optional declaration-use/reachability guard needs retained graph and owned test proof first; keep current unused-import gate.",
       "title": "vercel-labs/fazxes/check-declaration-use",
       "members": [
         "11fa29e8eba3288c50a8a8129be6f7ddf2b3622a",
@@ -1255,7 +1255,7 @@
       "merge": "7fa7a6529d29bb137cc65d099e6e1c2491bc494d",
       "disposition": "deferred",
       "area": "tui",
-      "reason": "Requires #6993+#7003. Own draft write before input withdrawal, then verify same owner and rollback with no duplicate send/no lost text, v1 decoding, no automatic resend of answered/image/foreign input. Exclude legacy provider/TLA glue.",
+      "reason": "Require #6993 and #7003. Preserve owned draft before withdrawal, prove no lost/duplicate text on restart/rollback and no automatic resend after answer, image edge or foreign owner; keep v1.",
       "title": "vercel-labs/fazxes/send-given-back-prompt-once",
       "members": [
         "7fa7a6529d29bb137cc65d099e6e1c2491bc494d",
@@ -1272,7 +1272,7 @@
       "merge": "faaa736cf9cc15a0a98fd1031da79102f9ecb054",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "After D2 extract only native explicit fixed-window HTTP 429 quota stop. Keep generic 429 retry budget and same selected provider, with no inferred key scope or account UI.",
+      "reason": "Native fixed-window HTTP 429 stop only, preserving normal generic retry and same explicit connection. Existing 403/bounded generic 429 covers neither window-stop semantics nor billing. No FX-account UI or client-side scope inference.",
       "title": "vercel-labs/fazxes/show-usage-limits",
       "members": [
         "faaa736cf9cc15a0a98fd1031da79102f9ecb054",
@@ -1296,7 +1296,7 @@
       "merge": "cd32510631f83466a57ced1abd2803417f301c98",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "ready child waiting on noted approval useful; test noted/unnoted + counterpart no change to permission authority",
+      "reason": "Retained awaitMailOrQuiet already handles all-noted approvals, but explicit waitForMail does not. For fake session use current parent ownership, distinguish all noted from note pending/real queued mail, and leave ordinary approve/deny/resume unchanged.",
       "title": "vercel-labs/fazxes/unblock-subagent-wait-on-own-approvals",
       "members": [
         "cd32510631f83466a57ced1abd2803417f301c98",
@@ -1310,7 +1310,7 @@
       "merge": "487426289a309a4704f287a20942492097ec3282",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream PGSO training toolset not in active fork build",
+      "reason": "Upstream PGSO workload training is outside native fleet release.",
       "title": "vercel-labs/fazxes/train-pgso-on-workloads",
       "members": [
         "487426289a309a4704f287a20942492097ec3282",
@@ -1323,7 +1323,7 @@
       "merge": "a52e14dbfa3bdb96cbda6a355d5e083097f8bb23",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream PGSO isolated build scripts absent; fleet tests use own runner/permission policy",
+      "reason": "Isolated PGSO runner tests have no retained caller.",
       "title": "vercel-labs/fazxes/isolate-pgso-unit-tests",
       "members": [
         "a52e14dbfa3bdb96cbda6a355d5e083097f8bb23",
@@ -1335,7 +1335,7 @@
       "merge": "1790ba8e60805e815050114481c3110f260ab7d0",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream version/distribution choreography is not fleet release version authority",
+      "reason": "Vendor release/version label plus private visibility in the old Token Pass helpers; no runtime fix or fork release authority.",
       "title": "vercel-labs/prepare-v0.0.21",
       "members": [
         "1790ba8e60805e815050114481c3110f260ab7d0",
@@ -1348,7 +1348,7 @@
       "merge": "6e1fc8a77973e3a77e2f84c3f7e8f56768152c16",
       "disposition": "carried",
       "area": "protocol",
-      "reason": "FX #5 keeps skill discovery warnings in trace only; neither chat nor an opt-in notice. Other notices unchanged; two controlled local ACP cases passed.",
+      "reason": "FX #5 carries trace-only skill-discovery warnings with no chat or opt-in notice. Two model-independent native ACP fixtures passed both capability modes; other notices unchanged.",
       "title": "vercel-labs/fazxes/quiet-acp-skill-warnings",
       "members": [
         "6e1fc8a77973e3a77e2f84c3f7e8f56768152c16",
@@ -1360,7 +1360,7 @@
       "merge": "b37e55db92a4a94b4a94232b3198ef9650326a7f",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "image capability feedback follows 7008/7007; cross-talk review with provider worker and usr route policy",
+      "reason": "In #7008/#7007 resolve expressly selected model's capabilities before image classification; no inferred route or vision-tool fallback.",
       "title": "vercel-labs/fazxes/route-picked-model-images-after-capabilities",
       "members": [
         "b37e55db92a4a94b4a94232b3198ef9650326a7f",
@@ -1372,7 +1372,7 @@
       "merge": "473cd233a9523a80168fd228c192d1ae4f07c73c",
       "disposition": "irrelevant",
       "area": "build",
-      "reason": "upstream reuse/mutate release workflow incompatible with immutable independent fleet release",
+      "reason": "Reusing vendor release infrastructure does not apply to independently built and verified artifacts.",
       "title": "vercel-labs/fazxes/reuse-m6-release",
       "members": [
         "473cd233a9523a80168fd228c192d1ae4f07c73c",
@@ -1384,7 +1384,7 @@
       "merge": "5f5b1a874fc6be8089c52759e379bf7422805b04",
       "disposition": "deferred",
       "area": "protocol",
-      "reason": "generated ACP v1 schema brings 5k+ lines; no named current consumer requirement, defer codec/module chain and generator tooling",
+      "reason": "Generated ACP v1 types add about 5.4k lines and depend on preceding architecture stack; no needed current consumer identified.",
       "title": "vercel-labs/fazxes/add-acp-v1-message-types",
       "members": [
         "5f5b1a874fc6be8089c52759e379bf7422805b04",
@@ -1405,7 +1405,7 @@
       "merge": "a0f72b2395bce4248415f860646f1eb478925c55",
       "disposition": "deferred",
       "area": "gateway",
-      "reason": "selected model must not take rejected model settings; check same usr policy and grouped 7006",
+      "reason": "With #7006/#6961 do not carry a rejected model's Fast change or failed streak into a user-selected replacement. Preserve durable recovery and explicit same authority.",
       "title": "vercel-labs/fazxes/keep-rejected-model-settings-off-pick",
       "members": [
         "a0f72b2395bce4248415f860646f1eb478925c55",
@@ -1418,7 +1418,7 @@
       "merge": "9730660259368c18f6a9d30cac04b6ec69ed09f8",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "old subagent vendor sign-in adoption outside product boundary",
+      "reason": "Subagent UI adopts vendor sign-in specifically, not ordinary approvals or configured providers.",
       "title": "vercel-labs/fazxes/restore-subagent-sign-in-adoption",
       "members": [
         "9730660259368c18f6a9d30cac04b6ec69ed09f8",
@@ -1430,7 +1430,7 @@
       "merge": "a34b7c700de90d2aa019d1377809cd10994cd26a",
       "disposition": "irrelevant",
       "area": "gateway",
-      "reason": "Do not introduce the upstream temporary web-search toggle or SDK restore. Planned physical D4 removal is a separate release gate and is not claimed complete.",
+      "reason": "Six landing paths implement a temporary web-search toggle. Planned D4 physical removal is separate and not complete; do not restore old SDK or add an interim toggle.",
       "title": "vercel-labs/esteban/disable-web-search",
       "members": [
         "a34b7c700de90d2aa019d1377809cd10994cd26a",
@@ -1459,5 +1459,26 @@
       "merged_commit": "f4c96009646546107118e6b237f04a97435dc311"
     }
   ],
-  "semantic_review_basis": "Fork main f4c96009646546107118e6b237f04a97435dc311. Source/diff review unless the disposition explicitly cites a qualified extraction."
+  "semantic_review_basis": "Fork main 2d0b89c5da873930f36953ee06d982ec4226e5ac, tree 21469f88b1f2b104c9cfc2e3dec0b8f6cab5b190; upstream range ac9f0e85b6c0cfce9530242dcc0ffeb6e9332190..a34b7c700de90d2aa019d1377809cd10994cd26a.",
+  "semantic_review_scope": {
+    "landing_groups_by_area": {
+      "build": 31,
+      "gateway": 28,
+      "protocol": 18,
+      "sessions": 2,
+      "tui": 20
+    },
+    "dispositions": {
+      "irrelevant": 31,
+      "deferred": 63,
+      "carried": 3,
+      "superseded": 2
+    },
+    "limits": [
+      "Exact first-parent landing membership, actual landed source/file scope, and matching source on the fork were reviewed. Material mixed groups are split in the disposition notes rather than blanket-cherry-picked.",
+      "Two vendor Token Pass usage binary seeds in the Gateway set and three typed-row fuzz binary seeds in #7020 lack reviewed textual bodies; none is claimed qualified.",
+      "The oversized TLA README hunk in #6997 was checked by path/stat, not textual body. Broad architecture sweeps remain concretely deferred.",
+      "Provider, protocol, persistence, approvals and release acceptance remain governed by executable gates; a documented deferred candidate is not a port."
+    ]
+  }
 }
