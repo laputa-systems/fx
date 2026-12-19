@@ -20,7 +20,6 @@ test {
     _ = @import("core/auth/google_oauth.zig");
     _ = @import("core/auth/google_session.zig");
     _ = @import("core/session_usage/session_usage.zig");
-    _ = @import("core/talker/reply.zig");
     _ = @import("usage/cache.zig");
     _ = @import("usage/google.zig");
     _ = @import("core/auth/pending_revocation.zig");
@@ -43,7 +42,6 @@ test {
     _ = @import("core/cli/cli_flags.zig");
     _ = @import("core/cli/cli_replay.zig");
     _ = @import("core/config/configured_provider.zig");
-    _ = @import("core/config/fast_talker.zig");
     _ = @import("core/execution/process_tree.zig");
     _ = @import("core/shortcuts/shortcut_map.zig");
     _ = @import("core/app/app_agents_runtime.zig");
