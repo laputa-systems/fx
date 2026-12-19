@@ -14178,6 +14178,7 @@ fn processQueuedPromptLoop(
                 }
                 agent.observeUsage(completion.usage);
                 recordReply(deps, &job, &completion.receipt());
+                if (deps.report_latest_model_usage) |report| report(deps.ctx, completion.usage);
                 // The completion buffer is step-scoped, so no cross-step
                 // dedupe: each completion reports its serving provider once.
                 // The push_event callback takes ownership of the payload on

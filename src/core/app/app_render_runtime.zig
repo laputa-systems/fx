@@ -1115,6 +1115,7 @@ pub fn Runtime(comptime App: type) type {
 
             const waits = agents.waitsOf(agent);
             var statusline = buildStatuslineItems(app, agent, visible_capabilities);
+            if (pending_model != null) statusline.context_used = 0;
             if (comptime agents.hasAgentField(App, "routed_model")) {
                 if (pending_model == null) {
                     const shown_provider = provider_runtime.providerOf(app, agent);
@@ -1345,6 +1346,27 @@ pub fn Runtime(comptime App: type) type {
             if (app.statusline_context) {
                 items.context_used = agents.loadTotal(&agent.total_input_tokens);
                 items.context_total = visible_capabilities.context_window;
+                if (comptime @hasField(AppAgent, "worker")) {
+                    if (comptime @hasDecl(@TypeOf(agent.worker), "effectiveAgentTurnSettings")) {
+                        items.auto_compact_percent = agent.worker.effectiveAgentTurnSettings().auto_compact_percent;
+                    }
+                }
+            }
+            if (comptime agents.hasAgentField(App, "latest_cache_hit_encoded")) {
+                const encoded = agents.loadTotal(&agent.latest_cache_hit_encoded);
+                if (encoded > 0) items.latest_cache_hit_tenths = @intCast(encoded - 1);
+            }
+            if (comptime agents.hasAgentField(App, "session_persistence")) {
+                if (comptime @hasField(@TypeOf(agent.session_persistence), "v2")) {
+                    if (agent.session_persistence.v2) |session| {
+                        if (session.footerUsageSnapshot()) |snapshot| {
+                            items.usage = snapshot.usage;
+                            items.billing = snapshot.billing;
+                        } else |err| {
+                            debug_trace.logf("ui", "footer usage read failed err={s}", .{@errorName(err)});
+                        }
+                    }
+                }
             }
             if (comptime @hasField(App, "statusline_session")) {
                 if (app.statusline_session) {

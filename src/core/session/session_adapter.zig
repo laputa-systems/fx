@@ -2542,6 +2542,8 @@ pub const Session = struct {
     /// is. Read with `usage` while `experimental.provider_usage` is on;
     /// owned, with a foreign record's text.
     providers: ?*session_usage.Saved = null,
+    /// Derived from the committed usage record. Invalidated only by a successful write.
+    footer_usage_cache: ?FooterUsageSnapshot = null,
     /// Next accepted-input id candidate on this session handle.
     next_input_id: u64 = 1,
     /// Highest log seq known on this session, guarded by `host.write_lock`.
@@ -5400,6 +5402,7 @@ pub const Session = struct {
         _ = try self.write(&.{.{ .set = .{ .key = .usage, .value = value } }});
         self.usage = total;
         kept.* = next.*;
+        self.footer_usage_cache = null;
     }
 
     /// `recordUsage` while `experimental.provider_usage` is off: the D92
@@ -5416,6 +5419,36 @@ pub const Session = struct {
         const value = try std.json.Stringify.valueAlloc(sa, total, .{});
         _ = try self.write(&.{.{ .set = .{ .key = .usage, .value = value } }});
         self.usage = total;
+        self.footer_usage_cache = null;
+    }
+
+    pub const FooterUsageSnapshot = struct {
+        usage: types.Usage = .{},
+        billing: ?session_usage.FooterBilling = null,
+    };
+
+    /// Read a coherent, bounded projection of the existing persisted record.
+    /// Only a successful record write invalidates it; normal frames take
+    /// one lock and copy a small value, without ledger walks or allocation.
+    pub fn footerUsageSnapshot(self: *Session) !FooterUsageSnapshot {
+        self.mutex.lockUncancelable(io_mod.getIo());
+        defer self.mutex.unlock(io_mod.getIo());
+        if (self.footer_usage_cache) |cached| return cached;
+        var scratch = std.heap.ArenaAllocator.init(self.alloc);
+        defer scratch.deinit();
+        const sa = scratch.allocator();
+        const totals = self.usage orelse try self.savedUsage(sa);
+        self.usage = totals;
+        var snapshot: FooterUsageSnapshot = .{ .usage = totals };
+        if (experiments.on(.provider_usage)) {
+            const record = self.providers orelse try self.savedProviders(sa);
+            snapshot.billing = switch (record.*) {
+                .ledger => |*ledger| ledger.footerBilling(totals),
+                .absent, .foreign => null,
+            };
+        }
+        self.footer_usage_cache = snapshot;
+        return snapshot;
     }
 
     /// The providers record the log's newest `set usage` holds, now owned
@@ -12983,6 +13016,10 @@ test "a session keeps each provider's requests across a stop and a resume, and t
     const resumed = try Session.resumeSession(testing.allocator, &t.store, .{ .id = id }, "/w", .ask);
     defer resumed.close();
     const after_stop = try savedProviderUsage(resumed, a);
+    const initial_footer = try resumed.footerUsageSnapshot();
+    try testing.expectEqual(@as(?u64, 650), initial_footer.usage.input_tokens);
+    try testing.expect(initial_footer.billing.?.unattributed);
+    try testing.expectEqualDeep(initial_footer, try resumed.footerUsageSnapshot());
     try testing.expectEqual(@as(?u64, 650), after_stop.totals.input_tokens);
     try testing.expectEqual(@as(?u64, 89), after_stop.totals.cache_read_tokens);
     const ledger = &after_stop.saved.ledger;
@@ -12995,6 +13032,9 @@ test "a session keeps each provider's requests across a stop and a resume, and t
     // The resume replays nothing into the record; a new request counts.
     try resumed.recordUsage(.{ .usage = .{ .input_tokens = 12_000, .output_tokens = 800 }, .source = .{ .provider = "codex", .billing = .subscription, .request_id = "resp_1" } });
     const after_resume = try savedProviderUsage(resumed, a);
+    const updated_footer = try resumed.footerUsageSnapshot();
+    try testing.expectEqual(@as(?u64, 12_650), updated_footer.usage.input_tokens);
+    try testing.expectEqual(@as(u32, 1), updated_footer.billing.?.subscription_requests);
     try testing.expectEqual(@as(?u64, 12_650), after_resume.totals.input_tokens);
     try testing.expectEqual(@as(usize, 2), after_resume.saved.ledger.rows().len);
     try testing.expectEqual(@as(u32, 2), after_resume.saved.ledger.total(0).requests);

@@ -22,6 +22,8 @@ const decimal = @import("decimal.zig");
 
 pub const Decimal = decimal.Decimal;
 pub const parseDecimal = decimal.parse;
+pub const formatDecimal = decimal.format;
+pub const decimal_text_bytes = decimal.max_text_bytes;
 
 /// The most provider and billing pairs a session keeps apart: each of the 4
 /// built-in providers in every billing mode, unknown included, and each of
@@ -58,6 +60,15 @@ pub const Usage = struct {
     cache_read_tokens: ?u64 = null,
     cache_write_tokens: ?u64 = null,
     reasoning_tokens: ?u64 = null,
+
+    /// Latest request's cache hit percentage in tenths (not a session
+    /// average). Cached input is a subset of input; writes are not hits.
+    pub fn cacheHitTenths(self: Usage) ?u16 {
+        const input = self.input_tokens orelse return null;
+        const read = self.cache_read_tokens orelse return null;
+        if (input == 0 or read > input) return null;
+        return @as(u16, @intCast((@as(u128, read) * 1000 + input / 2) / input));
+    }
 
     /// Adds each count `other` reports, saturating at the maximum. A count
     /// neither side reports stays null.
@@ -235,6 +246,18 @@ pub const Tally = struct {
     }
 };
 
+/// Bounded projection of saved billing evidence for the footer.
+pub const FooterBilling = struct {
+    tally: Tally = .{},
+    subscription_requests: u32 = 0,
+    unattributed: bool = false,
+
+    pub fn status(self: FooterBilling) CostStatus {
+        if (self.unattributed) return if (self.tally.usd != null or self.tally.credits != null) .partial else .unavailable;
+        return self.tally.costStatus();
+    }
+};
+
 pub const CostStatus = enum {
     /// Every price was reported.
     reported,
@@ -369,6 +392,28 @@ pub const Ledger = struct {
             if (open.row == index) sum.add(.ofRequest(open.usage, open.price));
         }
         return sum;
+    }
+
+    pub fn footerBilling(self: *const Ledger, totals: Usage) FooterBilling {
+        var result: FooterBilling = .{};
+        var attributed: Usage = .{};
+        for (self.rows(), 0..) |row, index| {
+            const sum = self.total(index);
+            attributed.add(sum.usage);
+            if (row.billing == .subscription) {
+                result.subscription_requests +|= sum.requests;
+                // An unpriced plan request is not a missing API charge.
+                // Keep any explicitly reported allowance amounts separate.
+                var billed = sum;
+                billed.requests -|= billed.unavailable;
+                billed.unavailable = 0;
+                result.tally.add(billed);
+            } else {
+                result.tally.add(sum);
+            }
+        }
+        result.unattributed = !std.meta.eql(attributed, totals);
+        return result;
     }
 
     fn findOpen(self: *Ledger, provider: []const u8, id: []const u8) ?*Open {
@@ -987,4 +1032,34 @@ test "the session usage fuzz corpus fits its buffer" {
 
 test {
     _ = decimal;
+}
+
+test "latest cache hit uses inclusive prompt input and preserves unknown" {
+    const warm: Usage = .{ .input_tokens = 1000, .cache_read_tokens = 996, .cache_write_tokens = 4 };
+    try std.testing.expectEqual(@as(?u16, 996), warm.cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, 0), (Usage{ .input_tokens = 10, .cache_read_tokens = 0 }).cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, null), (Usage{ .input_tokens = 10 }).cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, null), (Usage{ .input_tokens = 0, .cache_read_tokens = 0 }).cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, null), (Usage{ .input_tokens = 10, .cache_read_tokens = 11 }).cacheHitTenths());
+    try std.testing.expectEqual(@as(?u16, 1000), (Usage{ .input_tokens = std.math.maxInt(u64), .cache_read_tokens = std.math.maxInt(u64) }).cacheHitTenths());
+}
+
+test "footer billing preserves corrected receipts and subscription scope" {
+    var saved: Saved = .{ .ledger = .{} };
+    var totals: Usage = .{};
+    const count: Usage = .{ .input_tokens = 100 };
+    const source: Source = .{ .provider = "custom", .billing = .metered, .request_id = "req1", .price = .pending };
+    _ = recordReply(&totals, &saved, .{ .usage = count, .source = source });
+    try std.testing.expectEqual(CostStatus.pending, saved.ledger.footerBilling(totals).status());
+    var corrected = source;
+    corrected.price = .{ .reported = usd("0.01") };
+    _ = recordReply(&totals, &saved, .{ .usage = count, .source = corrected });
+    _ = recordReply(&totals, &saved, .{ .usage = count, .source = corrected });
+    _ = recordReply(&totals, &saved, .{ .usage = count, .source = .{ .provider = "plan", .billing = .subscription } });
+    const billed = saved.ledger.footerBilling(totals);
+    try std.testing.expectEqual(CostStatus.reported, billed.status());
+    try std.testing.expectEqual(@as(u32, 1), billed.subscription_requests);
+    try expectAmount("0.01", billed.tally.usd);
+    _ = recordReply(&totals, &saved, .{ .usage = count });
+    try std.testing.expectEqual(CostStatus.partial, saved.ledger.footerBilling(totals).status());
 }
