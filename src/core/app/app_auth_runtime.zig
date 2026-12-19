@@ -185,7 +185,7 @@ const HeldCredential = struct {
 /// `.configured`, so a configured check also needs the credential to be the one resolved for this connection, and
 /// it holds only on screen: a tick off screen clears it, and the check runs again when the agent shows.
 fn credentialCheckHolds(provider: model_provider.ProviderId, held: HeldCredential, view: submission_state.PromptView) bool {
-    if (!model_provider.authorizesCredential(provider, held.source)) return false;
+    if (!model_provider.servesSource(provider, held.source)) return false;
     if (provider != .configured) return true;
     if (view == .off_screen) return false;
     const resolved_for = held.configured_for orelse return false;
@@ -247,7 +247,7 @@ pub fn Runtime(comptime App: type) type {
                 @hasDecl(@TypeOf(app.auth), "selectForProvider"))
             {
                 const provider = provider_runtime.providerOf(app, agent);
-                if (provider == .configured or !model_provider.authorizesCredential(provider, app.auth.credentialSource())) {
+                if (provider == .configured or !model_provider.servesSource(provider, app.auth.credentialSource())) {
                     const selection = selectProviderCredential(app, provider) catch |err| {
                         if (err == error.OutOfMemory) return err;
                         debug_trace.logf("auth", "prompt credential preference load failed err={s}", .{@errorName(err)});
@@ -272,12 +272,12 @@ pub fn Runtime(comptime App: type) type {
         }
 
         fn selectProviderCredential(app: *App, provider: model_provider.ProviderId) !auth_runtime.ProviderCredentialSelection {
-            if (hostManagesAuth(app) or (provider != .configured and model_provider.authorizesCredential(provider, app.auth.credentialSource()))) return .unchanged;
+            if (hostManagesAuth(app) or (provider != .configured and model_provider.servesSource(provider, app.auth.credentialSource()))) return .unchanged;
             var preferred: ?credentials.Source = null;
             if (provider == .gateway or provider == .google) {
                 var settings = try config_runtime.loadMergedSettings(app.alloc, app.workspace_root);
                 defer settings.deinit(app.alloc);
-                preferred = if (model_provider.authorizesCredential(provider, settings.credential_source))
+                preferred = if (model_provider.servesSource(provider, settings.credential_source))
                     settings.credential_source
                 else
                     null;
@@ -1414,7 +1414,11 @@ pub fn Runtime(comptime App: type) type {
             switch (decideProviderSwitch(.{
                 .current = provider_runtime.providerOf(app, agent),
                 .target = target,
-                .target_credential_ready = model_provider.authorizesCredential(target, app.auth.credentialSource()),
+                .target_credential_ready = model_provider.authorizesCredential(
+                    target,
+                    app.auth.credentialSource(),
+                    if (comptime @hasDecl(@TypeOf(app.auth), "accountId")) app.auth.accountId() else null,
+                ),
                 .intent = intent,
                 .stream_active = turnBlocksProviderSwitch(app, agent) or pendingPromptBlocksPreparation(app, agent),
                 .queued_prompts = agent.worker.queuedPromptCount(),
@@ -1472,7 +1476,7 @@ pub fn Runtime(comptime App: type) type {
                     source
                 else if (target == .google and intent == .post_oauth)
                     .google_subscription
-                else if ((target == .gateway or target == .google) and model_provider.authorizesCredential(target, settings.credential_source))
+                else if ((target == .gateway or target == .google) and model_provider.servesSource(target, settings.credential_source))
                     settings.credential_source
                 else
                     null,
@@ -2654,7 +2658,7 @@ pub fn Runtime(comptime App: type) type {
             }
             if (comptime !@hasDecl(@TypeOf(app.auth), "beginPromptCredentialRefresh")) return;
             if (comptime provider_runtime.supported(App)) {
-                if (!model_provider.authorizesCredential(provider_runtime.provider(app), app.auth.credentialSource())) return;
+                if (!model_provider.servesSource(provider_runtime.provider(app), app.auth.credentialSource())) return;
             }
             const outcome = app.auth.beginPromptCredentialRefresh();
             debug_trace.logf(

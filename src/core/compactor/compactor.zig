@@ -262,7 +262,7 @@ pub fn compact(alloc: Allocator, work: Allocator, request: Request) !?Result {
     // progress always sees the compaction it cancelled.
     try Progress.report(request.progress, .chosen);
     if (request.cancel_flag.load(.seq_cst)) return error.Cancelled;
-    if (!model_provider.authorizesCredential(caller.provider, caller.credential_source)) {
+    if (!model_provider.authorizesCredential(caller.provider, caller.credential_source, caller.credential_account)) {
         trace.failure(
             trace_ctx,
             .credential_unauthorized,
@@ -772,6 +772,7 @@ test "a compaction after an open that cut a cycle builds on the earlier checkpoi
             .model = "google/gemini-3-flash",
             .provider = test_providers.omlx,
             .credential_source = .configured,
+            .credential_account = "omlx",
         },
         .records = null,
         .cancel_flag = &cancel,
@@ -795,6 +796,7 @@ test "a compaction after an open that cut a cycle builds on the earlier checkpoi
             .model = "openai/gpt-6.1-sol",
             .provider = test_providers.omlx,
             .credential_source = .configured,
+            .credential_account = "omlx",
             .sends_after_conversation = true,
             .provider_compaction = .openai,
         },
@@ -836,6 +838,7 @@ test "fx's own summary counts the raw turns it keeps, as a resumed session count
             .model = "google/gemini-3-flash",
             .provider = test_providers.omlx,
             .credential_source = .configured,
+            .credential_account = "omlx",
         },
         .records = null,
         .cancel_flag = &cancel,
@@ -857,6 +860,7 @@ test "fx's own summary counts the raw turns it keeps, as a resumed session count
             .model = "google/gemini-3-flash",
             .provider = test_providers.omlx,
             .credential_source = .configured,
+            .credential_account = "omlx",
         },
         .records = null,
         .cancel_flag = &cancel,
@@ -902,6 +906,7 @@ test "a provider's block counts the raw turns it keeps, as fx's own summary does
             .model = "openai/gpt-6.1-sol",
             .provider = test_providers.omlx,
             .credential_source = .configured,
+            .credential_account = "omlx",
             .sends_after_conversation = true,
             .provider_compaction = .openai,
         },

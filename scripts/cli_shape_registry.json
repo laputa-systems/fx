@@ -42,10 +42,6 @@
       "job": "internal",
       "stability": "internal"
     },
-    "FX_HERDR": {
-      "job": "integration",
-      "stability": "stable"
-    },
     "FX_HOME": {
       "job": "location",
       "stability": "stable"
@@ -419,10 +415,6 @@
       "job": "test",
       "stability": "internal"
     },
-    "FX_TEST_SLACK_ORIGIN": {
-      "job": "test",
-      "stability": "internal"
-    },
     "FX_TEST_SNAPSHOT_MARKER": {
       "job": "test",
       "stability": "internal"
@@ -605,8 +597,6 @@
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_NOSYSTEM",
     "GIT_CONFIG_SYSTEM",
-    "HERDR_PANE_ID",
-    "HERDR_SOCKET_PATH",
     "HOME",
     "KITTY_WINDOW_ID",
     "LANG",

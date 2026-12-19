@@ -467,6 +467,17 @@ function writeConversationSession(
 }
 
 describe("cli: help", () => {
+  test("help keeps native entry points without vendor commands", async () => {
+    const result = await runFx(["--help"], { env: NO_GATEWAY_AUTH });
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    for (const command of ["ask", "acp", "mcp", "hook"]) {
+      expect(result.stdout).toMatch(new RegExp("^  +" + command + " +", "m"));
+    }
+    expect(result.stdout).not.toMatch(/^  +(pr|issue|slack) +/m);
+    expect(result.stdout).not.toContain("/feedback");
+  }, TIMEOUT);
+
   test(
     "top-level help aliases render the same accurate navigation page",
     async () => {
@@ -520,7 +531,7 @@ describe("cli: help", () => {
       expect(stdout).not.toContain("Must appear before the command");
       expect(stdout).toContain("Examples:\n");
       expect(stdout).toContain("https://fx.sh/docs");
-      expect(stdout).toContain("run `/feedback` inside fx");
+      expect(stdout).not.toContain("/feedback");
       expect(stdout).toContain(
         "Run `fx <command> --help` for command-specific usage and options.",
       );
@@ -731,7 +742,7 @@ With --prompt-permissions, JSON and quiet requests may prompt on stderr only whe
       for (const [args, rule] of cases) {
         const global = await runFx([...args, "ask", "hello"]);
         expect([global.code, global.stdout, global.stderr.split("\n")[0]]).toEqual([2, "", `fx: ${rule}`]);
-        for (const command of [["ask", ...args, "hello"], ["pr", ...args]]) {
+        for (const command of [["ask", ...args, "hello"]]) {
           const result = await runFx(command);
           expect([result.code, result.stdout, result.stderr.split("\n")[0]]).toEqual([2, "", `fx ${command[0]}: ${rule}`]);
         }
@@ -3044,26 +3055,6 @@ describe("cli: closed terminal", () => {
   );
 
   test.skipIf(!Bun.which("python3"))(
-    "fx slack install whose terminal closes while its setup request hangs exits 129 and saves nothing",
-    async () => {
-      const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-slack-pty-hangup-")));
-      try {
-        const paths = await expectQuietExitWhileHeld({
-          argv: ["slack", "install"],
-          cwd: home,
-          heldPath: "/api/slack/install/config",
-          env: (base) => ({ ...localSubscriptionEnv(home, base), FX_TEST_SLACK_ORIGIN: base }),
-        });
-        expect(paths).toEqual(["/api/slack/install/config"]);
-        expect(existsSync(join(home, ".fx", "slack", "installation.json"))).toBe(false);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-  test.skipIf(!Bun.which("python3"))(
     "fx mcp logout whose terminal closes while a kept sign-out's revocation hangs exits 129 and keeps it",
     async () => {
       // Under /tmp, so the MCP owner socket stays within macOS's Unix address limit.
@@ -3217,27 +3208,6 @@ describe("cli: closed terminal", () => {
   // The watch looks at stdout every 50 ms. In each test below the held request
   // answers the moment the terminal closes, inside that interval: before the
   // fix, fx took the normal path, wrote to stderr, and lost the dropped count.
-
-  test.skipIf(!Bun.which("python3"))(
-    "fx slack install whose terminal closes just before its setup request fails exits 129 quietly",
-    async () => {
-      const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-slack-pty-500-race-")));
-      try {
-        const paths = await expectQuietExitWhileHeld({
-          argv: ["slack", "install"],
-          cwd: home,
-          heldPath: "/api/slack/install/config",
-          answerOnClose: () => new Response("boom", { status: 500 }),
-          env: (base) => ({ ...localSubscriptionEnv(home, base), FX_TEST_SLACK_ORIGIN: base }),
-        });
-        expect(paths).toEqual(["/api/slack/install/config"]);
-        expect(existsSync(join(home, ".fx", "slack", "installation.json"))).toBe(false);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
 
   test.skipIf(!Bun.which("python3"))(
     "fx logout codex whose terminal closes just before its revocation is refused exits 129 quietly and keeps the sign-out",
@@ -3764,80 +3734,6 @@ describe("cli: closed terminal", () => {
   );
 
   test.skipIf(!Bun.which("python3"))(
-    "fx slack refresh whose terminal closes while its token rotation is in flight saves the rotated token and exits 129 quietly",
-    async () => {
-      const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-slack-pty-refresh-")));
-      const asked = settleable();
-      const closed = settleable();
-      const paths: string[] = [];
-      const fake = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        async fetch(request) {
-          const path = new URL(request.url).pathname;
-          paths.push(path);
-          if (path === "/api/slack/install/config") {
-            return Response.json({ client_id: "123.456", app_id: "AFX", team_id: "TVERCEL", scope: "app_mentions:read", redirect_uri: "https://fx.sh/api/slack/oauth/callback" });
-          }
-          if (path === "/api/oauth.v2.access") {
-            // Slack has rotated the refresh token once it got this request,
-            // so its answer comes after the terminal closed, and fx saves it.
-            asked.settle();
-            await closed.promise;
-            return Response.json({ ok: true, access_token: "xoxb-rotated-access", refresh_token: "xoxe-rotated-refresh", expires_in: 43200 });
-          }
-          if (path === "/api/auth.test") return Response.json({ ok: true, team_id: "TVERCEL", user_id: "WBOT", bot_id: "BBOT" });
-          return new Response("not found", { status: 404 });
-        },
-      });
-      const base = `http://127.0.0.1:${fake.port}`;
-      try {
-        const slackDir = join(home, ".fx", "slack");
-        mkdirSync(slackDir, { recursive: true, mode: 0o700 });
-        chmodSync(join(home, ".fx"), 0o700);
-        chmodSync(slackDir, 0o700);
-        const installation = join(slackDir, "installation.json");
-        writeFileSync(installation, JSON.stringify({
-          version: 1,
-          bridge_origin: base,
-          client_id: "123.456",
-          app_id: "AFX",
-          team_id: "TVERCEL",
-          bot_user_id: "WBOT",
-          bot_id: "BBOT",
-          installed_by: "UINSTALLER",
-          scope: "app_mentions:read",
-          access_token: "xoxb-old-access",
-          refresh_token: "xoxe-old-refresh",
-          expires_at_ms: Date.now() - 10_000,
-          refresh_expires_at_ms: Date.now() + 86_400_000,
-        }), { mode: 0o600 });
-        const run = runInPty({
-          mode: "wait_needle",
-          argv: ["slack", "refresh"],
-          cwd: home,
-          needle: "NEVER-PRINTED",
-          stdinDevNull: true,
-          closeWhen: asked.promise,
-          onPtyClosed: () => closed.settle(),
-          env: { ...localSubscriptionEnv(home, base), FX_TEST_SLACK_ORIGIN: base },
-        });
-        const first = await Promise.race([asked.promise.then(() => "rotation"), run.then(() => "exit")]);
-        expect(first).toBe("rotation");
-        expect(await run).toEqual({ status: 129, stderr: "" });
-        // The rotation and the identity check after it ran to their end.
-        expect(paths).toEqual(["/api/slack/install/config", "/api/oauth.v2.access", "/api/auth.test"]);
-        expect(JSON.parse(readFileSync(installation, "utf8"))).toMatchObject({ access_token: "xoxb-rotated-access", refresh_token: "xoxe-rotated-refresh" });
-      } finally {
-        closed.settle();
-        fake.stop(true);
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-  test.skipIf(!Bun.which("python3"))(
     "fx logout google --disconnect whose terminal closes while its revocation hangs exits 129 and keeps the sign-out",
     async () => {
       const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-logout-google-disconnect-pty-")));
@@ -4137,26 +4033,6 @@ describe("cli: closed terminal", () => {
       fake.stop(true);
     }
   }
-
-  test.skipIf(!Bun.which("python3"))(
-    "fx slack install on a working terminal whose setup request fails reports it and exits 1",
-    async () => {
-      const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-slack-pty-open-500-")));
-      try {
-        const { result, paths } = await runOnWorkingTerminal({
-          argv: ["slack", "install"],
-          cwd: home,
-          reply: () => new Response("boom", { status: 500 }),
-          env: (base) => ({ ...localSubscriptionEnv(home, base), FX_TEST_SLACK_ORIGIN: base }),
-        });
-        expect(result).toEqual({ status: 1, stderr: "fx: slack request failed\n" });
-        expect(paths).toEqual(["/api/slack/install/config"]);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
 
   test.skipIf(!Bun.which("python3"))(
     "fx logout codex on a working terminal whose revocation is refused warns and keeps the sign-out",
@@ -12973,44 +12849,6 @@ describe("cli: interactive startup", () => {
   );
 });
 
-describe("cli: pr", () => {
-  test(
-    "fx pr without gateway auth exits non-zero",
-    async () => {
-      const home = mkdtempSync(join(tmpdir(), "fx-e2e-noauth-"));
-      try {
-        const r = await runFx(["pr"], {
-          env: { ...NO_GATEWAY_AUTH, HOME: home, FX_DISABLE_KEYCHAIN: "1" },
-        });
-        expect(r.code).not.toBe(0);
-        expect(r.stderr).toContain(MISSING_AUTH_MESSAGE);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-});
-
-describe("cli: issue", () => {
-  test(
-    "fx issue without gateway auth exits non-zero",
-    async () => {
-      const home = mkdtempSync(join(tmpdir(), "fx-e2e-noauth-"));
-      try {
-        const r = await runFx(["issue"], {
-          env: { ...NO_GATEWAY_AUTH, HOME: home, FX_DISABLE_KEYCHAIN: "1" },
-        });
-        expect(r.code).not.toBe(0);
-        expect(r.stderr).toContain(MISSING_AUTH_MESSAGE);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-});
-
 describe("cli: ask success", () => {
   test(
     "fx ask binds an explicitly invoked skill into the prompt",
@@ -14784,7 +14622,7 @@ describe("cli: workspace access", () => {
 
         const beforeCommand = await runFx(["--auto", "status"], { env: enabled });
         expect(beforeCommand.code).toBe(2);
-        expect(beforeCommand.stderr).toBe("fx: agent-run flags such as --permission-mode apply to a session and to fx ask, fx pr, fx issue, and fx acp\n");
+        expect(beforeCommand.stderr).toBe("fx: agent-run flags such as --permission-mode apply to a session and to fx ask and fx acp\n");
       } finally {
         cleanupIsolatedTestHome(home);
       }

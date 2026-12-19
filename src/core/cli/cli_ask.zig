@@ -469,10 +469,6 @@ pub const PromptRunResult = struct {
     assistant_output: []u8,
     has_model_output: bool = false,
     final_output: []u8 = &.{},
-    /// Owned raw text of the completed final response as saved to history,
-    /// with its Markdown intact; empty when absent. Unlike `final_output`, it
-    /// never includes display-only text.
-    final_source: []u8 = &.{},
     interrupted: bool = false,
     /// The answer could not be written to stdout, or its reader went away;
     /// the turn was still saved.
@@ -513,7 +509,6 @@ pub const PromptRunResult = struct {
         subagent_usage.freeEntries(alloc, self.subagents);
         alloc.free(self.assistant_output);
         if (self.final_output.len > 0) alloc.free(self.final_output);
-        if (self.final_source.len > 0) alloc.free(self.final_source);
         if (self.model.len > 0) alloc.free(self.model);
         if (self.resolved_provider.len > 0) alloc.free(self.resolved_provider);
         if (self.served_model.len > 0) alloc.free(self.served_model);
@@ -1006,7 +1001,6 @@ const AskContext = struct {
     held_command_output: std.ArrayList(HeldCommandOutput) = .empty,
     assistant_output: std.ArrayList(u8) = .empty,
     final_output: std.ArrayList(u8) = .empty,
-    final_source: std.ArrayList(u8) = .empty,
     /// Copies of the notices the run showed, kept only in `--json` mode.
     notice_log: JsonNoticeLog = .{},
     tool_call_records: std.ArrayList(ToolCallRecord) = .empty,
@@ -1131,7 +1125,6 @@ const AskContext = struct {
         self.final_output.deinit(self.alloc);
         for (self.held_command_output.items) |*held| held.deinit(self.alloc);
         self.held_command_output.deinit(self.alloc);
-        self.final_source.deinit(self.alloc);
         self.notice_log.deinit(self.alloc);
         for (self.pending_tool_progress.items) |progress| progress.deinit(self.alloc);
         self.pending_tool_progress.deinit(self.alloc);
@@ -2191,48 +2184,6 @@ fn reportAskImageRefusal(
     }
 }
 
-pub fn runPrompt(alloc: Allocator, prompt: []const u8, agent: agent_run_flags.Overrides, cfg: Config, context_registry: context_contract.Registry, tool_set: tool_set_contract.ToolSet) !u8 {
-    const result = try runPromptWithRunFlags(alloc, prompt, agent, cfg, context_registry, tool_set, .raw);
-    defer result.deinit(alloc);
-    if (result.output_reader_gone) return error.OutputReaderGone;
-    if (result.mcp_terminal_hung_up or result.output_terminal_hung_up) return error.TerminalHungUp;
-    if (result.output_write_failed) return error.OutputWriteFailed;
-    return result.exit_code;
-}
-
-pub fn runPromptCapture(alloc: Allocator, prompt: []const u8, agent: agent_run_flags.Overrides, cfg: Config, context_registry: context_contract.Registry, tool_set: tool_set_contract.ToolSet) !PromptRunResult {
-    return runPromptWithRunFlags(alloc, prompt, agent, cfg, context_registry, tool_set, .json);
-}
-
-/// Runs `prompt` with the run flags a caller parsed, such as `fx pr` or
-/// `fx issue`, so every such caller applies the same set.
-fn runPromptWithRunFlags(
-    alloc: Allocator,
-    prompt: []const u8,
-    agent: agent_run_flags.Overrides,
-    cfg: Config,
-    context_registry: context_contract.Registry,
-    tool_set: tool_set_contract.ToolSet,
-    output_mode: OutputMode,
-) !PromptRunResult {
-    return runPromptInternal(alloc, prompt, agent.permission, cfg, .{
-        .output_mode = output_mode,
-        .images = &.{},
-        .provider_override = agent.provider,
-        .model_override = agent.model,
-        .effort_override = agent.effort,
-        .fast_override = agent.fast,
-        .ultrafast_override = agent.ultrafast,
-        .provider_order_override = agent.provider_order,
-        .provider_strict_override = agent.provider_strict,
-        .deps = .{
-            .context_registry = context_registry,
-            .tool_set = tool_set,
-            .load_mcp_host = cfg.load_mcp_host,
-        },
-    });
-}
-
 fn missingCredentialResult(
     alloc: Allocator,
     options: RunOptions,
@@ -2647,13 +2598,13 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         ctx.model_catalog_access = .host_managed;
     } else {
         const startup_credential_is_final = if (startup.credential) |credential|
-            startup.provider.same_authority(ctx.provider) and model_provider.authorizesCredential(ctx.provider, credential.source)
+            startup.provider.same_authority(ctx.provider) and model_provider.authorizesCredential(ctx.provider, credential.source, credential.account_id)
         else
             false;
         const credential: *const credentials.Credential = if (startup_credential_is_final)
             &startup.credential.?
         else routed: {
-            const preferred_source = if (model_provider.authorizesCredential(ctx.provider, startup.credential_source_preference))
+            const preferred_source = if (model_provider.servesSource(ctx.provider, startup.credential_source_preference))
                 startup.credential_source_preference
             else
                 null;
@@ -3052,11 +3003,6 @@ fn takePromptRunResult(ctx: *AskContext, alloc: Allocator) !PromptRunResult {
     else
         @constCast(&.{});
     errdefer if (final_output.len > 0) alloc.free(final_output);
-    const final_source: []u8 = if (ctx.final_source.items.len > 0)
-        try alloc.dupe(u8, ctx.final_source.items)
-    else
-        @constCast(&.{});
-    errdefer if (final_source.len > 0) alloc.free(final_source);
     const model = try alloc.dupe(u8, ctx.model);
     errdefer alloc.free(model);
     const resolved_provider: []u8 = if (ctx.resolved_provider) |provider|
@@ -3091,7 +3037,6 @@ fn takePromptRunResult(ctx: *AskContext, alloc: Allocator) !PromptRunResult {
         .assistant_output = assistant_output,
         .has_model_output = ctx.has_model_output,
         .final_output = final_output,
-        .final_source = final_source,
         .notices = notices,
         .notices_dropped = ctx.notice_log.dropped,
         .interrupted = ctx.processInterruptRequested(),
@@ -4480,7 +4425,6 @@ fn pushEvent(raw_ctx: *anyopaque, event: WorkerEvent) !void {
         },
         .finish_prompt => |finished| {
             ctx.final_output.clearRetainingCapacity();
-            ctx.final_source.clearRetainingCapacity();
             if (finished.terminal_outcome == .completed) switch (finished.turn) {
                 .assistant => |turn| {
                     const presentation = @import("../agent/runtime/assistant_stream.zig");
@@ -4488,7 +4432,6 @@ fn pushEvent(raw_ctx: *anyopaque, event: WorkerEvent) !void {
                     const normalized = try presentation.normalizeAssistantTextForDisplay(ctx.alloc, text);
                     defer ctx.alloc.free(normalized);
                     try ctx.final_output.appendSlice(ctx.alloc, presentation.textForCompletedPresentation(text, normalized));
-                    try ctx.final_source.appendSlice(ctx.alloc, turn.assistant);
                 },
                 .compacted_summary, .interrupted => {},
             };
@@ -6786,6 +6729,7 @@ fn testPresentKeyStartup(alloc: Allocator, _: oauth_transport.Provider, _: host.
     state.credential = .{
         .token = try alloc.dupe(u8, ""),
         .source = .configured,
+        .account_id = try alloc.dupe(u8, "omlx"),
     };
     state.selected_model = try alloc.dupe(u8, default_model);
     state.context_enabled = true;
@@ -7513,6 +7457,7 @@ test "fx ask never hands a safety review a sign-in the reviewer's provider does 
     );
     try std.testing.expectEqual(@as(usize, 0), Reviewer.calls);
     ctx.credential_source = .configured;
+    ctx.account_id = "omlx";
     try std.testing.expect(try ctx.admissionAutoClassifier().review(alloc, request) == .evidence_incomplete);
     try std.testing.expectEqual(@as(usize, 1), Reviewer.calls);
 }
@@ -8470,6 +8415,7 @@ test "fx ask automatic review observes worker cancellation" {
     // The connection's own credential, so the review reaches its reviewer.
     ctx.provider = testProvider();
     ctx.credential_source = .configured;
+    ctx.account_id = "omlx";
     ctx.worker.worker_cancel_requested.store(true, .seq_cst);
 
     const call: ToolCall = .{
@@ -12923,57 +12869,7 @@ test "CLI final output admits only completed assistant finish prompts" {
         const owned = try types.dupeFinishedPrompt(std.heap.c_allocator, source);
         try deps.push_event(deps.ctx, .{ .finish_prompt = try worker_runtime.box(std.heap.c_allocator, owned) });
         try std.testing.expectEqual(@as(usize, 0), ctx.final_output.items.len);
-        try std.testing.expectEqual(@as(usize, 0), ctx.final_source.items.len);
     }
-}
-
-test "CLI final source keeps only the completed response with its Markdown" {
-    const alloc = std.testing.allocator;
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(
-        alloc,
-        testConfig(),
-        testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup),
-        "/tmp/workspace",
-    );
-    defer ctx.deinit();
-    ctx.output_mode = .json;
-    const deps = agentRuntimeDeps(&ctx);
-
-    const draft = "Add note probe\n\n## Summary\n\n- Uses **bold** and `inline code`.";
-    try deps.push_text(deps.ctx, .assistant_started);
-    try deps.push_text(deps.ctx, .{ .assistant_source = "Let me check the note first." });
-    try deps.push_text(deps.ctx, .assistant_started);
-    try deps.push_text(deps.ctx, .{ .assistant_source = draft });
-    const finished = try types.dupeFinishedPrompt(std.heap.c_allocator, .{
-        .turn = .{ .assistant = .{
-            .user = .{ .text = @constCast("prompt") },
-            .assistant = @constCast(draft),
-        } },
-        .terminal_outcome = .completed,
-    });
-    try deps.push_event(deps.ctx, .{ .finish_prompt = try worker_runtime.box(std.heap.c_allocator, finished) });
-
-    const result = try takePromptRunResult(&ctx, alloc);
-    defer result.deinit(alloc);
-    try std.testing.expect(std.mem.startsWith(u8, result.assistant_output, "Let me check the note first."));
-    try std.testing.expectEqualStrings(draft, result.final_source);
-    try std.testing.expectEqualStrings("Add note probe\n\n## Summary\n\n- Uses bold and inline code.", result.final_output);
-
-    const displayed = try types.dupeFinishedPrompt(std.heap.c_allocator, .{
-        .turn = .{ .assistant = .{
-            .user = .{ .text = @constCast("prompt") },
-            .assistant = @constCast(draft),
-        } },
-        .presentation_text = "Earlier candidate.\n\n" ++ draft,
-        .terminal_outcome = .completed,
-    });
-    try deps.push_event(deps.ctx, .{ .finish_prompt = try worker_runtime.box(std.heap.c_allocator, displayed) });
-    try std.testing.expectEqualStrings(draft, ctx.final_source.items);
-    try std.testing.expect(std.mem.startsWith(u8, ctx.final_output.items, "Earlier candidate."));
 }
 
 test "CLI command output completion terminates only an open display line" {

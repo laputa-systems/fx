@@ -549,13 +549,6 @@ pub const ServerState = struct {
     }
 };
 
-fn credentialMatchesProvider(
-    source: ?types.CredentialSource,
-    provider: model_provider.ProviderId,
-) bool {
-    return model_provider.authorizesCredential(provider, source);
-}
-
 pub fn missingCredentialMessage(provider: model_provider.ProviderId) []const u8 {
     return switch (provider) {
         .gateway => credentials.missing_credential_message,
@@ -720,7 +713,7 @@ fn hostDecision(cfg: Config, provider: model_provider.ProviderId) ?HostDecision 
 /// True when `in_use` fits `provider`'s route and needs no refresh. A
 /// configured provider's credential is always made again.
 fn credentialFits(in_use: CredentialInUse, provider: model_provider.ProviderId, now_ms: i64) bool {
-    return provider != .configured and credentialMatchesProvider(in_use.source, provider) and
+    return provider != .configured and model_provider.authorizesCredential(provider, in_use.source, in_use.account_id) and
         credentialReadyAt(in_use.source, in_use.token, in_use.refresh_after_ms, now_ms);
 }
 
@@ -737,12 +730,14 @@ fn liveCredentialFits(state: *ServerState, provider: model_provider.ProviderId) 
             .source = active.credential_source,
             .token = active.api_key,
             .refresh_after_ms = active.credential_refresh_after_ms,
+            .account_id = active.account_id,
         }, provider, now_ms)) return true;
     }
     return credentialFits(.{
         .source = state.credential_source,
         .token = state.api_key,
         .refresh_after_ms = state.credential_refresh_after_ms,
+        .account_id = state.account_id,
     }, provider, now_ms);
 }
 
@@ -767,7 +762,7 @@ fn makeCredentialForRoute(
         provider,
         if (provider == .gateway)
             state.gateway_source_preference
-        else if (model_provider.authorizesCredential(provider, in_use_source))
+        else if (model_provider.servesSource(provider, in_use_source))
             in_use_source
         else
             null,
@@ -2918,7 +2913,7 @@ fn handleInitialize(state: *ServerState, alloc: Allocator, msg: *jsonrpc.Message
         state.gateway_team = null;
     } else {
         const startup_credential_is_final = if (startup.credential) |credential|
-            credentialMatchesProvider(credential.source, state.provider) and
+            model_provider.authorizesCredential(state.provider, credential.source, credential.account_id) and
                 !credentials.sourceRefreshable(credential.source)
         else
             false;
@@ -2929,7 +2924,7 @@ fn handleInitialize(state: *ServerState, alloc: Allocator, msg: *jsonrpc.Message
         const found: ?*credentials.Credential = if (startup_credential_is_final)
             &startup_credential.?
         else routed: {
-            const preferred = if (model_provider.authorizesCredential(state.provider, startup.credential_source_preference))
+            const preferred = if (model_provider.servesSource(state.provider, startup.credential_source_preference))
                 startup.credential_source_preference
             else
                 null;
@@ -3842,7 +3837,7 @@ fn handleSetConfigOption(state: *ServerState, alloc: Allocator, msg: *jsonrpc.Me
                     return state.writer.writeError(alloc, msg.id, missingSignInError(target));
             };
             defer if (staged_credential) |*credential| credential.deinit(alloc);
-            if (staged_credential) |credential| if (!model_provider.authorizesCredential(target, credential.source)) {
+            if (staged_credential) |credential| if (!model_provider.authorizesCredential(target, credential.source, credential.account_id)) {
                 return state.writer.writeError(alloc, msg.id, .{
                     .code = ErrorCode.invalid_request,
                     .message = "Credential cannot authorize the selected provider",

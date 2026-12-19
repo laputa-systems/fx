@@ -15,7 +15,6 @@ pub const Facts = struct {
     animation_visible: bool = false,
     pacer_pending: bool = false,
     agent_active: bool = false,
-    herdr_pending: bool = false,
     /// Covers buffered terminal input across the action decoder (30 ms Esc flush),
     /// theme monitor (75 ms candidate buffer), cursor probe, native clear probe,
     /// and active bracketed paste.
@@ -46,7 +45,6 @@ pub const Facts = struct {
             self.animation_visible or
             self.pacer_pending or
             self.agent_active or
-            self.herdr_pending or
             self.input_pending or
             self.gesture_armed or
             self.resize_pending or
@@ -108,7 +106,6 @@ test "timeoutMs returns active 8 ms timeout for each active fact" {
         .{ .animation_visible = true },
         .{ .pacer_pending = true },
         .{ .agent_active = true },
-        .{ .herdr_pending = true },
         .{ .input_pending = true },
         .{ .gesture_armed = true },
         .{ .resize_pending = true },

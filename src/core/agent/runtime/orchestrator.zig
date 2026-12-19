@@ -6638,7 +6638,7 @@ fn shouldRejectRecoveryAuthority(
 }
 
 test "potentially sent recovery rejects missing or changed credential authority" {
-    const identity = credential_authority.derive(.configured, null).?;
+    const identity = credential_authority.derive(.configured, "omlx").?;
     const checkpoint = session_codec.RecoveryCheckpoint{
         .turn_id = 1,
         .user = .{ .text = @constCast("continue") },
@@ -6656,7 +6656,10 @@ test "potentially sent recovery rejects missing or changed credential authority"
         .max_provider_attempts = 3,
         .consumed_provider_attempts = 1,
     };
-    try std.testing.expect(!shouldRejectRecoveryAuthority(checkpoint, .configured, null));
+    try std.testing.expect(!shouldRejectRecoveryAuthority(checkpoint, .configured, "omlx"));
+    try std.testing.expect(shouldRejectRecoveryAuthority(checkpoint, .configured, "openrouter"));
+    try std.testing.expect(shouldRejectRecoveryAuthority(checkpoint, .configured, "opencode-go"));
+    try std.testing.expect(shouldRejectRecoveryAuthority(checkpoint, .configured, null));
     try std.testing.expect(shouldRejectRecoveryAuthority(checkpoint, .stored_key, null));
 
     var legacy = checkpoint;
@@ -12070,6 +12073,7 @@ test "compaction activity transaction settles only after publication and preserv
             .model = "fixture/model",
             .api_key = "fixture-key",
             .credential_source = .configured,
+            .account_id = "omlx",
             .retry_count = 1,
             .capabilities_context = deps.ctx,
             .capabilities_fn = deps.available_model_capabilities,

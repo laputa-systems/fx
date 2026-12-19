@@ -3470,6 +3470,7 @@ test "processQueuedPrompt compacts with the selected working model" {
         var job = fixture.job();
         job.provider = case.provider;
         job.credential_source = case.credential_source;
+        job.account_id = @constCast(case.provider.label());
         job.model = @constCast(case.working_model);
         job.history = &history;
 
@@ -11666,7 +11667,7 @@ test "processQueuedPrompt preserves the fallback route until selection changes a
             .credential_source = .configured,
             .credential_identity = @import("../../../auth/credential_authority.zig").derive(
                 .configured,
-                "key",
+                "omlx",
             ),
         },
         .requested_fast_mode = true,

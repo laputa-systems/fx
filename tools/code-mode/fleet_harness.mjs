@@ -185,7 +185,7 @@ export async function createFleetFxHarness(binary, { scratchBase = process.env.T
     }
     writeProfiles(profile, options.profiles);
     const env = {
-      PATH: shell.path, HOME: home, FX_HOME: profile, FX_AUTO_UPGRADE: "0", FX_DISABLE_KEYCHAIN: "1", FX_HERDR: "0",
+      PATH: shell.path, HOME: home, FX_HOME: profile, FX_AUTO_UPGRADE: "0", FX_DISABLE_KEYCHAIN: "1",
       FX_SOUND: "off", SHELL: "/bin/sh", TMPDIR: dir,
       ...(cache ? { SYNC_XSH_CACHE: cache } : {}), ...(options.env ?? {}),
     };

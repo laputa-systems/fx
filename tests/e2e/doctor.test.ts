@@ -811,92 +811,15 @@ describe("fx doctor local checks", () => {
     expect(away.stdout).toMatch(/^  ! git +/m);
   }, TIMEOUT);
 
-  test("gh repo view's exit code says whether gh can use the repository, and gh runs only inside one", async () => {
-    const outside = makeRoot();
-    const away = await doctor(outside, env(outside, { ...acceptingGateway(), AI_GATEWAY_API_KEY: "doctor-key" }), ["git"]);
-    expect(away.stdout).not.toMatch(/^  [✓!✗] gh +/m);
-
-    const missing = makeRoot();
-    gitRepo(missing);
-    const none = await doctor(missing, env(missing, { ...acceptingGateway(), AI_GATEWAY_API_KEY: "doctor-key" }), ["git"]);
-    expect(none.stdout).toContain("  ! gh         GitHub CLI not found on PATH; fx pr --create and fx issue --create need it\n               fix: install gh from https://cli.github.com\n");
-
-    // gh's own exit codes (gh help exit-codes): 4 when the command needs a sign-in.
-    const cases: Array<[number, string]> = [
-      [0, "  ✓ gh         gh can use this repository\n"],
-      [4, "  ! gh         gh is not signed in for this repository\n               fix: gh auth login\n"],
-      [1, "  ! gh         gh could not use this repository\n               fix: run gh repo view to see why\n"],
-    ];
-    for (const [code, line] of cases) {
-      const r = makeRoot();
-      gitRepo(r);
-      writeScript(join(r.bin, "gh"), `exit ${code}`);
-      const result = await doctor(r, env(r, { ...acceptingGateway(), AI_GATEWAY_API_KEY: "doctor-key" }), ["git"]);
-      expect(result.stdout).toContain(line);
-      expect(result.code).toBe(0);
-    }
-
-    // gh's own child holds nothing doctor waits for, and dies with it.
-    const hanging = makeRoot();
-    gitRepo(hanging);
-    const marker = "sleep 57.6543";
-    writeScript(join(hanging.bin, "gh"), `/bin/${marker}\nexit 0`);
-    const hungTrace = join(hanging.root, "trace.log");
-    const hung = await doctor(hanging, env(hanging, { ...acceptingGateway(), AI_GATEWAY_API_KEY: "doctor-key", FX_TEST_DOCTOR_DEADLINE_MS: "1000", FX_TRACE_LOG: hungTrace, FX_TRACE_SCOPES: "doctor" }), ["git"]);
-    const ended = Date.now();
-    // Doctor's own time, from its first trace line to its exit, stays near
-    // its 1 s limit. The startup before that line varies with the machine's
-    // load, so only the whole run's loose bound includes it.
-    const firstLine = Number(readFileSync(hungTrace, "utf8").split(" ", 1)[0]);
-    expect(ended - firstLine).toBeLessThan(2_000);
-    expect(hung.ms).toBeLessThan(10_000);
-    expect(hung.stdout).toContain("  ! gh         gh repo view did not answer in 1 s\n               fix: run gh repo view to see why\n");
-    expect(running(marker)).toBe("");
-  }, TIMEOUT);
-
-  test("gh resolves the repository itself, gets the person's GH_HOST with prompts and update checks off, and nothing it prints reaches doctor's output", async () => {
-    const secret = "SECRET-TOKEN-1677";
-    for (const url of [`https://user:${secret}@github.com/org/repo.git`, `https://user:${secret}@[::1]:8443/org/repo.git`]) {
-      const r = makeRoot();
-      gitRepo(r, url);
-      const log = join(r.root, "gh.log");
-      // Like gh, it prints the remote it read, here with its token, on both
-      // streams.
-      writeScript(join(r.bin, "gh"), [
-        `{ echo "args=$*"; echo "cwd=$(/bin/pwd -P)"; echo "prompt=$GH_PROMPT_DISABLED"; echo "notifier=$GH_NO_UPDATE_NOTIFIER"; echo "host=$GH_HOST"; } > '${log}'`,
-        `echo '{"url":"${url}"}'`,
-        `echo "could not resolve ${url}" >&2`,
-        "exit 1",
-      ].join("\n"));
-      const trace = join(r.root, "trace.log");
-      const e = env(r, { ...acceptingGateway(), AI_GATEWAY_API_KEY: "doctor-key", GH_HOST: "ghe.example.com", FX_TRACE_LOG: trace, FX_TRACE_SCOPES: "doctor" });
-      const text = await doctor(r, e, ["git"]);
-      expect(text.stdout).toContain("  ! gh         gh could not use this repository\n");
-      const json = await doctor(r, e, ["git", "--json"]);
-      for (const out of [text.stdout, text.stderr, json.stdout, json.stderr, readFileSync(trace, "utf8")]) expect(out).not.toContain(secret);
-      const workspace = realpathSync(r.workspace);
-      expect(readFileSync(log, "utf8")).toBe(`args=repo view --json url\ncwd=${workspace}\nprompt=1\nnotifier=1\nhost=ghe.example.com\n`);
-    }
-  }, TIMEOUT);
-
-  test("a signal that ends doctor also ends the checks it started", async () => {
-    const markers = { SIGINT: "sleep 56.1234", SIGTERM: "sleep 56.4321", SIGHUP: "sleep 56.5555" } as const;
-    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-      const r = makeRoot();
-      gitRepo(r);
-      const marker = markers[signal];
-      writeScript(join(r.bin, "gh"), `/bin/${marker}\nexit 0`);
-      const proc = bunSpawnFx(["doctor", "git"], { env: env(r, { FX_TEST_DOCTOR_DEADLINE_MS: "20000" }), cwd: r.workspace, stdout: "ignore", stderr: "ignore" });
-      const started = performance.now();
-      while (running(marker) === "" && performance.now() - started < 10_000) await Bun.sleep(50);
-      expect(running(marker)).not.toBe("");
-      proc.kill(signal);
-      await proc.exited;
-      expect(proc.signalCode).toBe(signal);
-      const stopped = performance.now();
-      while (running(marker) !== "" && performance.now() - stopped < 2_000) await Bun.sleep(50);
-      expect(running(marker)).toBe("");
-    }
+  test("git diagnostics never launch a vendor CLI", async () => {
+    const r = makeRoot();
+    gitRepo(r);
+    const marker = join(r.bin, "gh.called");
+    writeScript(join(r.bin, "gh"), ': > "$0.called"\nexit 88');
+    const result = await doctor(r, env(r, { ...acceptingGateway(), AI_GATEWAY_API_KEY: "doctor-key" }), ["git"]);
+    expect(result.stdout).toMatch(/^  ✓ git +/m);
+    expect(result.stdout).not.toMatch(/^  [✓!✗] gh +/m);
+    expect(existsSync(marker)).toBe(false);
   }, TIMEOUT);
 
   test("install shows the version and warns about another fx on PATH", async () => {

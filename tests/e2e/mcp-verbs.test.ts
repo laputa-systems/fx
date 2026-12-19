@@ -2754,6 +2754,12 @@ describe("fx mcp add and remove refuse what fx would skip", () => {
 
   test("guard: add still takes everything the reader loads", async () => {
     const root = fresh();
+    // A retired bare vendor preset must not create a server or infer a route.
+    const bareVendor = await mcp(root, "add", "--no-login", "slack");
+    expect(bareVendor.code).toBe(2);
+    expect(bareVendor.stderr).toContain("add needs a URL, or -- and a command.");
+    expect(existsSync(root.profilePath)).toBe(false);
+    expect(await loaded(root)).toEqual([]);
     const adds: string[][] = [
       ["--no-login", "https", "https://x.example/mcp"],
       ["--no-login", "local1", "http://localhost:8080/mcp"],
@@ -2761,7 +2767,7 @@ describe("fx mcp add and remove refuse what fx would skip", () => {
       ["--no-login", "local3", "http://[::1]:8080/mcp"],
       ["--no-login", "header", "https://x.example/mcp", "--header", "X-Foo=1"],
       ["--no-login", "empty", "https://x.example/mcp", "--header", "X-Foo="],
-      ["--no-login", "slack"],
+      ["--no-login", "slack", "https://x.example/slack-mcp"],
       ["stdio", "--", "node", "server.js"],
     ];
     for (const args of adds) {

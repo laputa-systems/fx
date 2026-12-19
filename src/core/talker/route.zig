@@ -143,7 +143,7 @@ fn onCustom(registry: configured_provider.Registry) !Connection {
     return .{
         .provider = chat_completions.bundle(registry.get("omlx").?).agent_stream.?,
         .provider_id = try model_provider.parse("omlx").?.bind(registry),
-        .credential = .{ .direct = .{ .secret_bytes = "", .source = .configured } },
+        .credential = .{ .direct = .{ .secret_bytes = "", .source = .configured, .account_id = "omlx" } },
     };
 }
 

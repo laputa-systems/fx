@@ -287,30 +287,6 @@ describe("poisoned repository", () => {
     TIMEOUT,
   );
 
-  test(
-    "fx pr snapshots the repository without running its programs",
-    async () => {
-      const fixture = poisonedRepository();
-      const gateway = startFakeGateway(
-        [fakeGatewayFinalText("Draft title\n\n## Summary\n\n- Draft")],
-        { classifierResponses: [] },
-      );
-      gateways.push(gateway);
-
-      const result = await runFx(["pr"], {
-        cwd: fixture.workspace,
-        env: fxEnv(fixture, gateway),
-        timeoutMs: TIMEOUT,
-      });
-      expect(result.code, result.stderr).toBe(0);
-      expect(sentinelRuns(fixture)).toEqual([]);
-      const prompt = gateway.requests[0]?.body ?? "";
-      for (const expected of ["Branch: main", "M alpha-tracked.txt", "fixture commit", "alpha-tracked.txt |"]) {
-        expect(prompt).toContain(expected);
-      }
-    },
-    TIMEOUT,
-  );
 });
 
 // Dotfile managers often make `~/.gitconfig` a symlink. Files the user's own

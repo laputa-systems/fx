@@ -471,7 +471,6 @@ pub fn Handlers(comptime App: type) type {
                 .handle_mods = commandHandleMods,
                 .handle_skills = commandHandleSkills,
                 .copy_last = commandCopyLast,
-                .submit_feedback = commandSubmitFeedback,
                 .create_trace = commandCreateTrace,
                 .compact_history = commandCompactHistory,
                 .handle_settings = commandHandleSettings,
@@ -1936,12 +1935,6 @@ pub fn Handlers(comptime App: type) type {
                 .tone = .@"error",
                 .body = "Copy target not found. Type /copy followed by a space to see targets.",
             });
-        }
-
-        fn commandSubmitFeedback(ctx: *anyopaque) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            try app.writeDomainNotice(.{ .topic = "feedback", .tone = .warning, .body = "Feedback is unavailable in this build profile." }, true);
-            return;
         }
 
         fn commandCreateTrace(ctx: *anyopaque) !void {

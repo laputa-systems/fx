@@ -23,7 +23,7 @@ pub fn fleetExcludedTopLevel(kind: TopLevelKind) bool {
 
 pub fn fleetExcludedSlash(kind: SlashKind) bool {
     return switch (kind) {
-        .login, .logout, .usage, .feedback, .credits, .sandbox, .ultrafast => true,
+        .login, .logout, .usage, .credits, .sandbox, .ultrafast => true,
         else => false,
     };
 }
@@ -32,14 +32,11 @@ pub const TopLevelKind = enum {
     help,
     ask,
     acp,
-    pr,
-    issue,
     login,
     logout,
     status,
     permissions,
     mcp,
-    slack,
     models,
     provider,
     doctor,
@@ -89,7 +86,6 @@ pub const SlashKind = enum {
     mods,
     skills,
     copy,
-    feedback,
     trace,
     compact,
     settings,
@@ -776,7 +772,6 @@ pub fn packCatalog(
         var resources_len: usize = 0;
         var resources_arr: [spec.resources.len]PackedResource = undefined;
         for (spec.resources) |r| {
-            if (std.mem.find(u8, r.value, "feedback") != null) continue;
             resources_arr[resources_len] = .{
                 .label = internBytes(&blob_buf, &blob_len, r.label),
                 .value = internBytes(&blob_buf, &blob_len, r.value),
@@ -2627,7 +2622,7 @@ test "rendered top-level help is a complete CLI navigation page" {
     try std.testing.expect(std.mem.find(u8, text, "Commands:") != null);
     try std.testing.expect(std.mem.find(u8, text, "ask <prompt>") != null);
     try std.testing.expect(std.mem.find(u8, text, "Run one noninteractive request") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Draft or publish a GitHub issue") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Draft or publish a GitHub issue") == null);
     try std.testing.expect(std.mem.find(u8, text, "Choose the active model provider") != null);
     try std.testing.expect(std.mem.find(u8, text, "credits|balance") == null);
     try std.testing.expect(std.mem.find(u8, text, "upgrade|update") == null);
@@ -3305,29 +3300,6 @@ test "top-level help lines fit representative terminal widths" {
         try expectAllLinesFit(text, width);
     }
 }
-
-pub const slack_options = [_]OptionDoc{.{ .flag = "--json", .description = "Emit installation metadata without credentials" }};
-pub const packed_slack_options = packOptions(&slack_options);
-
-pub const slack_install_spec: TopLevelSpec = .{
-    .kind = .slack,
-    .token = "slack",
-    .usage = "slack <install|status|refresh> [--json]",
-    .summary = "Install and manage the workspace Slack bot locally",
-    .subcommands = &.{
-        .{ .usage = "install", .description = "Authorize the bot through fx.sh and save its credentials", .options = &slack_options },
-        .{ .usage = "status", .description = "Show the local installation", .options = &slack_options },
-        .{ .usage = "refresh", .description = "Renew the bot's tokens without the browser", .options = &slack_options },
-    },
-    .options = &slack_options,
-    .details = &.{
-        "install opens Slack authorization through fx.sh and saves the bot credentials on this computer.",
-        "status shows local installation metadata; refresh renews tokens without browser authorization.",
-        "This is a workspace bot installer. Employee MCP login remains fx mcp login NAME.",
-        "Credentials are saved in ~/.fx/slack/installation.json with owner-only permissions.",
-        "Refresh runs only when requested; no background service is installed.",
-    },
-};
 
 test "app argument completions route each command to its own group" {
     const mcp = [_]mod_registry.ArgumentCompletion{ .{ .full = "/mcp list" }, .{ .full = "/mcp show" } };

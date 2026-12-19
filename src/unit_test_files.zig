@@ -27,8 +27,6 @@ test {
     _ = @import("builtins/gateway/permission_reviewer.zig");
     _ = @import("builtins/gateway/refusal_reason.zig");
     _ = @import("builtins/gateway/typesafe_permission_reviewer.zig");
-    _ = @import("builtins/hooks.zig");
-    _ = @import("builtins/hooks/herdr.zig");
     _ = @import("builtins/hooks/notifications.zig");
     _ = @import("builtins/mcp.zig");
     _ = @import("builtins/modes.zig");
@@ -254,7 +252,6 @@ test {
     _ = @import("core/execution/quiet_notice.zig");
     _ = @import("core/execution/router.zig");
     _ = @import("core/execution/yield_test_controls.zig");
-    _ = @import("core/feedback/runtime.zig");
     _ = @import("core/flight_recorder/flight_recorder.zig");
     _ = @import("core/flight_recorder/format.zig");
     _ = @import("core/flight_recorder/gaps.zig");
@@ -275,9 +272,6 @@ test {
     _ = @import("core/gateway/token_pass_team.zig");
     _ = @import("core/gateway_endpoint/gateway_endpoint.zig");
     _ = @import("core/gateway_endpoint/key_file.zig");
-    _ = @import("core/github/git_context.zig");
-    _ = @import("core/github/github_publish.zig");
-    _ = @import("core/github/github_workflows.zig");
     _ = @import("core/hooks/common.zig");
     _ = @import("core/hooks/definitions.zig");
     _ = @import("core/hooks/prompt.zig");
@@ -406,7 +400,6 @@ test {
     _ = @import("core/mcp_host/share_key.zig");
     _ = @import("core/mcp_host/shared_servers.zig");
     _ = @import("core/mcp_host/sign_in_events.zig");
-    _ = @import("core/mcp_host/slack.zig");
     _ = @import("core/mcp_host/status_words.zig");
     _ = @import("core/mcp_host/verbs.zig");
     _ = @import("core/mcp_host/wire_tests.zig");
@@ -632,7 +625,6 @@ test {
     _ = @import("core/skills/skill_invocation.zig");
     _ = @import("core/skills/skill_loading.zig");
     _ = @import("core/skills/skill_runtime.zig");
-    _ = @import("core/slack/install.zig");
     _ = @import("core/slash_commands/command_router.zig");
     _ = @import("core/slash_commands/command_specs.zig");
     _ = @import("core/subagent/agent_adapter.zig");
@@ -725,6 +717,7 @@ test {
     _ = @import("core/workspace/current_branch.zig");
     _ = @import("core/workspace/directory_completion_job.zig");
     _ = @import("core/workspace/file_index.zig");
+    _ = @import("core/workspace/git_context.zig");
     _ = @import("core/workspace/glob_pattern.zig");
     _ = @import("core/workspace/grep_search.zig");
     _ = @import("core/workspace/inflight_metrics.zig");

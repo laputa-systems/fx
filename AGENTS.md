@@ -38,7 +38,7 @@ For every change, map the affected paths before diagnosing, proposing a solution
 
 1. Write the user's goal in one sentence. What must be true on every path? Separate verified constraints from assumptions. Ask why each constraint exists. Current behavior alone is not a requirement (R6.6).
 2. Start with the [ownership map](#ownership-map). Find every entry point, caller, and independent implementation. For a new feature, include the paths it must support.
-3. For runtime changes, trace each path from input through the owner to the visible result and saved state. Check the TUI, CLI and `fx ask` (text and JSON), ACP, MCP, SDK, native and browser hosts, subagents, and background work. Follow alternate routes such as errors, cancellation, retries, and resume. Imports and tests alone don't prove a path runs.
+3. For runtime changes, trace each retained path from input through the owner to the visible result and saved state. Check the native TUI and hooks, CLI and `fx ask` (text and JSON), ACP, configured MCP, subagents, and background work where affected. Follow alternate routes such as errors, cancellation, retries, and resume. Removed SDK, browser hosts and vendor integrations are out of scope; check that their entry points stay absent. Imports and tests alone don't prove a path runs.
 4. Record one row per distinct path: `entry point → owner → outcome | path:line | expected vs. observed | verification`. Note where paths converge or diverge. Explain exclusions and investigate unknowns before drawing a conclusion.
 
 ### Base decisions on evidence

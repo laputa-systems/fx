@@ -28,6 +28,7 @@ pub const ModelCaller = struct {
     model: []const u8,
     provider: model_provider.ProviderId,
     credential_source: ?types.CredentialSource,
+    credential_account: ?[]const u8 = null,
     /// The caller can send a request right after the conversation, exactly
     /// as the agent was about to send it, so the provider can reuse what it
     /// cached of it.

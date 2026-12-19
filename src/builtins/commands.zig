@@ -175,14 +175,6 @@ const acp_option_docs = agentRunOptions("sessions this server starts", "", .with
 
 pub const acp_usage = "acp " ++ agent_run_usage_base ++ " [--log-file <path>]";
 
-const pr_option_docs = agentRunOptions("this request", saved_choice, .with_provider_order) ++ [_]command_specs.OptionDoc{
-    .{ .flag = "--create", .description = "Publish the drafted pull request via the GitHub CLI" },
-};
-
-const issue_options = agentRunOptions("this request", saved_choice, .with_provider_order) ++ [_]command_specs.OptionDoc{
-    .{ .flag = "--create", .description = "Publish the drafted issue via the GitHub CLI" },
-};
-
 const replay_option_docs = [_]command_specs.OptionDoc{
     .{ .flag = "--frames", .description = "Render each captured frame" },
     .{ .flag = "--golden <path>", .description = "Write the final rendered grid to a file" },
@@ -242,7 +234,6 @@ const mcp_subcommands = [_]command_specs.SubcommandDoc{
     .{
         .usage = "add NAME URL",
         .description = "Add an HTTP server, or a command after --",
-        .subcommands = &.{.{ .usage = "slack", .description = "Add Slack's server" }},
         .options = &mcp_add_option_docs,
     },
     .{ .usage = "remove NAME", .description = "Remove a server and its login", .options = &mcp_scope_option_docs },
@@ -321,7 +312,7 @@ const ProviderOrder = enum { with_provider_order, without_provider_order };
 const saved_choice = ", and keep it for the session's later runs";
 
 /// The flags that shape an agent run, the same on every command that runs the
-/// agent: `fx ask`, `fx pr`, `fx issue`, and `fx acp`. `scope` names what they
+/// agent: `fx ask` and `fx acp`. `scope` names what they
 /// shape, such as "this request". `src/core/cli/agent_run_flags.zig` parses
 /// them. `fx acp` leaves out the provider-order flags, because ACP sessions
 /// don't apply gateway provider routing.
@@ -400,23 +391,6 @@ const top_level_specs_src = [_]TopLevelSpec{
         .summary = "Start an ACP server over stdio",
         .options = &acp_option_docs,
         .details = &.{},
-    },
-    .{
-        .kind = .pr,
-        .token = "pr",
-        .usage = "pr " ++ agent_run_usage ++ " [--create] [--] [context]",
-        .summary = "Draft or publish a pull request",
-        .options = &pr_option_docs,
-        .details = &.{
-            "Must run inside a git repository. Without --create, the drafted PR is printed only.",
-        },
-    },
-    .{
-        .kind = .issue,
-        .token = "issue",
-        .usage = "issue " ++ agent_run_usage ++ " [--create] [--] [context]",
-        .summary = "Draft or publish a GitHub issue",
-        .options = &issue_options,
     },
     .{
         .kind = .login,
@@ -649,7 +623,6 @@ const top_level_specs_src = [_]TopLevelSpec{
             "schema prints a JSON Schema for a theme file, with a line for each slot. A theme whose \"$schema\" names https://fx.sh/schemas/theme.json gets the same check in an editor.",
         },
     },
-    command_specs.slack_install_spec,
 };
 
 pub const top_level_help_default_width = command_specs.top_level_help_default_width;
@@ -658,10 +631,6 @@ pub const top_level_help_fast_buffer_bytes: usize = 32 * 1024;
 const top_level_help_groups_src = [_]TopLevelHelpGroup{
     .{ .entries = &.{
         .{ .kind = .ask, .usage = "ask <prompt>" },
-    } },
-    .{ .entries = &.{
-        .{ .kind = .pr, .usage = "pr [context]" },
-        .{ .kind = .issue, .usage = "issue [context]" },
     } },
     .{ .entries = &.{
         .{ .kind = .sessions, .usage = "sessions" },
@@ -689,7 +658,6 @@ const top_level_help_groups_src = [_]TopLevelHelpGroup{
         .{ .kind = .mcp, .usage = "mcp <command> ..." },
         .{ .kind = .hook, .usage = "hook <command> ..." },
         .{ .kind = .mod, .usage = "mod|mods <command> ..." },
-        .{ .kind = .slack, .usage = "slack <install|status|refresh>" },
         .{ .kind = .permissions, .usage = "permissions" },
         .{ .kind = .workspace, .usage = "workspace" },
         .{ .kind = .config, .usage = "config" },
@@ -878,7 +846,6 @@ const top_level_notes_src = [_][]const u8{
 
 const top_level_resources_src = [_]TopLevelResource{
     .{ .label = "Learn more about fx:", .value = "https://fx.sh/docs", .link = true },
-    .{ .label = "Report a problem:", .value = "run `/feedback` inside fx" },
 };
 
 const top_level_packed = command_specs.packCatalog(.{
@@ -903,7 +870,6 @@ const top_level_packed = command_specs.packCatalog(.{
     .session = &session_option_docs,
     .session_fork = &session_fork_option_docs,
     .acp = &acp_option_docs,
-    .pr = &pr_option_docs,
     .replay = &replay_option_docs,
     .hook = &hook_option_docs,
     .hook_parse = &hook_parse_option_docs,
@@ -937,7 +903,6 @@ pub const config_parse_options = top_level_registry.optionRange(top_level_packed
 pub const session_options = top_level_registry.optionRange(top_level_packed.extra.session);
 pub const session_fork_options = top_level_registry.optionRange(top_level_packed.extra.session_fork);
 pub const acp_options = top_level_registry.optionRange(top_level_packed.extra.acp);
-pub const pr_options = top_level_registry.optionRange(top_level_packed.extra.pr);
 pub const replay_options = top_level_registry.optionRange(top_level_packed.extra.replay);
 pub const hook_options = top_level_registry.optionRange(top_level_packed.extra.hook);
 pub const hook_parse_options = top_level_registry.optionRange(top_level_packed.extra.hook_parse);
@@ -1021,7 +986,6 @@ const slash_specs_src = [_]SlashSpec{
     .{ .kind = .mods, .command = "/mods", .help_entry = "/mods [list|show|add|update|enable|disable|remove]", .completion_description = "install and manage mods", .presentation_category = .extensions, .has_args = true, .accepts_payload = true },
     .{ .kind = .skills, .command = "/skills", .help_entry = "/skills [list|add|install|show|create|remove|path] [name|url|path] ($ opens skill search)", .completion_description = "browse and manage skills", .presentation_category = .extensions, .has_args = true, .accepts_payload = true },
     .{ .kind = .copy, .command = "/copy", .help_entry = "/copy [all|target]", .completion_description = "copy the latest reply or a named target from recent replies", .presentation_category = .session, .has_args = true, .accepts_payload = true },
-    .{ .kind = .feedback, .command = "/feedback", .help_entry = "/feedback", .completion_description = "open the fx feedback form", .presentation_category = .product, .show_in_welcome = true },
     .{ .kind = .trace, .command = "/trace", .help_entry = "/trace", .completion_description = "copy a private diagnostic trace as JSONL", .presentation_category = .product },
     .{ .kind = .compact, .command = "/compact", .help_entry = "/compact", .completion_description = command_specs.compact_description, .presentation_category = .session },
     .{ .kind = .settings, .command = "/settings", .help_entry = "/settings", .completion_description = "browse and update settings", .presentation_category = .appearance, .has_args = true, .accepts_payload = true },
@@ -1398,7 +1362,6 @@ test "packed command registries match source tables entry by entry" {
 
     var resource_index: usize = 0;
     for (top_level_resources_src) |src_res| {
-        if (std.mem.find(u8, src_res.value, "feedback") != null) continue;
         const packed_res = top_level_registry.resources[resource_index];
         resource_index += 1;
         try std.testing.expectEqualStrings(src_res.label, packed_res.label.slice(top_level_registry.blob));

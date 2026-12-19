@@ -64,7 +64,7 @@ const credential_source_order = [_]credentials.Source{
 };
 
 fn isGatewayCredentialSource(source: credentials.Source) bool {
-    return model_provider.authorizesCredential(.gateway, source);
+    return model_provider.servesSource(.gateway, source);
 }
 
 const SourceProbeFn = *const fn (?*anyopaque, Allocator, credentials.Source) anyerror!bool;
@@ -525,7 +525,7 @@ fn prepareResolvedCredential(
     resolution.credential = null;
 
     const blocked = (credential.token.len == 0 and !(provider == .configured and credential.source == .configured)) or
-        !model_provider.authorizesCredential(provider, credential.source) or
+        !model_provider.authorizesCredential(provider, credential.source, credential.account_id) or
         credential.needsRefreshAt(now_ms) or
         (credential.source == .fx_login and
             (credential.gatewayTeam() == null or
@@ -3050,7 +3050,7 @@ pub const Runtime = struct {
         const credential = self.selected_credential orelse return .{
             .required_source = requestedSource(provider, preferred),
             .failure = if (self.credential_failure) |episode|
-                if (model_provider.authorizesCredential(provider, episode.failure.source)) episode.failure else null
+                if (model_provider.servesSource(provider, episode.failure.source)) episode.failure else null
             else
                 null,
             .stored_key_status = if (provider == .gateway) self.stored_key_status else .not_attempted,
@@ -3895,7 +3895,7 @@ pub const Runtime = struct {
     pub fn credentialStampFor(self: *const Self, provider: model_provider.ProviderId) ?u64 {
         const credential = self.selected_credential orelse return null;
         const facts = credentialAuthorityFacts(credential);
-        if (!model_provider.authorizesCredential(provider, facts.source)) return null;
+        if (!model_provider.authorizesCredential(provider, facts.source, facts.account_id)) return null;
         if (provider == .configured) {
             const bound = self.configured_for orelse return null;
             if (!bound.eql(provider)) return null;
@@ -4305,7 +4305,7 @@ pub const Runtime = struct {
         preferred: ?credentials.Source,
     ) Allocator.Error!ProviderCredentialSelection {
         if (self.auth_mode == .host_managed or
-            (provider != .configured and model_provider.authorizesCredential(provider, self.credentialSource()))) return .unchanged;
+            (provider != .configured and model_provider.servesSource(provider, self.credentialSource()))) return .unchanged;
 
         var resolution = credentials.resolveForProvider(
             alloc,
@@ -5580,7 +5580,7 @@ test "startup credential failures reach only the matching provider status" {
         try std.testing.expectEqual(credentials.CatalogPublicOnlyReason.no_credential, runtime.modelCatalogAccess().publicOnlyReason().?);
         for ([_]model_provider.ProviderId{ .gateway, .codex, .grok }) |provider| {
             const snapshot = runtime.statusSnapshotAt(100, provider, null);
-            if (model_provider.authorizesCredential(provider, source)) {
+            if (model_provider.servesSource(provider, source)) {
                 try std.testing.expectEqual(classifyCredentialFailure(source, error.CredentialStorageUnavailable), snapshot.failure.?);
                 try std.testing.expectEqualStrings(help, snapshot.missingHelp(.interactive).?);
             } else {
@@ -5992,11 +5992,11 @@ test "a configured credential names the connection its check resolved it for, al
     // An adoption that no check made for a connection names none, so no configured check holds on it.
     _ = runtime.adoptCredential(alloc, &configured);
     try std.testing.expectEqual(@as(?model_provider.ProviderId, null), runtime.configuredCredentialFor());
-    // The check for `local` resolves the same empty token, so nothing is adopted, but the credential is now local's.
-    try std.testing.expectEqual(ProviderCredentialSelection.unchanged, try runtime.selectForProvider(alloc, local, null));
+    // The check for `local` resolves the same empty token for another connection, so it is adopted as local's.
+    try std.testing.expectEqual(ProviderCredentialSelection.selected, try runtime.selectForProvider(alloc, local, null));
     try std.testing.expect(runtime.configuredCredentialFor().?.eql(local));
     // `remote` resolves the same token too, and the credential becomes remote's.
-    try std.testing.expectEqual(ProviderCredentialSelection.unchanged, try runtime.selectForProvider(alloc, remote, null));
+    try std.testing.expectEqual(ProviderCredentialSelection.selected, try runtime.selectForProvider(alloc, remote, null));
     try std.testing.expect(runtime.configuredCredentialFor().?.eql(remote));
     // A check that finds no credential changes neither the credential nor whose it is.
     const missing = try runtime.selectForProvider(alloc, try fixture.connection("opencode-go"), null);
@@ -6008,6 +6008,25 @@ test "a configured credential names the connection its check resolved it for, al
     _ = runtime.adoptCredential(alloc, &gateway);
     try std.testing.expectEqual(@as(?model_provider.ProviderId, null), runtime.configured_for);
     try std.testing.expectEqual(@as(?model_provider.ProviderId, null), runtime.configuredCredentialFor());
+}
+
+test "a credential resolved for one connection authorizes no other" {
+    const alloc = std.testing.allocator;
+    var fixture: ConfiguredConnectionsHome = undefined;
+    try fixture.install(alloc);
+    defer fixture.deinit(alloc);
+    const local = try fixture.connection("omlx");
+    const remote = try fixture.connection("openrouter");
+    var runtime: Runtime = .{};
+    defer runtime.deinit(alloc);
+    _ = try runtime.selectForProvider(alloc, local, null);
+    const for_local = runtime.selected_credential.?;
+    try std.testing.expect(model_provider.authorizesCredential(local, for_local.source, for_local.account_id));
+    try std.testing.expect(!model_provider.authorizesCredential(remote, for_local.source, for_local.account_id));
+    _ = try runtime.selectForProvider(alloc, remote, null);
+    const for_remote = runtime.selected_credential.?;
+    try std.testing.expect(model_provider.authorizesCredential(remote, for_remote.source, for_remote.account_id));
+    try std.testing.expect(!model_provider.authorizesCredential(local, for_remote.source, for_remote.account_id));
 }
 
 test "clearing a remembered choice that leaves no credential also forgets whose the configured one was" {
