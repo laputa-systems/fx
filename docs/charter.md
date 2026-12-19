@@ -6,7 +6,7 @@ FX is a deliberately diverged fork (`fork-diverged`), following the [Forge](http
 
 Own a lean native coding-agent runtime for actual fleet use. The product boundary is permanent:
 
-- Exactly three inference connections, all OpenAI Chat Completions: OpenCode Go, OpenRouter (zero data retention; the policy is owned by usr) and loopback oMLX. No other provider, protocol, OAuth flow, model catalog service or vendor gateway exists in the source.
+- Exactly four inference connections. Three use OpenAI Chat Completions: OpenCode Go, OpenRouter (zero data retention; the policy is owned by usr) and loopback oMLX. The fourth is the Vercel AI Gateway, with its own protocol, model catalog and permission reviewer, authenticated only by `AI_GATEWAY_API_KEY` or a `gateway_endpoint` key file. It is used only when selected: nothing falls back to it. No other provider, protocol, OAuth flow or vendor sign-in exists in the source.
 - Retained: the interactive TUI (improving toward Pi parity), headless CLI and ACP, native subagents and worktrees, MCP, hooks, skills and `AGENTS.md`, Code Mode, sessions, resume and compaction, usage accounting, permissions and cancellation, images and clipboard.
 - One build: native Linux x86_64 and aarch64 musl and macOS arm64, from the owned Zig toolchain and verified Buildlib inputs, shipped as immutable releases. There is no upstream build profile, SDK, Node-API, WebAssembly, browser host, npm distribution, automatic upgrade, vendor telemetry or feedback path.
 
