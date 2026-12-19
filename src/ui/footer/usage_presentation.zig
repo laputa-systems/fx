@@ -1975,7 +1975,6 @@ fn compact(buf: *[16]u8, value: u64) []const u8 {
 
 const testing = std.testing;
 const vt_emulator = @import("../../core/terminal/engine.zig");
-const input_presentation = @import("input_presentation.zig");
 
 const test_now: i64 = 20737 * std.time.ms_per_day + 8 * std.time.ms_per_hour + 16 * std.time.ms_per_min;
 const test_widths = [_]u16{ 40, 48, 56, 64, 80, 100, 120, 180, 240 };
