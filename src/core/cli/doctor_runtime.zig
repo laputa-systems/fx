@@ -1,16 +1,13 @@
 const std = @import("std");
 const fleet_profile = @import("../config/fleet_profile.zig");
 const experiments = @import("../config/experiments.zig");
-const build_options = @import("build_options");
 const profile_paths = @import("../shared/profile_paths.zig");
 const profiles = @import("../profiles/profiles.zig");
 const themes = @import("../themes/themes.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
-const credentials = @import("../auth/credentials.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const self_exe = @import("../shared/self_exe.zig");
-const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
 const config_runtime = @import("../config/config_runtime.zig");
 const settings_keys = @import("../config/settings_keys.zig");
 const env_secrets = @import("../config/env_secrets.zig");
@@ -24,7 +21,7 @@ const mcp_contract = @import("../mcp/mcp_contract.zig");
 const mcp_health = @import("../mcp/health.zig");
 const config_file = @import("../mcp_host/config_file.zig");
 const project_config = @import("../mcp/project_config.zig");
-const mods_mod = if (build_options.libfx) struct {} else @import("../mods/mods.zig");
+const mods_mod = @import("../mods/mods.zig");
 const session_adapter = @import("../session/session_adapter.zig");
 const types = @import("../shared/types.zig");
 const control_names = @import("../tooling/control_names.zig");
@@ -138,7 +135,6 @@ pub const HookSummaryFn = *const fn (Allocator, bool, []const u8, []const u8) an
 
 const CollectOptions = struct {
     version: []const u8 = "",
-    channel: []const u8 = "",
     skill_root_policy: skill_contract.RootPolicy = .{ .managed_root_source = null },
     summarize_hooks: HookSummaryFn = hook_verbs.loadSummary,
     /// The areas whose checks run. The header's fields load either way.
@@ -190,7 +186,7 @@ pub fn collect(
     if (areas.contains(.install)) {
         const workspace_detail = try fmt_rt.allocPrint(alloc, "using workspace {s}", .{snapshot.workspace_root});
         try appendCheckOwned(&checks, alloc, .workspace, .ok, workspace_detail);
-        try appendInstallCheck(&checks, alloc, options.version, options.channel);
+        try appendInstallCheck(&checks, alloc, options.version);
     }
 
     const paths = try config_runtime.discoverPaths(alloc, snapshot.workspace_root);
@@ -333,9 +329,6 @@ fn appendConfigDiagnosticChecks(
             continue;
         }
         if (diagnostic.cause == .refused_gateway_base_url) {
-            if (comptime fleet_profile.enabled) continue;
-            const detail = try alloc.dupe(u8, diagnostic.message orelse "FX_GATEWAY_BASE_URL is ignored");
-            try appendCheckOwnedStaticFix(checks, alloc, .env, .warn, detail, "set FX_GATEWAY_BASE_URL to a loopback http:// address with a port, or unset it");
             continue;
         }
         // fx refuses to start with such a value, so it fails the check.
@@ -487,16 +480,9 @@ fn configLayerRejected(
 
 /// The command that signs in to `provider`.
 pub fn loginCommand(provider: model_provider.ProviderId) []const u8 {
-    if (comptime fleet_profile.enabled) return switch (provider) {
+    return switch (provider) {
         .configured => profile_paths.displayText("check the connection's auth in ~/.fx/settings.json or its mod"),
         else => profile_paths.displayText("configure the provider under \"providers\" in ~/.fx/settings.json"),
-    };
-    return switch (provider) {
-        .gateway => "fx login",
-        .codex => "fx login codex",
-        .grok => "fx login grok",
-        .google => credentials.google_login_options,
-        .configured => profile_paths.displayText("check the connection's auth in ~/.fx/settings.json or its mod"),
     };
 }
 
@@ -523,12 +509,8 @@ fn appendAuthCheck(
         }
     }
     if (auth.missingHelp(.cli)) |help| {
-        const fix = if (comptime fleet_profile.enabled)
-            loginCommand(provider)
-        else if (provider == .gateway and gateway_endpoint.isSet())
-            profile_paths.displayText("check gateway_endpoint in ~/.fx/settings.json and its key file")
-        else
-            loginCommand(provider);
+        const fix = loginCommand(provider)
+        ;
         try checks.append(alloc, .{ .name = .auth, .status = .fail, .detail = help, .fix = fix });
         return;
     }
@@ -639,12 +621,7 @@ fn appendResolvedStartupCheck(
     const selected = selection catch |err| {
         // Startup refuses this provider, so no model would run.
         snapshot.model = "";
-        const fix: []const u8 = if (comptime fleet_profile.enabled) profile_paths.displayText("set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json") else switch (err) {
-            error.CodexModelNotSelected => "fx provider codex",
-            error.SecondaryModelNotSelected => "fx provider grok",
-            error.ConfiguredModelNotSelected => profile_paths.displayText("save a model under \"models\" in ~/.fx/settings.json"),
-            error.FleetProviderUnavailable => profile_paths.displayText("set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json"),
-        };
+        const fix: []const u8 = profile_paths.displayText("set \"provider\" and a connection under \"providers\" in ~/.fx/settings.json");
         const checks = checks_or_null orelse return;
         try checks.append(alloc, .{ .name = .startup, .status = .fail, .detail = config_runtime.modelNotSelectedMessage(err) orelse "no model is selected", .fix = fix });
         return;
@@ -884,13 +861,13 @@ fn inGitRepository(alloc: Allocator, workspace_root: []const u8) !bool {
 /// The running fx, and any other `fx` on PATH that a shell could run instead.
 /// The running fx is named by where it is installed (`self_exe.installedPath`),
 /// so an fx that an update replaced on disk is not another copy on PATH.
-fn appendInstallCheck(checks: *std.ArrayList(Check), alloc: Allocator, version: []const u8, channel: []const u8) !void {
+fn appendInstallCheck(checks: *std.ArrayList(Check), alloc: Allocator, version: []const u8) !void {
     const self_path = self_exe.installedPathAlloc(alloc) catch {
         try appendCheckOwnedStaticFix(checks, alloc, .install, .warn, try fmt_rt.allocPrint(alloc, "fx {s}; fx could not find its own binary", .{version}), "reinstall fx from https://fx.sh, then " ++ Area.again(.install));
         return;
     };
     defer alloc.free(self_path);
-    try appendCheckOwned(checks, alloc, .install, .ok, try fmt_rt.allocPrint(alloc, "fx {s} at {s} ({s} channel)", .{ version, self_path, channel }));
+    try appendCheckOwned(checks, alloc, .install, .ok, try fmt_rt.allocPrint(alloc, "fx {s} at {s}", .{ version, self_path }));
     const self_real = io_mod.realpathAlloc(alloc, self_path) catch try alloc.dupe(u8, self_path);
     defer alloc.free(self_real);
     const path_env = io_mod.getenv("PATH") orelse return;
@@ -976,7 +953,6 @@ fn skillDiagnosticPlace(alloc: Allocator, diagnostic: skill_runtime.SkillDiagnos
 /// Broken theme files, and profile, theme, and MCP server names that two or
 /// more enabled mods define, for the areas in `areas`.
 fn appendModAssetChecks(checks: *std.ArrayList(Check), alloc: Allocator, home_fx_dir: ?[]const u8, areas: Selection) !void {
-    if (comptime build_options.libfx) return;
     // While mods are off, only the user's own theme files are checked.
     const mods_on = experiments.on(.mods);
     const fx_dir = home_fx_dir orelse {
@@ -1228,18 +1204,18 @@ fn fastTalkerDetail(
 test "the fast_talker check names the model and effort rule of the provider fx starts with" {
     const alloc = std.testing.allocator;
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc,
-        \\{"codex":{"model":"gpt-5.4-mini","effort":"low"},"google":{"effort":"auto"},"grok":{"model":""},"local":{"effort":"lo w"}}
+        \\{"omlx":{"model":"gpt-5.4-mini","effort":"low"},"openrouter":{"effort":"auto"},"opencode-go":{"model":""},"local":{"effort":"lo w"}}
     , .{});
     defer parsed.deinit();
     var settings = try fast_talker.parse(alloc, parsed.value);
     defer settings.deinit(alloc);
     const Case = struct { provider: model_provider.ProviderId, want: []const u8 };
-    const problems = "; fast_talker.grok.model is not a model id; fast_talker.local.effort is not an effort name";
+    const problems = "; fast_talker.opencode-go.model is not a model id; fast_talker.local.effort is not an effort name";
     const cases = [_]Case{
-        .{ .provider = .gateway, .want = "live steering on gateway answers with the main model, main/model, at the lowest effort it lists" ++ problems },
-        .{ .provider = .codex, .want = "live steering on codex answers with gpt-5.4-mini, from fast_talker.codex.model, at effort low when the model lists it, from fast_talker.codex.effort" ++ problems },
-        .{ .provider = .google, .want = "live steering on google answers with the main model, main/model, at the provider's default effort, from fast_talker.google.effort" ++ problems },
-        .{ .provider = .grok, .want = "live steering on grok sends each steer to the main agent: fast_talker.grok names no model id" ++ problems },
+        .{ .provider = model_provider.parse("unlisted").?, .want = "live steering on unlisted answers with the main model, main/model, at the lowest effort it lists" ++ problems },
+        .{ .provider = model_provider.parse("omlx").?, .want = "live steering on omlx answers with gpt-5.4-mini, from fast_talker.omlx.model, at effort low when the model lists it, from fast_talker.omlx.effort" ++ problems },
+        .{ .provider = model_provider.parse("openrouter").?, .want = "live steering on openrouter answers with the main model, main/model, at the provider's default effort, from fast_talker.openrouter.effort" ++ problems },
+        .{ .provider = model_provider.parse("opencode-go").?, .want = "live steering on opencode-go sends each steer to the main agent: fast_talker.opencode-go names no model id" ++ problems },
         .{ .provider = model_provider.parse("local").?, .want = "live steering on local answers with the main model, main/model, at the lowest effort it lists" ++ problems },
     };
     for (cases) |case| {
@@ -1447,26 +1423,26 @@ test "the earlier session folders hint names the folder FX_HOME moves" {
 test "a connection's sign-in fix names settings.json or its mod, by where the connection came from" {
     const alloc = std.testing.allocator;
 
-    const settings_json = "{\"cmd_settings\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"demo-missing-helper\"]}}}";
+    const settings_json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"demo-missing-helper\"]}}}";
     var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, settings_json, .{});
     defer settings_parsed.deinit();
     var settings_registry = try configured_provider.Registry.parse_located(alloc, settings_parsed.value, null);
     defer settings_registry.deinit(alloc);
-    const settings_fix = try connectionFix(alloc, &settings_registry, "cmd_settings", .{});
+    const settings_fix = try connectionFix(alloc, &settings_registry, "openrouter", .{});
     defer alloc.free(settings_fix);
-    try std.testing.expectEqualStrings("check providers.cmd_settings.auth.command in ~/.fx/settings.json or PATH", settings_fix);
-    const settings_provider = try model_provider.parse("cmd_settings").?.bind(settings_registry);
+    try std.testing.expectEqualStrings("check providers.openrouter.auth.command in ~/.fx/settings.json or PATH", settings_fix);
+    const settings_provider = try model_provider.parse("openrouter").?.bind(settings_registry);
     try std.testing.expectEqualStrings("check the connection's auth in ~/.fx/settings.json or its mod", loginCommand(settings_provider));
 
-    const mod_json = "{\"cmd_mod\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v2\",\"auth\":{\"type\":\"command\",\"command\":[\"demo-missing-helper\"]}},\"bearer_mod\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v3\",\"auth\":{\"type\":\"bearer\",\"env\":\"FX_TEST_DOCTOR_BEARER_UNSET\"}}}";
+    const mod_json = "{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"demo-missing-helper\"]}},\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"FX_TEST_DOCTOR_BEARER_UNSET\"}}}";
     var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, mod_json, .{});
     defer mod_parsed.deinit();
     var mod_registry = try configured_provider.Registry.parse_located_for_mod(alloc, mod_parsed.value, null, .{ .name = "demo-kit", .dir = "/Users/example/mods/demo-kit" });
     defer mod_registry.deinit(alloc);
-    const mod_command_fix = try connectionFix(alloc, &mod_registry, "cmd_mod", .{});
+    const mod_command_fix = try connectionFix(alloc, &mod_registry, "opencode-go", .{});
     defer alloc.free(mod_command_fix);
-    try std.testing.expectEqualStrings("check providers.cmd_mod.auth.command in mod demo-kit or PATH", mod_command_fix);
-    const mod_bearer_fix = try connectionFix(alloc, &mod_registry, "bearer_mod", .{});
+    try std.testing.expectEqualStrings("check providers.opencode-go.auth.command in mod demo-kit or PATH", mod_command_fix);
+    const mod_bearer_fix = try connectionFix(alloc, &mod_registry, "openrouter", .{});
     defer alloc.free(mod_bearer_fix);
     try std.testing.expectEqualStrings("check the connection's auth in mod demo-kit", mod_bearer_fix);
 }
@@ -1486,11 +1462,11 @@ fn connectionFix(alloc: Allocator, registry: *const configured_provider.Registry
 test "a connection's missing credential detail names its mod, or settings.json, by where the connection came from" {
     const alloc = std.testing.allocator;
     const auth: auth_runtime.StatusSnapshot = .{ .required_source = .configured };
-    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"vault_mod\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v2\",\"auth\":{\"type\":\"bearer\",\"env\":\"VAULT_TOKEN\"}}}", .{});
+    var mod_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"VAULT_TOKEN\"}}}", .{});
     defer mod_parsed.deinit();
     var mod_registry = try configured_provider.Registry.parse_located_for_mod(alloc, mod_parsed.value, null, .{ .name = "demo-kit", .dir = "/Users/example/mods/demo-kit" });
     defer mod_registry.deinit(alloc);
-    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"vault_settings\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"VAULT_TOKEN\"}}}", .{});
+    var settings_parsed = try std.json.parseFromSlice(std.json.Value, alloc, "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"VAULT_TOKEN\"}}}", .{});
     defer settings_parsed.deinit();
     var settings_registry = try configured_provider.Registry.parse_located(alloc, settings_parsed.value, null);
     defer settings_registry.deinit(alloc);
@@ -1500,14 +1476,14 @@ test "a connection's missing credential detail names its mod, or settings.json, 
         for (checks.items) |*entry| entry.deinit(alloc);
         checks.deinit(alloc);
     }
-    try appendAuthCheck(&checks, alloc, auth, try model_provider.parse("vault_mod").?.bind(mod_registry), &mod_registry);
-    try appendAuthCheck(&checks, alloc, auth, try model_provider.parse("vault_settings").?.bind(settings_registry), &settings_registry);
+    try appendAuthCheck(&checks, alloc, auth, try model_provider.parse("opencode-go").?.bind(mod_registry), &mod_registry);
+    try appendAuthCheck(&checks, alloc, auth, try model_provider.parse("openrouter").?.bind(settings_registry), &settings_registry);
     try std.testing.expectEqualStrings("The configured provider credential is unavailable. Check the connection's auth in mod demo-kit; no other provider was selected.", checks.items[0].detail);
     try std.testing.expectEqualStrings("The configured provider credential is unavailable. Check the connection's auth in ~/.fx/settings.json; no other provider was selected.", checks.items[1].detail);
 
     try profile_paths.useFxHome("/Users/example/fx-home", "/Users/example");
     defer profile_paths.resetFxHomeForTest();
-    try appendAuthCheck(&checks, alloc, auth, try model_provider.parse("vault_settings").?.bind(settings_registry), &settings_registry);
+    try appendAuthCheck(&checks, alloc, auth, try model_provider.parse("openrouter").?.bind(settings_registry), &settings_registry);
     try std.testing.expectEqualStrings("The configured provider credential is unavailable. Check the connection's auth in $FX_HOME/settings.json; no other provider was selected.", checks.items[2].detail);
 }
 
@@ -1706,13 +1682,13 @@ test "doctor startup check fails when the provider has no model to run" {
         .checks = &.{},
     };
 
-    try appendResolvedStartupCheck(&snapshot, &checks, alloc, error.CodexModelNotSelected, .{ .max_agent_steps = 7 }, 25);
+    try appendResolvedStartupCheck(&snapshot, &checks, alloc, error.ConfiguredModelNotSelected, .{ .max_agent_steps = 7 }, 25);
     try std.testing.expectEqualStrings("", snapshot.model);
     try std.testing.expectEqual(@as(usize, 7), snapshot.agent_step_limit);
     try std.testing.expectEqual(CheckStatus.fail, checks.items[0].status);
-    try std.testing.expect(std.mem.startsWith(u8, checks.items[0].detail, "no Codex model is selected;"));
+    try std.testing.expect(std.mem.startsWith(u8, checks.items[0].detail, "no model is selected for this connection;"));
 
-    try appendResolvedStartupCheck(&snapshot, &checks, alloc, .{ .provider = .codex, .model = "gpt-saved" }, .{}, 25);
+    try appendResolvedStartupCheck(&snapshot, &checks, alloc, .{ .provider = model_provider.parse("omlx").?, .model = "gpt-saved" }, .{}, 25);
     defer if (snapshot.owned_model) |model| alloc.free(model);
     try std.testing.expectEqualStrings("gpt-saved", snapshot.model);
     try std.testing.expectEqual(CheckStatus.ok, checks.items[1].status);
@@ -1858,20 +1834,6 @@ test "older tool_placement words warn in doctor with the new words, and the file
     try std.testing.expect(!configLayerRejected(&.{diagnostic}, .user));
 }
 
-test "an ignored gateway base URL names the variable in doctor, not a settings file" {
-    const alloc = std.testing.allocator;
-    var checks: std.ArrayList(Check) = .empty;
-    defer releaseChecks(alloc, &checks);
-    var note = "FX_GATEWAY_BASE_URL=https://example.com/v1 is ignored: it is not an http:// address.".*;
-    try appendConfigDiagnosticChecks(&checks, alloc, &.{.{ .layer = .user, .cause = .refused_gateway_base_url, .message = &note }});
-    try std.testing.expectEqual(@as(usize, 1), checks.items.len);
-    try std.testing.expectEqual(CheckName.env, checks.items[0].name);
-    try std.testing.expectEqual(CheckStatus.warn, checks.items[0].status);
-    try std.testing.expectEqualStrings(&note, checks.items[0].detail);
-    try std.testing.expect(std.mem.find(u8, checks.items[0].fix.?, "FX_GATEWAY_BASE_URL") != null);
-    try std.testing.expect(std.mem.find(u8, checks.items[0].fix.?, "settings.json") == null);
-}
-
 test "a refused FX_ value fails doctor's env check and names the variable, not a settings file" {
     const alloc = std.testing.allocator;
     var checks: std.ArrayList(Check) = .empty;
@@ -1934,14 +1896,14 @@ test "an old yolo check that runs out of memory at any allocation leaks nothing"
 fn checkMissingAuthCommand(alloc: Allocator, registry: *const configured_provider.Registry) !void {
     var checks: std.ArrayList(Check) = .empty;
     defer releaseChecks(alloc, &checks);
-    const provider = try model_provider.parse("missing").?.bind(registry.*);
+    const provider = try model_provider.parse("openrouter").?.bind(registry.*);
     try appendAuthCheck(&checks, alloc, .{ .active_source = .configured }, provider, registry);
     try std.testing.expectEqual(CheckStatus.fail, checks.items[0].status);
-    try std.testing.expect(std.mem.find(u8, checks.items[0].fix.?, "providers.missing.auth.command") != null);
+    try std.testing.expect(std.mem.find(u8, checks.items[0].fix.?, "providers.openrouter.auth.command") != null);
 }
 
 test "an auth check of a command that is not found, run out of memory at any allocation, leaks nothing" {
-    const json = "{\"missing\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"/no/such/dir/helper\"]}}}";
+    const json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"/no/such/dir/helper\"]}}}";
     var registry = try configured_provider.Registry.parse_json(std.testing.allocator, json);
     defer registry.deinit(std.testing.allocator);
     try std.testing.checkAllAllocationFailures(checks_oom_allocator, checkMissingAuthCommand, .{&registry});
@@ -1993,7 +1955,7 @@ test "the install check names another fx on PATH, with the fix" {
     defer io_mod.resetEnvironForTest();
     var checks: std.ArrayList(Check) = .empty;
     defer releaseChecks(alloc, &checks);
-    try appendInstallCheck(&checks, alloc, "1.2.3", "stable");
+    try appendInstallCheck(&checks, alloc, "1.2.3");
     try std.testing.expectEqual(@as(usize, 2), checks.items.len);
     try std.testing.expectEqualStrings("remove the copy you do not use, so one fx is on PATH", checks.items[1].fix.?);
 }
@@ -2146,23 +2108,19 @@ test "doctor reports command auth program resolution without running it" {
     io_mod.setEnvironMap(&env);
     defer io_mod.resetEnvironForTest();
 
-    const json = try alloc.print(
-        "{{\"abs_ok\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"command\",\"command\":[\"{s}\",\"--secret\"]}}}},\"abs_plain\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"command\",\"command\":[\"{s}\"]}}}},\"abs_missing\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"command\",\"command\":[\"{s}\"]}}}},\"path_ok\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"command\",\"command\":[\"glm-helper\"]}}}},\"path_missing\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"command\",\"command\":[\"no-such-helper\"]}}}},\"esc_name\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"command\",\"command\":[\"bad\\u001b[31mprog\"]}}}}}}",
-        .{ helper_abs, plain_abs, missing_abs },
-    );
-    defer alloc.free(json);
-    var registry = try configured_provider.Registry.parse_json(alloc, json);
-    defer registry.deinit(alloc);
-
     const runCase = struct {
-        fn check(a: Allocator, reg: *const configured_provider.Registry, id: []const u8) !Check {
+        fn check(a: Allocator, command: []const u8) !Check {
+            const json = try a.print("{{\"openrouter\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{{\"type\":\"command\",\"command\":{s}}}}}}}", .{command});
+            defer a.free(json);
+            var reg = try configured_provider.Registry.parse_json(a, json);
+            defer reg.deinit(a);
             var checks: std.ArrayList(Check) = .empty;
             errdefer {
                 for (checks.items) |*entry| entry.deinit(a);
                 checks.deinit(a);
             }
-            const provider = (try model_provider.parse(id).?.bind(reg.*));
-            try appendAuthCheck(&checks, a, .{ .active_source = .configured }, provider, reg);
+            const provider = try model_provider.parse("openrouter").?.bind(reg);
+            try appendAuthCheck(&checks, a, .{ .active_source = .configured }, provider, &reg);
             try std.testing.expectEqual(@as(usize, 1), checks.items.len);
             const result = checks.items[0];
             checks.deinit(a);
@@ -2170,7 +2128,17 @@ test "doctor reports command auth program resolution without running it" {
         }
     }.check;
 
-    var c_abs_ok = try runCase(alloc, &registry, "abs_ok");
+    const abs_ok_command = try alloc.print("[\"{s}\",\"--secret\"]", .{helper_abs});
+    defer alloc.free(abs_ok_command);
+    const abs_plain_command = try alloc.print("[\"{s}\"]", .{plain_abs});
+    defer alloc.free(abs_plain_command);
+    const abs_missing_command = try alloc.print("[\"{s}\"]", .{missing_abs});
+    defer alloc.free(abs_missing_command);
+    const path_ok_command = "[\"glm-helper\"]";
+    const path_missing_command = "[\"no-such-helper\"]";
+    const esc_command = "[\"bad\\u001b[31mprog\"]";
+
+    var c_abs_ok = try runCase(alloc, abs_ok_command);
     defer c_abs_ok.deinit(alloc);
     try std.testing.expectEqual(CheckStatus.ok, c_abs_ok.status);
     try std.testing.expect(std.mem.find(u8, c_abs_ok.detail, "auth type command") != null);
@@ -2178,29 +2146,29 @@ test "doctor reports command auth program resolution without running it" {
     try std.testing.expect(std.mem.find(u8, c_abs_ok.detail, "executable") != null);
     try std.testing.expect(std.mem.find(u8, c_abs_ok.detail, "--secret") == null);
 
-    var c_abs_plain = try runCase(alloc, &registry, "abs_plain");
+    var c_abs_plain = try runCase(alloc, abs_plain_command);
     defer c_abs_plain.deinit(alloc);
     try std.testing.expectEqual(CheckStatus.fail, c_abs_plain.status);
     try std.testing.expect(std.mem.find(u8, c_abs_plain.detail, "not found or not executable") != null);
 
-    var c_abs_missing = try runCase(alloc, &registry, "abs_missing");
+    var c_abs_missing = try runCase(alloc, abs_missing_command);
     defer c_abs_missing.deinit(alloc);
     try std.testing.expectEqual(CheckStatus.fail, c_abs_missing.status);
     try std.testing.expect(std.mem.find(u8, c_abs_missing.detail, "not found or not executable") != null);
-    try std.testing.expect(std.mem.find(u8, c_abs_missing.fix.?, "providers.abs_missing.auth.command") != null);
+    try std.testing.expect(std.mem.find(u8, c_abs_missing.fix.?, "providers.openrouter.auth.command") != null);
 
-    var c_path_ok = try runCase(alloc, &registry, "path_ok");
+    var c_path_ok = try runCase(alloc, path_ok_command);
     defer c_path_ok.deinit(alloc);
     try std.testing.expectEqual(CheckStatus.ok, c_path_ok.status);
     try std.testing.expect(std.mem.find(u8, c_path_ok.detail, "auth type command (glm-helper, resolved to ") != null);
     try std.testing.expect(std.mem.find(u8, c_path_ok.detail, helper_abs) != null);
 
-    var c_path_missing = try runCase(alloc, &registry, "path_missing");
+    var c_path_missing = try runCase(alloc, path_missing_command);
     defer c_path_missing.deinit(alloc);
     try std.testing.expectEqual(CheckStatus.fail, c_path_missing.status);
     try std.testing.expect(std.mem.find(u8, c_path_missing.detail, "no-such-helper, not found or not executable") != null);
 
-    var c_esc = try runCase(alloc, &registry, "esc_name");
+    var c_esc = try runCase(alloc, esc_command);
     defer c_esc.deinit(alloc);
     try std.testing.expectEqual(CheckStatus.fail, c_esc.status);
     try std.testing.expect(std.mem.findScalar(u8, c_esc.detail, 0x1b) == null);
@@ -2216,7 +2184,7 @@ test "doctor reports command auth program resolution without running it" {
     defer rel_env.deinit();
     try rel_env.put("PATH", rel_bin);
     io_mod.setEnvironMap(&rel_env);
-    var c_rel_path = try runCase(alloc, &registry, "path_ok");
+    var c_rel_path = try runCase(alloc, path_ok_command);
     defer c_rel_path.deinit(alloc);
     try std.testing.expectEqual(CheckStatus.fail, c_rel_path.status);
     try std.testing.expect(std.mem.find(u8, c_rel_path.detail, "not found or not executable") != null);
@@ -2239,7 +2207,6 @@ test "a mod skill diagnostic names its mod in doctor" {
 }
 
 test "appendModAssetChecks warns on mod MCP clashes and skips profile-shadowed names" {
-    if (comptime build_options.libfx) return;
     const alloc = std.testing.allocator;
     const io = io_mod.getIo();
     var tmp = std.testing.tmpDir(.{});

@@ -8,7 +8,6 @@
 const std = @import("std");
 const configured_provider = @import("../config/configured_provider.zig");
 const host_target = @import("../hosts/target.zig");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const model_provider = @import("../config/model_provider.zig");
 const provider_catalog = @import("provider_catalog.zig");
 const types = @import("../shared/types.zig");
@@ -78,14 +77,9 @@ pub fn keySourceSlug(source: KeySource) []const u8 {
 /// Row annotation: where the key comes from, with `current` appended when it
 /// is the active credential.
 pub fn keySourceAnnotation(source: KeySource, current: bool) []const u8 {
-    if (comptime fleet_profile.enabled) return switch (source) {
+    return switch (source) {
         .env => "environment key",
         .saved => if (current) "stored key · current" else "stored key",
-        .new => "paste a key",
-    };
-    return switch (source) {
-        .env => if (current) "AI_GATEWAY_API_KEY · current" else "AI_GATEWAY_API_KEY",
-        .saved => if (current) "saved by fx · current" else "saved by fx",
         .new => "paste a key",
     };
 }
@@ -144,13 +138,8 @@ pub fn providerOptions(out: *[max_provider_options][]const u8) usize {
     return visible_providers.len;
 }
 
-pub fn providerMethods(id: model_provider.ProviderId) []const Method {
-    if (comptime fleet_profile.enabled) return &.{};
-    return switch (id) {
-        .gateway => &.{ .oauth, .api_key },
-        .google => &.{ .plan, .api_key },
-        .codex, .grok, .configured => &.{},
-    };
+pub fn providerMethods(_: model_provider.ProviderId) []const Method {
+    return &.{};
 }
 
 /// True when `source` is one of the ways `method` can be satisfied. The API key
@@ -161,35 +150,6 @@ pub fn methodMatchesSource(method: Method, source: types.CredentialSource) bool 
         .plan => source == .google_subscription,
         .api_key => source == .ai_gateway_api_key or source == .stored_key or source == .gemini_api_key,
     };
-}
-
-test "provider options expose the catalog slugs the composer accepts" {
-    var buf: [max_provider_options][]const u8 = undefined;
-    const count = providerOptions(&buf);
-
-    try std.testing.expect(count >= 2);
-    try std.testing.expectEqualStrings("vercel", buf[0]);
-    for (buf[0..count]) |slug| {
-        try std.testing.expect(provider_catalog.parse(slug) != null);
-        try std.testing.expect(std.mem.findScalar(u8, slug, ' ') == null);
-    }
-}
-
-test "gateway and google expose method columns while direct subscription providers do not" {
-    try std.testing.expectEqual(@as(usize, 2), providerMethods(.gateway).len);
-    try std.testing.expectEqualSlices(Method, &.{ .plan, .api_key }, providerMethods(.google));
-    try std.testing.expectEqual(@as(usize, 0), providerMethods(.codex).len);
-    try std.testing.expectEqual(@as(usize, 0), providerMethods(.grok).len);
-}
-
-test "provider options include google on native builds" {
-    var buf: [max_provider_options][]const u8 = undefined;
-    const count = providerOptions(&buf);
-    var saw_google = false;
-    for (buf[0..count]) |slug| {
-        if (std.mem.eql(u8, slug, "google")) saw_google = true;
-    }
-    try std.testing.expectEqual(!host_target.is_wasm, saw_google);
 }
 
 test "method slugs round trip and stay single tokens" {
@@ -242,18 +202,13 @@ test "key source slugs round trip and map to their credentials" {
 test "provider options follow the catalog order" {
     var buf: [max_provider_options][]const u8 = undefined;
     const count = providerOptions(&buf);
-    const expected = if (comptime fleet_profile.enabled)
-        &[_][]const u8{}
-    else if (comptime host_target.is_wasm)
-        &[_][]const u8{ "vercel", "codex" }
-    else
-        &[_][]const u8{ "vercel", "google", "codex", "grok" };
+    const expected = &[_][]const u8{}
+    ;
     try std.testing.expectEqual(expected.len, count);
     for (expected, buf[0..count]) |want, got| try std.testing.expectEqualStrings(want, got);
 }
 
 test "fleet profile picker exposes no retired provider or sign-in methods" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     try std.testing.expectEqual(@as(usize, 0), visible_providers.len);
     var buf: [max_provider_options][]const u8 = undefined;
     try std.testing.expectEqual(@as(usize, 0), providerOptions(&buf));

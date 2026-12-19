@@ -19,7 +19,6 @@ from unittest import mock
 
 from scripts import check_unused_imports, green_main, zig_platform_code
 from scripts.clean_git import clean_git_environment, command_name, git_command
-from scripts.pgso import repository_copy
 from scripts.tests.git_env import run_git
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -82,8 +81,6 @@ def sites(name: str, source: str) -> list[str]:
 RUN_GIT_TESTS = (
     "scripts/tests/test_check_unused_imports.py",
     "scripts/tests/test_download_verified.py",
-    "scripts/tests/test_publish_libfx.py",
-    "scripts/tests/test_sdk_package_sizes.py",
     "scripts/tests/test_version_file.py",
     "scripts/tests/test_zig_imports.py",
 )
@@ -165,7 +162,7 @@ class GitDoorTests(unittest.TestCase):
     def test_a_test_is_known_by_its_folder_s_own_rule(self) -> None:
         for name, test in {
             "scripts/tests/git_env.py": True,
-            "scripts/pgso/tests/test_addon.py": True,
+            "scripts/tests/test_addon.py": True,
             "scripts/test_helper.py": True,
             "benchmarks/first_frame_test.py": True,
             "scripts/green_main.py": False,
@@ -194,7 +191,6 @@ SHELL_GIT = re.compile(rf"(?:^|[;&|({{!`]|\$\(|\b{RUNNER}\s)\s*{ASSIGNMENTS}[\"'
 # or a credential helper in the global config, which clean_git drops.
 FETCH_ALLOWED = {
     "scripts/ci-diff-base.sh": 1,
-    "scripts/sdk-package-size-base.sh": 1,
 }
 FETCH_GIT = re.compile(r"(?:^|[\s;&|(!{])fetch_git\s+\S+\s+(\S+)")
 
@@ -424,15 +420,6 @@ class CleanGitScriptTests(unittest.TestCase):
         with contextlib.chdir(self.temp / "mine"), mock.patch.dict(os.environ, {"GIT_DIR": str(self.temp / "other" / ".git")}):
             result = zig_platform_code.git(["rev-parse", "HEAD"])
         self.assertEqual(mine, result.stdout.decode().strip())
-
-    def test_the_streamed_archive_copies_its_own_repository_with_git_dir_set(self) -> None:
-        mine = repository(self.temp / "mine", {"a.txt": "mine"})
-        repository(self.temp / "other", {"a.txt": "other"})
-        folder = self.temp / "copy"
-        folder.mkdir()
-        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.temp / "other" / ".git")}):
-            repository_copy._extract(self.temp / "mine", mine, folder)
-        self.assertEqual("mine", (folder / "a.txt").read_text())
 
 
 if __name__ == "__main__":

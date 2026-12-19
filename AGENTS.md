@@ -1,12 +1,12 @@
 # AGENTS.md
 
-This is the Laputa fleet fork of FX. Read the [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md), [fork charter](docs/charter.md) and [roadmap Status](docs/roadmap.md#status) first. The [development guide](docs/development.md) defines fork build and CI entrypoints. The owner of this fork sets its product scope; upstream [RULES.md](RULES.md) remains the behavioral and architecture reference for retained surfaces. Do not edit upstream rules on behalf of upstream. Upstream review, release and CI operations do not govern this fork; the fork follows fleet policy and its qualified gates instead. Keep upstreamable fixes narrowly scoped.
+This is the Laputa fleet fork of FX. Read the [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md), [fork charter](docs/charter.md) and [roadmap Status](docs/roadmap.md#status) first. The [development guide](docs/development.md) defines fork build and CI entrypoints. This fork is deliberately diverged: the owner sets its product scope, and source simplicity beats a small upstream diff. Delete code outside the charter boundary rather than compiling it out. [RULES.md](RULES.md) remains the behavioral and architecture reference for retained surfaces. Upstream review, release and CI operations do not govern this fork; the fork follows fleet policy and its qualified gates instead.
 
 New or substantially reworked first-party automation is XSH-first. Use the owned Zig pin and Buildlib, no distro installs, no formatters, and no macOS CI gating. Preserve behavioral tests for retained contracts. Do not assume the initial CI scaffold establishes qualification.
 
 Read the instructions that apply to your change:
 
-* [tests/AGENTS.md](tests/AGENTS.md) for E2E, evals, fuzzing, or models. [sdk/AGENTS.md](sdk/AGENTS.md) for `sdk/` or any libfx entry point.
+* [tests/AGENTS.md](tests/AGENTS.md) for E2E, evals, fuzzing, or models.
 * [Zig](.fx/skills/zig/SKILL.md) for Zig changes, [CLI shape](.fx/skills/fx-cli-shape/SKILL.md) for commands, flags, settings, environment variables, output fields, or exit codes, and [technical writing](.fx/skills/technical-writer/SKILL.md) for prose. Repository rules take precedence over skills.
 * If you use the [fx development skills](https://github.com/fazxes/fxstack), start with `factory`.
 
@@ -133,7 +133,7 @@ Paths in this table are relative to `src/`.
 | Providers | `gateway/` owns transport and provider differences. Ask `CapabilityResolver.answered()` in `core/gateway/gateway_provider.zig` about catalog state. Apply `GatewayRouting` in `core/config/model_capabilities.zig` rather than setting request routing by hand. |
 | MCP | `mcp/` is the engine, dependent only on `std` and itself. Inject services through `mcp/host.zig`. `core/mcp_host/` connects it to fx. Shared types, config, schema checks, search, and naming belong in `core/mcp/`. |
 | Hooks and pure helpers | `hooks/` receives services through `host.zig` and uses `core/regex/` for matching. Keep regex matching allocation-free and `core/images/image_fit/` independent of the host. `core/mods/store.zig`, `pins.zig`, and `manifest.zig` build independently of the app. |
-| ACP and SDK | `acp/` owns the JSON-RPC server. `wasm_core_main.zig` and `napi_core_main.zig` must not import `ui/` or `core/app/`, even indirectly. `wasm_term_main.zig` is the terminal app. Put shared engine code under `core/`, outside `core/app/`. |
+| ACP | `acp/` owns the JSON-RPC server. Put shared engine code under `core/`, outside `core/app/`. |
 
 ### Process and network lifetime
 

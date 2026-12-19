@@ -190,72 +190,6 @@ test "host Google fixes the same thinking levels as native Google, with no catal
     }
 }
 
-test "a Fast Talker steer on a libfx Google connection takes the model's own levels before and after the catalog answers" {
-    const fast_talker = @import("../core/config/fast_talker.zig");
-    const talker = @import("../core/talker/talker.zig");
-    var fake = FakeTransport{ .responses = &.{} };
-    defer fake.deinit();
-    var context = Context{ .transport = fake.transport() };
-    const connection: talker.Connection = .{
-        .provider = provider(&context),
-        .provider_id = .google,
-        .credential = .host_managed,
-    };
-    const fetched = try model_catalog_provider.fetch(std.testing.allocator, .{ .access = .host_managed, .endpoint = "", .view = .picker });
-    var catalog = fetched.catalog;
-    defer model_catalog.freeModelCatalog(std.testing.allocator, &catalog);
-
-    const Case = struct { settings: []const u8, model: []const u8, effort: ?[]const u8, warning: fast_talker.Warning = .none };
-    const cases = [_]Case{
-        .{ .settings = "{}", .model = "gemini-4-hydrogen", .effort = "low" },
-        .{ .settings = "{\"google\":{\"model\":\"gemini-3.5-flash-lite\"}}", .model = "gemini-3.5-flash-lite", .effort = "minimal" },
-        .{ .settings = "{\"google\":{\"effort\":\"minimal\"}}", .model = "gemini-4-hydrogen", .effort = "low", .warning = .unsupported_effort },
-        .{ .settings = "{\"google\":{\"model\":\"gemini-3.8-flash\",\"effort\":\"low\"}}", .model = "gemini-3.8-flash", .effort = null, .warning = .unsupported_effort },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("failed case: {s}\n", .{case.settings});
-        var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, case.settings, .{});
-        defer parsed.deinit();
-        var settings = try fast_talker.parse(std.testing.allocator, parsed.value);
-        defer settings.deinit(std.testing.allocator);
-        for ([_]talker.Catalog{ .{}, .{ .entries = catalog.items } }) |known| {
-            const route = talker.routeFor(&settings, connection, "gemini-4-hydrogen", known);
-            try std.testing.expect(route == .ready);
-            try std.testing.expectEqualStrings(case.model, route.ready.model);
-            if (case.effort) |name| {
-                const effort = route.ready.effort orelse return error.TestSteerSentNoLevel;
-                try std.testing.expectEqualStrings(name, effort.label());
-            } else try std.testing.expectEqual(null, route.ready.effort);
-            try std.testing.expectEqual(case.warning, route.ready.warning);
-        }
-    }
-}
-
-test "host Google stream sends the CLI's request to /v1beta/interactions without credentials and parses the reply" {
-    var fake = FakeTransport{
-        .model = "gemini-4-hydrogen",
-        .prepared_body = "{\"model\":\"gemini-4-hydrogen\",\"store\":false,\"stream\":true}",
-        .responses = &.{.{ .status = 200, .body = reply_sse }},
-    };
-    defer fake.deinit();
-    var context = Context{ .transport = fake.transport() };
-    var result = try provider(&context).stream(std.testing.allocator, fake.request(.host_managed));
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(usize, 1), fake.calls);
-    try std.testing.expectEqualStrings("POST", fake.methods[0]);
-    try std.testing.expectEqualStrings("https://generativelanguage.googleapis.com/v1beta/interactions", fake.urls[0]);
-    try std.testing.expectEqualStrings(
-        "[{\"name\":\"content-type\",\"value\":\"application/json\"}," ++
-            "{\"name\":\"accept\",\"value\":\"text/event-stream\"}]",
-        fake.headers[0],
-    );
-    try std.testing.expectEqualStrings(fake.prepared_body, fake.bodies[0]);
-    try std.testing.expectEqualStrings("libfx on google", result.completed.completion.content.?);
-    try std.testing.expectEqual(@as(usize, 1), fake.consumed);
-    try std.testing.expectEqual(@as(usize, 1), fake.closed);
-}
-
 test "host Google stream maps a 429 daily-limit body to the same failure as the CLI path" {
     const daily_body =
         \\{"error":{"code":"too_many_requests","message":"You've reached today's AI Ultra limit for gemini-4-hydrogen in third-party apps. Your daily limit refreshes in 5 hours, 18 minutes. Until then, you can switch to other models."}}
@@ -344,32 +278,6 @@ test "host Google stream refuses non-host credentials and unsupported effort wit
         provider(&context).stream(std.testing.allocator, bad_effort),
     );
     try std.testing.expectEqual(@as(usize, 0), fake.calls);
-}
-
-test "host Google plan stream sends to /v1beta/interactions:createPerUserQuota without credentials and parses the reply" {
-    var fake = FakeTransport{
-        .model = "gemini-4-hydrogen",
-        .prepared_body = "{\"model\":\"gemini-4-hydrogen\",\"store\":false,\"stream\":true}",
-        .responses = &.{.{ .status = 200, .body = reply_sse }},
-    };
-    defer fake.deinit();
-    var context = Context{ .transport = fake.transport(), .route = .plan };
-    var result = try provider(&context).stream(std.testing.allocator, fake.request(.host_managed));
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(usize, 1), fake.calls);
-    try std.testing.expectEqualStrings("POST", fake.methods[0]);
-    try std.testing.expectEqualStrings("https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota", fake.urls[0]);
-    try std.testing.expectEqualStrings(
-        "[{\"name\":\"content-type\",\"value\":\"application/json\"}," ++
-            "{\"name\":\"accept\",\"value\":\"text/event-stream\"}," ++
-            "{\"name\":\"user-agent\",\"value\":\"" ++ gateway_client.user_agent ++ "\"}]",
-        fake.headers[0],
-    );
-    try std.testing.expectEqualStrings(fake.prepared_body, fake.bodies[0]);
-    try std.testing.expectEqualStrings("libfx on google", result.completed.completion.content.?);
-    try std.testing.expectEqual(@as(usize, 1), fake.consumed);
-    try std.testing.expectEqual(@as(usize, 1), fake.closed);
 }
 
 test "host Google plan stream classifies plan 429 allowance, 403 not entitled, 401 auth, and 503 resend waits" {

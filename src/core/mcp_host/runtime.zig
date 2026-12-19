@@ -11,7 +11,6 @@
 const std = @import("std");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const observation = @import("../agent/runtime/observation.zig");
 const mcp = @import("../../mcp/mcp.zig");
 const process_door = @import("process_door.zig");
@@ -19,8 +18,7 @@ const process_group = @import("../shared/process_group.zig");
 const tls_roots = @import("../shared/tls_roots.zig");
 const mcp_contract = @import("../mcp/mcp_contract.zig");
 const io_mod = @import("../shared/io.zig");
-const host_target = @import("../hosts/target.zig");
-const mods = if (build_options.libfx) struct {} else @import("../mods/mods.zig");
+const mods = @import("../mods/mods.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const net_proxy = @import("../shared/net_proxy.zig");
@@ -76,13 +74,11 @@ const refresh_retry_ms: u32 = 20;
 /// servers than without. Hosts, their threads, and their memory are left to
 /// the exiting process, and a logout already waited for its revocation.
 pub fn signalServersForExit() void {
-    if (comptime host_target.is_wasm) return;
     mcp.stdio.signalAllForExit(io_mod.getIo());
 }
 
 /// How many of the servers `signalServersForExit` signalled still run.
 pub fn serversLeftForExit() usize {
-    if (comptime host_target.is_wasm) return 0;
     return mcp.stdio.runningForExit(io_mod.getIo());
 }
 
@@ -417,11 +413,8 @@ pub const Notify = struct {
     notice: *const fn (context: *anyopaque, notice: Notice) void,
 };
 
-// libfx has no mods. Every `struct {}` is its own type, so the stub is named
-// once and every signature that passes a mod pin set or the mods root uses it.
-const LibfxNone = struct {};
-pub const ModPinsArg = if (build_options.libfx) LibfxNone else ?*mods.ModPins;
-pub const ModsRootArg = if (build_options.libfx) LibfxNone else ?[]const u8;
+pub const ModPinsArg = ?*mods.ModPins;
+pub const ModsRootArg = ?[]const u8;
 
 pub const Options = struct {
     client_version: []const u8,
@@ -448,8 +441,8 @@ pub const Options = struct {
     /// Null runs every server here, as before.
     share: ?Share = null,
     /// Enabled mod pins held by the runtime while loaded or serving (`tests/tla/mods/ModServe.tla` ServersPinned).
-    mod_pins: ModPinsArg = if (build_options.libfx) .{} else null,
-    mods_root: ModsRootArg = if (build_options.libfx) .{} else null,
+    mod_pins: ModPinsArg = null,
+    mods_root: ModsRootArg = null,
     /// The absolute folder that keeps each server's tool names from the last list fx got
     /// (`saved_tool_names.zig`), so the next launch's toolbox menu names them before the server runs.
     /// Null keeps none.
@@ -587,8 +580,8 @@ const Request = struct {
         reload: struct {
             configs: []const mcp_contract.McpServerConfig,
             inherited: *const std.process.Environ.Map,
-            mod_pins: ModPinsArg = if (build_options.libfx) .{} else null,
-            mods_root: ModsRootArg = if (build_options.libfx) .{} else null,
+            mod_pins: ModPinsArg = null,
+            mods_root: ModsRootArg = null,
         },
 
         /// Whether handling it could start a server.
@@ -794,15 +787,7 @@ pub const Runtime = struct {
     /// serving a live/retired slot (`tests/tla/mods/ModServe.tla` ServersPinned).
     pin_tracker: PinTracker = .{},
 
-    const PinTracker = if (build_options.libfx) struct {
-        fn deinit(_: *@This(), _: Allocator) void {}
-        fn releaseAll(_: *@This(), _: Allocator, _: bool) void {}
-        fn onSlotDestroyed(_: *@This(), _: Allocator, _: u64) void {}
-        fn prepare(_: *@This(), _: Allocator, _: std.Io, _: ModPinsArg, _: ModsRootArg, _: []mcp.engine.Config, _: []const usize, _: []const config.Server, _: ?*const mcp.engine.Engine) !void {}
-        fn rollback(_: *@This(), _: Allocator) void {}
-        fn commit(_: *@This(), _: Allocator, _: ModPinsArg) void {}
-        fn awaitCleanups(_: *@This(), _: std.Io) void {}
-    } else struct {
+    const PinTracker = struct {
         io: std.Io = undefined,
         /// The store cleanups `sweepUnused` started, which `awaitCleanups` awaits.
         cleanups: std.Io.Group = .init,
@@ -1445,7 +1430,7 @@ pub const Runtime = struct {
     /// `configs` and `inherited` are read only during the call. The host's
     /// lifecycle is modeled in `tests/tla/mcp_host/HostLifecycle.tla`.
     pub fn reload(r: *Runtime, configs: []const mcp_contract.McpServerConfig, inherited: *const std.process.Environ.Map) Error!Reloaded {
-        return r.reloadWithPins(configs, inherited, if (build_options.libfx) .{} else null, if (build_options.libfx) .{} else null);
+        return r.reloadWithPins(configs, inherited, null, null);
     }
 
     pub fn reloadWithPins(
@@ -1751,7 +1736,6 @@ pub const Runtime = struct {
     /// after `publish`, so no reader of the statuses waits on the write. A write that fails is not tried again until
     /// the list changes, and a list held when its login ended is not written at all.
     fn keepToolNames(r: *Runtime) void {
-        if (comptime host_target.is_wasm) return;
         const dir = r.options.tool_names_dir orelse return;
         for (r.resolved.servers, r.flags, 0..) |s, *flags, i| {
             const key = s.list_key orelse continue;
@@ -1773,7 +1757,6 @@ pub const Runtime = struct {
     /// in fx's own `PATH`, from the folder the server starts in. Owner
     /// thread only.
     fn checkCommandsNow(r: *Runtime) void {
-        if (comptime host_target.is_wasm) return;
         const path_env = io_mod.getenv("PATH") orelse command_check.default_path;
         for (r.resolved.servers, r.flags, 0..) |s, *flag, i| {
             if (s.held != null or s.transport != .stdio) continue;
@@ -1804,7 +1787,6 @@ pub const Runtime = struct {
     /// names it kept from a last list that it can read. Owner thread only.
     fn namesHeld(r: *Runtime, i: usize) bool {
         if (r.statusOf(i)) |st| if (st.tools_known) return true;
-        if (comptime host_target.is_wasm) return false;
         const dir = r.options.tool_names_dir orelse return false;
         const key = r.resolved.servers[i].list_key orelse return false;
         var scratch: std.heap.ArenaAllocator = .init(r.gpa);
@@ -1821,7 +1803,6 @@ pub const Runtime = struct {
     /// the engine still holds came for the login that ended, so only another list is kept again.
     fn forgetToolNames(r: *Runtime, i: usize) void {
         r.flags[i].names_settled = r.heldListFingerprint(i);
-        if (comptime host_target.is_wasm) return;
         const dir = r.options.tool_names_dir orelse return;
         const key = r.resolved.servers[i].list_key orelse return;
         saved_tool_names.remove(dir, key) catch |err| {
@@ -6017,7 +5998,7 @@ test "the /mcp menu's rows pair each status with its own server's target, and a 
 
     // The owner takes a reload that drops `a`, and publishes nothing else: the menu, which a background reload
     // lets read at any time, already has only `b`.
-    _ = try r.applyReload(&only_b, &f.inherited, if (build_options.libfx) .{} else null, if (build_options.libfx) .{} else null);
+    _ = try r.applyReload(&only_b, &f.inherited, null, null);
     try testing.expectEqual(@as(usize, 1), r.servers().len);
     const after = try menu.rowsOf(a, try r.statusesNow(a));
     try testing.expectEqual(@as(usize, 1), after.len);
@@ -6049,7 +6030,7 @@ test "a token from the environment that a server's header carries is wiped from 
         try r.startOwner(scan.allocator(), testing.io, &configs, &f.inherited, options, false);
         defer r.deinit();
         // A reload resolves the configs again.
-        _ = try r.applyReload(&configs, &f.inherited, if (build_options.libfx) .{} else null, if (build_options.libfx) .{} else null);
+        _ = try r.applyReload(&configs, &f.inherited, null, null);
     }
     try scan.expectWiped();
 }
@@ -6104,7 +6085,7 @@ test "a reload that removes a server takes it out of the statuses in the same st
     };
 
     // The owner takes a reload that removes `a`, and no other publish follows.
-    _ = try r.applyReload(&only_b, &f.inherited, if (build_options.libfx) .{} else null, if (build_options.libfx) .{} else null);
+    _ = try r.applyReload(&only_b, &f.inherited, null, null);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const statuses = try r.statusesNow(arena.allocator());
@@ -8685,7 +8666,6 @@ test "deinit while a shared call waits ends it and returns" {
 }
 
 test "mod pin lifetime holds version across reload until retired server exits and counts per slot" {
-    if (comptime build_options.libfx) return;
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -8802,7 +8782,6 @@ test "mod pin lifetime holds version across reload until retired server exits an
 }
 
 test "reload keeps old mod pin held while retired server is still exiting (ModServe release_on_reload)" {
-    if (comptime build_options.libfx) return;
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -8899,7 +8878,6 @@ test "reload keeps old mod pin held while retired server is still exiting (ModSe
 }
 
 test "HTTP mod server with same URL across versions does not pin old version across reload" {
-    if (comptime build_options.libfx) return;
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -8954,7 +8932,6 @@ test "HTTP mod server with same URL across versions does not pin old version acr
 }
 
 test "reload releases old pin and runs store cleanup detached without waiting on store lock" {
-    if (comptime build_options.libfx) return;
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();

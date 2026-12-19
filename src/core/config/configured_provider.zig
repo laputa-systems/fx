@@ -1,6 +1,4 @@
 const std = @import("std");
-const token_file = @import("../gateway_endpoint/gateway_endpoint.zig");
-const fmt_rt = @import("../shared/fmt_rt.zig");
 const request_fragment = @import("request_fragment.zig");
 const fleet_profile = @import("fleet_profile.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
@@ -35,7 +33,6 @@ pub const ParseError = Allocator.Error || error{
     UnknownField,
     MissingField,
     InvalidProviderId,
-    ReservedProviderId,
     InvalidProtocol,
     InvalidBaseUrl,
     InsecureBaseUrl,
@@ -318,10 +315,6 @@ fn leave(at: ?*FailurePath) void {
     if (at) |path| path.pop();
 }
 
-// `model_provider.zig` imports this file, so the advice spells the providers
-// out; a test keeps them in the catalog's order.
-const reserved_provider_advice = if (fleet_profile.enabled) "this name is not approved for a configured connection; use opencode-go, openrouter, or omlx" else "gateway, google, codex, and grok are fx's own providers; give the connection another name";
-
 /// What the person does about a setting fx refused with `err`, or null when
 /// `err` is not one the settings parser returns.
 pub fn failure_advice(err: anyerror) ?[]const u8 {
@@ -336,13 +329,12 @@ pub fn failure_advice(err: anyerror) ?[]const u8 {
         error.UnknownField => "fx doesn't know this field; check its spelling or remove it",
         error.MissingField => "this field is required; add it",
         error.InvalidObject => "this must be a JSON object",
-        error.InvalidProtocol => "the protocol is openai-chat-completions, openai-responses, or anthropic-messages",
+        error.InvalidProtocol => "the protocol is openai-chat-completions",
         error.InvalidBaseUrl => "base_url is an http or https URL with no user, query, or fragment",
         error.InsecureBaseUrl => "base_url uses https, or http only for localhost, 127.0.0.1, or [::1]",
         error.InvalidAuth => "auth is {\"type\": \"none\"}, {\"type\": \"bearer\", \"env\": \"VARIABLE\"}, or {\"type\": \"command\", \"command\": [\"program\", \"argument\"]} where program is a bare name or an absolute path. For bearer auth, use either env or file (a .key filename in the profile).",
         error.InvalidEnvironmentName => "a variable's name uses letters, digits, and _, and does not start with a digit",
         error.InvalidProviderId => "a connection's name starts with a letter and uses letters, digits, _, and -",
-        error.ReservedProviderId => reserved_provider_advice,
         error.InvalidToolChoiceMode => "tool_choice_mode is omit or send",
         error.InvalidConnectionOption => "this is true or false",
         error.InvalidModelId => "a model id is text with no control characters and no spaces at either end",
@@ -384,7 +376,6 @@ pub fn header_value(value: ?[]const u8) HeaderValue {
 
 pub const Registry = struct {
     definitions: []const Definition = &.{},
-    warnings: []const []const u8 = &.{},
     /// Holds every slice the definitions and warnings point at. Null for an
     /// empty registry and for a view built from another registry's `definitions`.
     arena: ?*std.heap.ArenaAllocator = null,
@@ -449,23 +440,9 @@ pub const Registry = struct {
         }
         const owned = arena.allocator();
         const definitions_buf = try owned.alloc(Definition, providers.object.count());
-        var warnings_list: std.ArrayList([]const u8) = .empty;
         var iterator = providers.object.iterator();
         var index: usize = 0;
         while (iterator.next()) |entry| {
-            // Settings keep loading with a warning. A mod's connection is
-            // refused in `parse_definition` instead.
-            if (mod_source == null) {
-                if (late_reserved_name(entry.key_ptr.*)) |reserved| {
-                    const warning = try fmt_rt.allocPrint(
-                        owned,
-                        "providers.{s}: {s} is now fx's own provider; rename this connection to keep using it",
-                        .{ entry.key_ptr.*, reserved },
-                    );
-                    try warnings_list.append(owned, warning);
-                    continue;
-                }
-            }
             enter(at, entry.key_ptr.*);
             definitions_buf[index] = try parse_definition(owned, entry.key_ptr.*, entry.value_ptr.*, at, mod_source);
             leave(at);
@@ -473,7 +450,6 @@ pub const Registry = struct {
         }
         return .{
             .definitions = definitions_buf[0..index],
-            .warnings = warnings_list.items,
             .arena = arena,
         };
     }
@@ -507,7 +483,6 @@ pub const Registry = struct {
     }
 
     pub fn requireFleetApproved(self: Registry) fleet_profile.AdmissionError!void {
-        if (!fleet_profile.enabled) return;
         for (self.definitions) |definition| {
             try fleet_profile.approvedConnection(definition.id, @tagName(definition.protocol), definition.base_url);
             if (fleet_profile.isOmlx(definition.id) and definition.auth != .none) return error.FleetAuthNotApproved;
@@ -527,9 +502,6 @@ pub const Registry = struct {
 /// `owned` is the registry's arena: a failure frees nothing here.
 fn parse_definition(owned: Allocator, id: []const u8, value: std.json.Value, at: ?*FailurePath, mod_source: ?ModSource) ParseError!Definition {
     try validate_id(id);
-    // A mod is new, so it has no old connection to keep: fx's later own
-    // providers are refused like the first ones, not skipped with a warning.
-    if (mod_source != null and is_late_reserved_id(id)) return error.ReservedProviderId;
     try check_fields(value, &.{ "protocol", "base_url", "auth", "tool_choice_mode", "reviewer_model", "title_model", "vision_model", "headers", "timeouts", "fetch_models", "model_defaults", "model_metadata" }, at);
     enter(at, "protocol");
     const protocol_name = try required(value, "protocol");
@@ -545,9 +517,7 @@ fn parse_definition(owned: Allocator, id: []const u8, value: std.json.Value, at:
     enter(at, "auth");
     const auth = try parse_auth(owned, try required(value, "auth"), at, if (mod_source) |src| src.dir else null);
     leave(at);
-    if (comptime fleet_profile.enabled) {
-        if (fleet_profile.isOmlx(id) and auth != .none) return error.FleetAuthNotApproved;
-    }
+    if (fleet_profile.isOmlx(id) and auth != .none) return error.FleetAuthNotApproved;
     var mode: ToolChoiceMode = .omit;
     if (value.object.get("tool_choice_mode")) |choice| {
         enter(at, "tool_choice_mode");
@@ -605,13 +575,7 @@ fn optional_model(owned: Allocator, parent: std.json.Value, key: []const u8, at:
 
 /// `owned` is the registry's arena; the returned slices live there.
 fn parse_auth(owned: Allocator, value: std.json.Value, at: ?*FailurePath, mod_dir: ?[]const u8) ParseError!Auth {
-    if (comptime fleet_profile.enabled) {
-        if (value == .object and value.object.contains("file")) return error.InvalidAuth;
-    } else if (value == .object and value.object.contains("file")) {
-        if (mod_dir != null or @import("build_options").libfx) return error.InvalidAuth;
-        const name = token_file.parseBearerFile(value) orelse return error.InvalidAuth;
-        return .{ .bearer_file = try owned.dupe(u8, name) };
-    }
+    if (value == .object and value.object.contains("file")) return error.InvalidAuth;
     try check_fields(value, &.{ "type", "env", "command" }, at);
     const kind = try required(value, "type");
     if (kind != .string) return error.InvalidAuth;
@@ -828,7 +792,6 @@ fn parse_efforts(owned: Allocator, connection_id: []const u8, value: std.json.Va
 }
 
 fn validateFleetRequestFields(connection_id: []const u8, value: std.json.Value, at: ?*FailurePath) ParseError!void {
-    if (comptime !fleet_profile.enabled) return;
     if (!fleet_profile.isOpenRouter(connection_id)) return;
     if (value != .object) return error.InvalidRequestFields;
     var iterator = value.object.iterator();
@@ -926,33 +889,12 @@ fn required(value: std.json.Value, name: []const u8) ParseError!std.json.Value {
     return value.object.get(name) orelse error.MissingField;
 }
 
-/// Built-in provider names added after custom connections shipped; skipped
-/// with a non-fatal warning in saved `providers` so existing files stay usable.
-pub const late_reserved_ids: []const []const u8 = if (fleet_profile.enabled) &.{} else &.{"google"};
-
-pub fn late_reserved_name(id: []const u8) ?[]const u8 {
-    for (late_reserved_ids) |reserved| {
-        if (std.ascii.eqlIgnoreCase(id, reserved)) return reserved;
-    }
-    return null;
-}
-
-pub fn is_late_reserved_id(id: []const u8) bool {
-    return late_reserved_name(id) != null;
-}
-
-// Named connection IDs are ASCII [A-Za-z][A-Za-z0-9_-]*. Built-in names are
-// reserved case-insensitively, matching the existing provider selector.
-pub fn validate_id(id: []const u8) error{ LimitExceeded, InvalidProviderId, ReservedProviderId }!void {
+// Named connection IDs are ASCII [A-Za-z][A-Za-z0-9_-]*.
+pub fn validate_id(id: []const u8) error{ LimitExceeded, InvalidProviderId }!void {
     if (id.len > max_id_bytes) return error.LimitExceeded;
     if (id.len == 0 or !std.ascii.isAlphabetic(id[0])) return error.InvalidProviderId;
     for (id) |byte| {
         if (!std.ascii.isAlphanumeric(byte) and byte != '_' and byte != '-') return error.InvalidProviderId;
-    }
-    if (comptime !fleet_profile.enabled) {
-        for ([_][]const u8{ "gateway", "codex", "grok" }) |reserved| {
-            if (std.ascii.eqlIgnoreCase(id, reserved)) return error.ReservedProviderId;
-        }
     }
 }
 
@@ -1028,8 +970,8 @@ fn hash_part(hash: *std.crypto.hash.sha2.Sha256, part: []const u8) void {
 }
 
 const test_json =
-    \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:11434/v1/","auth":{"type":"none"}},
-    \\"router":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"bearer","env":"OPENROUTER_API_KEY"},"tool_choice_mode":"send","reviewer_model":"openai/review","model_metadata":{"openai/gpt-4.1":{"context_window":8192,"max_output_tokens":1024,"supports_tool_use":true,"supports_vision":false},"unknown":{}}}}
+    \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:8000/v1","auth":{"type":"none"}},
+    \\"openrouter":{"protocol":"openai-chat-completions","base_url":"https://openrouter.ai/api/v1","auth":{"type":"bearer","env":"OPENROUTER_API_KEY"},"tool_choice_mode":"send","reviewer_model":"openai/review","model_metadata":{"openai/gpt-4.1":{"context_window":8192,"max_output_tokens":1024,"supports_tool_use":true,"supports_vision":false},"unknown":{}}}}
 ;
 
 test "first declared model is the first entry's id, and null when none is declared" {
@@ -1056,14 +998,14 @@ test "configured provider owns definitions and preserves unknown metadata" {
     alloc.free(input);
     defer registry.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 2), registry.definitions.len);
-    const local = registry.get("local").?;
+    const local = registry.get("omlx").?;
     try std.testing.expectEqual(Auth.none, local.auth);
     try std.testing.expectEqual(ToolChoiceMode.omit, local.tool_choice_mode);
     try std.testing.expect(local.reviewer_model == null);
     const chat = try local.chat_url(alloc);
     defer alloc.free(chat);
-    try std.testing.expectEqualStrings("http://localhost:11434/v1/chat/completions", chat);
-    const router = registry.get("router").?;
+    try std.testing.expectEqualStrings("http://127.0.0.1:8000/v1/chat/completions", chat);
+    const router = registry.get("openrouter").?;
     try std.testing.expectEqualStrings("OPENROUTER_API_KEY", router.auth.bearer);
     try std.testing.expectEqualStrings("openai/review", router.reviewer_model.?);
     try std.testing.expectEqual(ToolChoiceMode.send, router.tool_choice_mode);
@@ -1076,7 +1018,7 @@ test "configured provider owns definitions and preserves unknown metadata" {
     try std.testing.expect(unknown.context_window == null and unknown.max_output_tokens == null);
     try std.testing.expect(unknown.supports_tool_use == null and unknown.supports_vision == null);
     try std.testing.expect(router.model("missing") == null);
-    try std.testing.expect(registry.get("Router") == null);
+    try std.testing.expect(registry.get("OpenRouter") == null);
 }
 
 test "configured provider URL policy and prefix normalization" {
@@ -1107,7 +1049,7 @@ test "configured provider URL policy and prefix normalization" {
 test "configured provider binding identity separates name endpoint and auth slot" {
     var registry = try Registry.parse_json(std.testing.allocator, test_json);
     defer registry.deinit(std.testing.allocator);
-    const original = registry.get("router").?.*;
+    const original = registry.get("openrouter").?.*;
     const identity = original.binding_identity();
     try std.testing.expectEqual(identity, original.binding_identity());
     var changed = original;
@@ -1140,7 +1082,7 @@ test "configured provider duplicate keys are rejected before Value loses evidenc
 fn test_allocations(alloc: Allocator) !void {
     var registry = try Registry.parse_json(alloc, test_json);
     defer registry.deinit(alloc);
-    const definition = registry.get("router").?;
+    const definition = registry.get("openrouter").?;
     const chat = try definition.chat_url(alloc);
     defer alloc.free(chat);
     _ = definition.binding_identity();
@@ -1150,7 +1092,9 @@ test "configured provider allocation failures release partial registry and URLs"
     try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, test_allocations, .{});
 }
 
-const test_required_fields = "\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}";
+const test_openrouter_fields = "\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"none\"}";
+
+const test_required_fields = "\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}";
 
 test "configured provider invalid schemas fail explicitly" {
     const cases = [_]struct { json: []const u8, err: ParseError }{
@@ -1162,79 +1106,55 @@ test "configured provider invalid schemas fail explicitly" {
         .{ .json = "{\"local.host\":{}}", .err = error.InvalidProviderId },
         .{ .json = "{\"local/host\":{}}", .err = error.InvalidProviderId },
         .{ .json = "{\" local\":{}}", .err = error.InvalidProviderId },
-        .{ .json = "{\"GATEWAY\":{}}", .err = error.ReservedProviderId },
-        .{ .json = "{\"codex\":{}}", .err = error.ReservedProviderId },
-        .{ .json = "{\"Grok\":{}}", .err = error.ReservedProviderId },
         .{ .json = "{\"local\":null}", .err = error.InvalidObject },
-        .{ .json = "{\"local\":{}}", .err = error.MissingField },
-        .{ .json = "{\"local\":{\"protocol\":\"responses\"}}", .err = error.InvalidProtocol },
-        .{ .json = "{\"local\":{\"protocol\":false}}", .err = error.InvalidProtocol },
-        .{ .json = "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":null}}", .err = error.InvalidBaseUrl },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"secret\":\"not-allowed\"}}", .err = error.UnknownField },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"tool_choice_mode\":\"auto\"}}", .err = error.InvalidToolChoiceMode },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"tool_choice_mode\":null}}", .err = error.InvalidToolChoiceMode },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"reviewer_model\":null}}", .err = error.InvalidModelId },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"reviewer_model\":\"\"}}", .err = error.InvalidModelId },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"reviewer_model\":\"bad\\nmodel\"}}", .err = error.InvalidModelId },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":null}}", .err = error.InvalidObject },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"\":{}}}}", .err = error.InvalidModelId },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":[]}}}", .err = error.InvalidObject },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":0}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":-1}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":1.5}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":4294967296}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"max_output_tokens\":null}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"max_output_tokens\":\"10\"}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":1,\"max_output_tokens\":1}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":2,\"max_output_tokens\":3}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_tool_use\":1}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_vision\":null}}}}", .err = error.InvalidModelMetadata },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_search\":true}}}}", .err = error.UnknownField },
+        .{ .json = "{\"omlx\":{}}", .err = error.MissingField },
+        .{ .json = "{\"omlx\":{\"protocol\":\"responses\"}}", .err = error.InvalidProtocol },
+        .{ .json = "{\"omlx\":{\"protocol\":false}}", .err = error.InvalidProtocol },
+        .{ .json = "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":null}}", .err = error.InvalidBaseUrl },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"secret\":\"not-allowed\"}}", .err = error.UnknownField },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"tool_choice_mode\":\"auto\"}}", .err = error.InvalidToolChoiceMode },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"tool_choice_mode\":null}}", .err = error.InvalidToolChoiceMode },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"reviewer_model\":null}}", .err = error.InvalidModelId },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"reviewer_model\":\"\"}}", .err = error.InvalidModelId },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"reviewer_model\":\"bad\\nmodel\"}}", .err = error.InvalidModelId },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":null}}", .err = error.InvalidObject },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"\":{}}}}", .err = error.InvalidModelId },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":[]}}}", .err = error.InvalidObject },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":0}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":-1}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":1.5}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":4294967296}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"max_output_tokens\":null}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"max_output_tokens\":\"10\"}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":1,\"max_output_tokens\":1}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"context_window\":2,\"max_output_tokens\":3}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_tool_use\":1}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_vision\":null}}}}", .err = error.InvalidModelMetadata },
+        .{ .json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_search\":true}}}}", .err = error.UnknownField },
     };
     for (cases) |case| try std.testing.expectError(case.err, Registry.parse_json(std.testing.allocator, case.json));
-    try std.testing.expectError(error.ReservedProviderId, validate_id("Grok"));
 }
 
-test "late reserved provider name is skipped with warning while sibling connections load" {
-    const alloc = std.testing.allocator;
-    const json =
-        \\{"google":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"none"}},
-        \\"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:11434/v1","auth":{"type":"none"}}}
-    ;
-    var registry = try Registry.parse_json(alloc, json);
-    defer registry.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 1), registry.definitions.len);
-    try std.testing.expect(registry.get("local") != null);
-    try std.testing.expect(registry.get("google") == null);
-    try std.testing.expectEqual(@as(usize, 1), registry.warnings.len);
-    try std.testing.expectEqualStrings(
-        "providers.google: google is now fx's own provider; rename this connection to keep using it",
-        registry.warnings[0],
-    );
-}
-
-test "a mod connection named after one of fx's own providers is refused, also a later one" {
+test "a mod connection named after a retired provider is refused at its name, also a later one" {
     const alloc = std.testing.allocator;
     const mod_dir = "/tmp/fx-home/mods/glm";
     for ([_][]const u8{ "google", "Google", "gateway" }) |name| {
         const json = try alloc.print(
-            "{{\"{s}\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"none\"}}}},\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1\",\"auth\":{{\"type\":\"none\"}}}}}}",
-            .{name},
+            "{{\"{s}\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{{\"type\":\"none\"}}}},\"omlx\":{{{s}}}}}",
+            .{ name, test_required_fields },
         );
         defer alloc.free(json);
         var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{ .duplicate_field_behavior = .@"error" });
         defer parsed.deinit();
 
         var at: FailurePath = .{};
-        try std.testing.expectError(error.ReservedProviderId, Registry.parse_located_for_mod(alloc, parsed.value, &at, .{ .name = "glm", .dir = mod_dir }));
+        try std.testing.expectError(error.FleetConnectionNotApproved, Registry.parse_located_for_mod(alloc, parsed.value, &at, .{ .name = "glm", .dir = mod_dir }));
         try std.testing.expectEqualStrings(name, at.text());
 
         var arena_state = std.heap.ArenaAllocator.init(alloc);
         defer arena_state.deinit();
-        try std.testing.expectError(error.ReservedProviderId, Registry.parse_definitions_for_mod(arena_state.allocator(), parsed.value, null, .{ .name = "glm", .dir = mod_dir }));
+        try std.testing.expectError(error.FleetConnectionNotApproved, Registry.parse_definitions_for_mod(arena_state.allocator(), parsed.value, null, .{ .name = "glm", .dir = mod_dir }));
     }
-    try std.testing.expect(std.mem.find(u8, mod_failure_advice(error.ReservedProviderId).?, "google") != null);
 }
 
 test "configured provider auth admits only explicit none, a portable environment variable, or a bounded command" {
@@ -1272,7 +1192,7 @@ test "configured provider auth admits only explicit none, a portable environment
         .{ .json = "{\"type\":\"command\",\"command\":[\"" ++ text_utils.repeat("a", max_command_arg_bytes + 1) ++ "\"]}", .err = error.LimitExceeded },
     };
     for (cases) |case| {
-        const json = try alloc.print("{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com\",\"auth\":{s}}}}}", .{case.json});
+        const json = try alloc.print("{{\"openrouter\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{s}}}}}", .{case.json});
         defer alloc.free(json);
         try std.testing.expectError(case.err, Registry.parse_json(alloc, json));
     }
@@ -1290,10 +1210,10 @@ test "configured provider auth admits only explicit none, a portable environment
 
 test "configured provider command auth keeps its argv in order" {
     const alloc = std.testing.allocator;
-    const json = "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com\",\"auth\":{\"type\":\"command\",\"command\":[\"/usr/bin/printf\",\"{\\\"token\\\":\\\"t\\\"}\",\"--flag\"]}}}";
+    const json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"/usr/bin/printf\",\"{\\\"token\\\":\\\"t\\\"}\",\"--flag\"]}}}";
     var registry = try Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
-    const argv = registry.get("local").?.auth.command;
+    const argv = registry.get("openrouter").?.auth.command;
     try std.testing.expectEqual(@as(usize, 3), argv.len);
     try std.testing.expectEqualStrings("/usr/bin/printf", argv[0]);
     try std.testing.expectEqualStrings("{\"token\":\"t\"}", argv[1]);
@@ -1302,30 +1222,30 @@ test "configured provider command auth keeps its argv in order" {
 
 test "configured provider command auth takes sixteen arguments of the largest size" {
     const alloc = std.testing.allocator;
-    const json = "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com\",\"auth\":{\"type\":\"command\",\"command\":[" ++ text_utils.repeat("\"a\",", max_command_args - 1) ++ "\"" ++ text_utils.repeat("b", max_command_arg_bytes) ++ "\"]}}}";
+    const json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"command\",\"command\":[" ++ text_utils.repeat("\"a\",", max_command_args - 1) ++ "\"" ++ text_utils.repeat("b", max_command_arg_bytes) ++ "\"]}}}";
     var registry = try Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
-    const argv = registry.get("local").?.auth.command;
+    const argv = registry.get("openrouter").?.auth.command;
     try std.testing.expectEqual(@as(usize, max_command_args), argv.len);
     try std.testing.expectEqual(@as(usize, max_command_arg_bytes), argv[max_command_args - 1].len);
 }
 
 test "configured provider refuses a bad command argument at the command path" {
     const alloc = std.testing.allocator;
-    const json = "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com\",\"auth\":{\"type\":\"command\",\"command\":[\"/bin/x\",\"\"]}}}";
+    const json = "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"/bin/x\",\"\"]}}}";
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
     defer parsed.deinit();
     var at: FailurePath = .{};
     try std.testing.expectError(error.InvalidAuth, Registry.parse_located(alloc, parsed.value, &at));
-    try std.testing.expectEqualStrings("local.auth.command", at.text());
+    try std.testing.expectEqualStrings("openrouter.auth.command", at.text());
 }
 
 fn command_identity(alloc: Allocator, argv_json: []const u8) ![32]u8 {
-    const json = try std.mem.concat(alloc, u8, &.{ "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com\",\"auth\":{\"type\":\"command\",\"command\":", argv_json, "}}}" });
+    const json = try std.mem.concat(alloc, u8, &.{ "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"command\",\"command\":", argv_json, "}}}" });
     defer alloc.free(json);
     var registry = try Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
-    return registry.get("local").?.binding_identity();
+    return registry.get("openrouter").?.binding_identity();
 }
 
 test "configured provider command identity follows the argv exactly" {
@@ -1360,19 +1280,19 @@ test "configured provider scalar bounds and minimum input budget" {
     const alloc = std.testing.allocator;
     for ([_]usize{ max_env_bytes, max_env_bytes + 1 }) |length| {
         const env = text_utils.repeat("E", max_env_bytes + 1);
-        const json = try alloc.print("{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com\",\"auth\":{{\"type\":\"bearer\",\"env\":\"{s}\"}}}}}}", .{env[0..length]});
+        const json = try alloc.print("{{\"openrouter\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{{\"type\":\"bearer\",\"env\":\"{s}\"}}}}}}", .{env[0..length]});
         defer alloc.free(json);
         if (length == max_env_bytes) {
             var registry = try Registry.parse_json(alloc, json);
             defer registry.deinit(alloc);
-            try std.testing.expectEqual(max_env_bytes, registry.get("local").?.auth.bearer.len);
+            try std.testing.expectEqual(max_env_bytes, registry.get("openrouter").?.auth.bearer.len);
         } else try std.testing.expectError(error.LimitExceeded, Registry.parse_json(alloc, json));
     }
-    const json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"small\":{\"context_window\":2,\"max_output_tokens\":1},\"large\":{\"context_window\":4294967295},\"output-only\":{\"max_output_tokens\":1}}}}";
+    const json = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"small\":{\"context_window\":2,\"max_output_tokens\":1},\"large\":{\"context_window\":4294967295},\"output-only\":{\"max_output_tokens\":1}}}}";
     var registry = try Registry.parse_json(alloc, json);
     defer registry.deinit(alloc);
-    try std.testing.expectEqual(@as(?u32, std.math.maxInt(u32)), registry.get("local").?.model("large").?.context_window);
-    try std.testing.expect(registry.get("local").?.model("output-only").?.context_window == null);
+    try std.testing.expectEqual(@as(?u32, std.math.maxInt(u32)), registry.get("omlx").?.model("large").?.context_window);
+    try std.testing.expect(registry.get("omlx").?.model("output-only").?.context_window == null);
 }
 
 test "configured provider registry model count and raw input bounds" {
@@ -1382,13 +1302,18 @@ test "configured provider registry model count and raw input bounds" {
     const scratch = arena.allocator();
     const parsed = try std.json.parseFromSlice(std.json.Value, scratch, "{" ++ test_required_fields ++ "}", .{});
     var providers: std.json.Value = .{ .object = .empty };
+    try providers.object.put(scratch, "omlx", parsed.value);
+    var registry = try Registry.parse(alloc, providers);
+    registry.deinit(alloc);
     for (0..max_providers) |index| {
         try providers.object.put(scratch, try scratch.print("local{d}", .{index}), parsed.value);
     }
-    var registry = try Registry.parse(alloc, providers);
-    registry.deinit(alloc);
+    try std.testing.expectError(error.LimitExceeded, Registry.parse(alloc, providers));
     try providers.object.put(scratch, "overflow", parsed.value);
     try std.testing.expectError(error.LimitExceeded, Registry.parse(alloc, providers));
+    var unapproved: std.json.Value = .{ .object = .empty };
+    try unapproved.object.put(scratch, "local", parsed.value);
+    try std.testing.expectError(error.FleetConnectionNotApproved, Registry.parse(alloc, unapproved));
 
     var metadata: std.json.Value = .{ .object = .empty };
     for (0..max_models) |index| {
@@ -1397,12 +1322,12 @@ test "configured provider registry model count and raw input bounds" {
     var definition = parsed.value;
     try definition.object.put(scratch, "model_metadata", metadata);
     var one: std.json.Value = .{ .object = .empty };
-    try one.object.put(scratch, "local", definition);
+    try one.object.put(scratch, "omlx", definition);
     registry = try Registry.parse(alloc, one);
     registry.deinit(alloc);
     try metadata.object.put(scratch, "overflow", .{ .object = .empty });
     try definition.object.put(scratch, "model_metadata", metadata);
-    try one.object.put(scratch, "local", definition);
+    try one.object.put(scratch, "omlx", definition);
     try std.testing.expectError(error.LimitExceeded, Registry.parse(alloc, one));
 
     const raw = try alloc.alloc(u8, max_json_bytes + 1);
@@ -1419,7 +1344,7 @@ test "configured provider registry model count and raw input bounds" {
 }
 
 fn test_invalid_allocations(alloc: Allocator) !void {
-    const json = "{\"first\":{" ++ test_required_fields ++ "},\"second\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"valid\":{},\"invalid\":{\"max_output_tokens\":0}}}}";
+    const json = "{\"omlx\":{" ++ test_required_fields ++ "},\"openrouter\":{" ++ test_openrouter_fields ++ ",\"model_metadata\":{\"valid\":{},\"invalid\":{\"max_output_tokens\":0}}}}";
     var registry = Registry.parse_json(alloc, json) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidModelMetadata => return,
@@ -1434,7 +1359,7 @@ test "configured provider validation failures release earlier definitions and mo
 }
 
 const test_options_json =
-    \\{"router":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"bearer","env":"ROUTER_KEY"},
+    \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"bearer","env":"ROUTER_KEY"},
     \\"title_model":"small/title","vision_model":"small/vision","fetch_models":true,
     \\"headers":{"X-Org":{"env":"ROUTER_ORG"},"x-trace":{"env":"_TRACE"}},
     \\"timeouts":{"connect_ms":1,"first_response_ms":600000,"stall_ms":86400000},
@@ -1448,7 +1373,7 @@ const test_options_json =
 test "configured provider reads connection options, request fields, and effort levels in order" {
     var registry = try Registry.parse_json(std.testing.allocator, test_options_json);
     defer registry.deinit(std.testing.allocator);
-    const router = registry.get("router").?;
+    const router = registry.get("opencode-go").?;
     try std.testing.expectEqualStrings("small/title", router.title_model.?);
     try std.testing.expectEqualStrings("small/vision", router.vision_model.?);
     try std.testing.expect(router.fetch_models);
@@ -1487,96 +1412,95 @@ test "configured provider reads connection options, request fields, and effort l
     try std.testing.expectEqualStrings("low", served.reasoning_efforts.?[0].name);
     try std.testing.expect(served.output_limit_field == null);
 
-    for ([_]struct { protocol: []const u8, path: []const u8 }{
-        .{ .protocol = "openai-chat-completions", .path = "/chat/completions" },
-        .{ .protocol = "openai-responses", .path = "/responses" },
-        .{ .protocol = "anthropic-messages", .path = "/messages" },
-    }) |case| {
-        const json = try std.testing.allocator.print("{{\"c\":{{\"protocol\":\"{s}\",\"base_url\":\"https://example.com/v1/\",\"auth\":{{\"type\":\"none\"}}}}}}", .{case.protocol});
-        defer std.testing.allocator.free(json);
-        var one = try Registry.parse_json(std.testing.allocator, json);
-        defer one.deinit(std.testing.allocator);
-        const definition = one.get("c").?;
-        try std.testing.expectEqualStrings(case.protocol, @tagName(definition.protocol));
-        const url = try definition.request_url(std.testing.allocator);
-        defer std.testing.allocator.free(url);
-        try std.testing.expectEqualStrings(case.path, url["https://example.com/v1".len..]);
-        const models = try definition.models_url(std.testing.allocator);
-        defer std.testing.allocator.free(models);
-        try std.testing.expectEqualStrings("https://example.com/v1/models", models);
-        try std.testing.expect(!definition.fetch_models);
-        try std.testing.expect(definition.metadata_for("anything") == null);
-        try std.testing.expect(definition.title_model == null and definition.vision_model == null);
-        try std.testing.expectEqual(Timeouts{}, definition.timeouts);
+    const json = "{\"omlx\":{" ++ test_required_fields ++ "}}";
+    var one = try Registry.parse_json(std.testing.allocator, json);
+    defer one.deinit(std.testing.allocator);
+    const definition = one.get("omlx").?;
+    try std.testing.expectEqualStrings("openai-chat-completions", @tagName(definition.protocol));
+    const url = try definition.request_url(std.testing.allocator);
+    defer std.testing.allocator.free(url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8000/v1/chat/completions", url);
+    const models = try definition.models_url(std.testing.allocator);
+    defer std.testing.allocator.free(models);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8000/v1/models", models);
+    try std.testing.expect(!definition.fetch_models);
+    try std.testing.expect(definition.metadata_for("anything") == null);
+    try std.testing.expect(definition.title_model == null and definition.vision_model == null);
+    try std.testing.expectEqual(Timeouts{}, definition.timeouts);
+
+    for ([_][]const u8{ "openai-responses", "anthropic-messages" }) |protocol| {
+        const retired = try std.testing.allocator.print("{{\"omlx\":{{\"protocol\":\"{s}\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{{\"type\":\"none\"}}}}}}", .{protocol});
+        defer std.testing.allocator.free(retired);
+        try std.testing.expectError(error.FleetProtocolNotApproved, Registry.parse_json(std.testing.allocator, retired));
     }
 }
 
 test "configured provider connection options do not change a connection's identity, and its protocol does" {
     const alloc = std.testing.allocator;
-    var plain = try Registry.parse_json(alloc, "{\"router\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"ROUTER_KEY\"}}}");
+    var plain = try Registry.parse_json(alloc, "{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"bearer\",\"env\":\"ROUTER_KEY\"}}}");
     defer plain.deinit(alloc);
     var options = try Registry.parse_json(alloc, test_options_json);
     defer options.deinit(alloc);
-    const identity = plain.get("router").?.binding_identity();
+    const identity = plain.get("opencode-go").?.binding_identity();
     // A session saved before the options existed still resumes.
-    try std.testing.expectEqual(identity, options.get("router").?.binding_identity());
-    var other = plain.get("router").?.*;
+    try std.testing.expectEqual(identity, options.get("opencode-go").?.binding_identity());
+    var other = plain.get("opencode-go").?.*;
     other.protocol = .@"openai-responses";
     try std.testing.expect(!std.mem.eql(u8, &identity, &other.binding_identity()));
 }
 
 test "configured provider refuses fx's own fields and headers, and malformed options, at their path" {
     const cases = [_]struct { json: []const u8, err: ParseError, path: []const u8 }{
-        .{ .json = "\"model_metadata\":{\"m\":{\"request\":{\"messages\":[]}}}", .err = error.ReservedRequestField, .path = "local.model_metadata.m.request.messages" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"request\":{\"max_tokens\":1}}}", .err = error.ReservedRequestField, .path = "local.model_metadata.m.request.max_tokens" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"request\":{\"max_completion_tokens\":1}}}", .err = error.ReservedRequestField, .path = "local.model_metadata.m.request.max_completion_tokens" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"high\":{\"model\":\"other\"}}}}", .err = error.ReservedRequestField, .path = "local.model_metadata.m.reasoning_efforts.high.model" },
-        .{ .json = "\"model_defaults\":{\"request\":{\"stream\":false}}", .err = error.ReservedRequestField, .path = "local.model_defaults.request.stream" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"request\":[]}}", .err = error.InvalidRequestFields, .path = "local.model_metadata.m.request" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"request\":null}}", .err = error.InvalidRequestFields, .path = "local.model_metadata.m.request" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"high\":\"high\"}}}", .err = error.InvalidRequestFields, .path = "local.model_metadata.m.reasoning_efforts.high" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":[\"low\",\"high\"]}}", .err = error.InvalidObject, .path = "local.model_metadata.m.reasoning_efforts" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"\":{}}}}", .err = error.InvalidEffortLevel, .path = "local.model_metadata.m.reasoning_efforts.\"\"" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"very high\":{}}}}", .err = error.InvalidEffortLevel, .path = "local.model_metadata.m.reasoning_efforts.\"very high\"" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"auto\":{}}}}", .err = error.InvalidEffortLevel, .path = "local.model_metadata.m.reasoning_efforts.auto" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"Default\":{}}}}", .err = error.InvalidEffortLevel, .path = "local.model_metadata.m.reasoning_efforts.Default" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"" ++ text_utils.repeat("e", max_effort_name_bytes + 1) ++ "\":{}}}}", .err = error.LimitExceeded, .path = "local.model_metadata.m.reasoning_efforts." ++ text_utils.repeat("e", FailurePath.max_key_bytes) ++ FailurePath.cut_mark },
-        .{ .json = "\"model_metadata\":{\"m\":{\"output_limit_field\":\"max_output_tokens\"}}", .err = error.InvalidModelMetadata, .path = "local.model_metadata.m.output_limit_field" },
-        .{ .json = "\"model_metadata\":{\"m\":{\"output_limit_field\":true}}", .err = error.InvalidModelMetadata, .path = "local.model_metadata.m.output_limit_field" },
-        .{ .json = "\"model_metadata\":{\"gpt-4.1\":{\"context_window\":\"big\"}}", .err = error.InvalidModelMetadata, .path = "local.model_metadata.\"gpt-4.1\".context_window" },
-        .{ .json = "\"model_defaults\":[]", .err = error.InvalidObject, .path = "local.model_defaults" },
-        .{ .json = "\"model_defaults\":{\"context_window\":2,\"max_output_tokens\":2}", .err = error.InvalidModelMetadata, .path = "local.model_defaults.max_output_tokens" },
-        .{ .json = "\"model_defaults\":{\"id\":\"m\"}", .err = error.UnknownField, .path = "local.model_defaults.id" },
-        .{ .json = "\"headers\":{\"Authorization\":{\"env\":\"KEY\"}}", .err = error.ReservedHeader, .path = "local.headers.Authorization" },
-        .{ .json = "\"headers\":{\"content-TYPE\":{\"env\":\"KEY\"}}", .err = error.ReservedHeader, .path = "local.headers.content-TYPE" },
-        .{ .json = "\"headers\":{\"Host\":{\"env\":\"KEY\"}}", .err = error.ReservedHeader, .path = "local.headers.Host" },
-        .{ .json = "\"headers\":{\"X-Org\":{\"env\":\"A\"},\"x-org\":{\"env\":\"B\"}}", .err = error.DuplicateField, .path = "local.headers.x-org" },
-        .{ .json = "\"headers\":{\"X Org\":{\"env\":\"KEY\"}}", .err = error.InvalidHeaderName, .path = "local.headers.\"X Org\"" },
-        .{ .json = "\"headers\":{\"X-Org:\":{\"env\":\"KEY\"}}", .err = error.InvalidHeaderName, .path = "local.headers.\"X-Org:\"" },
-        .{ .json = "\"headers\":{\"\":{\"env\":\"KEY\"}}", .err = error.InvalidHeaderName, .path = "local.headers.\"\"" },
-        .{ .json = "\"headers\":{\"X-Org\":\"literal-value\"}", .err = error.InvalidHeader, .path = "local.headers.X-Org" },
-        .{ .json = "\"headers\":[]", .err = error.InvalidObject, .path = "local.headers" },
-        .{ .json = "\"headers\":{\"X-Org\":{}}", .err = error.MissingField, .path = "local.headers.X-Org.env" },
-        .{ .json = "\"headers\":{\"X-Org\":{\"env\":\"KEY\",\"value\":\"literal\"}}", .err = error.UnknownField, .path = "local.headers.X-Org.value" },
-        .{ .json = "\"headers\":{\"X-Org\":{\"env\":\"1KEY\"}}", .err = error.InvalidEnvironmentName, .path = "local.headers.X-Org.env" },
-        .{ .json = "\"headers\":{\"" ++ text_utils.repeat("h", max_header_name_bytes + 1) ++ "\":{\"env\":\"KEY\"}}", .err = error.LimitExceeded, .path = "local.headers." ++ text_utils.repeat("h", FailurePath.max_key_bytes) ++ FailurePath.cut_mark },
-        .{ .json = "\"timeouts\":{\"connect_ms\":0}", .err = error.InvalidTimeout, .path = "local.timeouts.connect_ms" },
-        .{ .json = "\"timeouts\":{\"first_response_ms\":-1}", .err = error.InvalidTimeout, .path = "local.timeouts.first_response_ms" },
-        .{ .json = "\"timeouts\":{\"stall_ms\":86400001}", .err = error.InvalidTimeout, .path = "local.timeouts.stall_ms" },
-        .{ .json = "\"timeouts\":{\"stall_ms\":1.5}", .err = error.InvalidTimeout, .path = "local.timeouts.stall_ms" },
-        .{ .json = "\"timeouts\":{\"stall_ms\":\"30s\"}", .err = error.InvalidTimeout, .path = "local.timeouts.stall_ms" },
-        .{ .json = "\"timeouts\":{\"stall_ms\":null}", .err = error.InvalidTimeout, .path = "local.timeouts.stall_ms" },
-        .{ .json = "\"timeouts\":300", .err = error.InvalidObject, .path = "local.timeouts" },
-        .{ .json = "\"timeouts\":{\"total_ms\":1}", .err = error.UnknownField, .path = "local.timeouts.total_ms" },
-        .{ .json = "\"fetch_models\":\"yes\"", .err = error.InvalidConnectionOption, .path = "local.fetch_models" },
-        .{ .json = "\"fetch_models\":null", .err = error.InvalidConnectionOption, .path = "local.fetch_models" },
-        .{ .json = "\"title_model\":\"\"", .err = error.InvalidModelId, .path = "local.title_model" },
-        .{ .json = "\"vision_model\":7", .err = error.InvalidModelId, .path = "local.vision_model" },
-        .{ .json = "\"tool_choice_mode\":\"always\"", .err = error.InvalidToolChoiceMode, .path = "local.tool_choice_mode" },
-        .{ .json = "\"bogus\":1", .err = error.UnknownField, .path = "local.bogus" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"request\":{\"messages\":[]}}}", .err = error.ReservedRequestField, .path = "omlx.model_metadata.m.request.messages" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"request\":{\"max_tokens\":1}}}", .err = error.ReservedRequestField, .path = "omlx.model_metadata.m.request.max_tokens" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"request\":{\"max_completion_tokens\":1}}}", .err = error.ReservedRequestField, .path = "omlx.model_metadata.m.request.max_completion_tokens" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"high\":{\"model\":\"other\"}}}}", .err = error.ReservedRequestField, .path = "omlx.model_metadata.m.reasoning_efforts.high.model" },
+        .{ .json = "\"model_defaults\":{\"request\":{\"stream\":false}}", .err = error.ReservedRequestField, .path = "omlx.model_defaults.request.stream" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"request\":[]}}", .err = error.InvalidRequestFields, .path = "omlx.model_metadata.m.request" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"request\":null}}", .err = error.InvalidRequestFields, .path = "omlx.model_metadata.m.request" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"high\":\"high\"}}}", .err = error.InvalidRequestFields, .path = "omlx.model_metadata.m.reasoning_efforts.high" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":[\"low\",\"high\"]}}", .err = error.InvalidObject, .path = "omlx.model_metadata.m.reasoning_efforts" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"\":{}}}}", .err = error.InvalidEffortLevel, .path = "omlx.model_metadata.m.reasoning_efforts.\"\"" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"very high\":{}}}}", .err = error.InvalidEffortLevel, .path = "omlx.model_metadata.m.reasoning_efforts.\"very high\"" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"auto\":{}}}}", .err = error.InvalidEffortLevel, .path = "omlx.model_metadata.m.reasoning_efforts.auto" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"Default\":{}}}}", .err = error.InvalidEffortLevel, .path = "omlx.model_metadata.m.reasoning_efforts.Default" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"" ++ text_utils.repeat("e", max_effort_name_bytes + 1) ++ "\":{}}}}", .err = error.LimitExceeded, .path = "omlx.model_metadata.m.reasoning_efforts." ++ text_utils.repeat("e", FailurePath.max_key_bytes) ++ FailurePath.cut_mark },
+        .{ .json = "\"model_metadata\":{\"m\":{\"output_limit_field\":\"max_output_tokens\"}}", .err = error.InvalidModelMetadata, .path = "omlx.model_metadata.m.output_limit_field" },
+        .{ .json = "\"model_metadata\":{\"m\":{\"output_limit_field\":true}}", .err = error.InvalidModelMetadata, .path = "omlx.model_metadata.m.output_limit_field" },
+        .{ .json = "\"model_metadata\":{\"gpt-4.1\":{\"context_window\":\"big\"}}", .err = error.InvalidModelMetadata, .path = "omlx.model_metadata.\"gpt-4.1\".context_window" },
+        .{ .json = "\"model_defaults\":[]", .err = error.InvalidObject, .path = "omlx.model_defaults" },
+        .{ .json = "\"model_defaults\":{\"context_window\":2,\"max_output_tokens\":2}", .err = error.InvalidModelMetadata, .path = "omlx.model_defaults.max_output_tokens" },
+        .{ .json = "\"model_defaults\":{\"id\":\"m\"}", .err = error.UnknownField, .path = "omlx.model_defaults.id" },
+        .{ .json = "\"headers\":{\"Authorization\":{\"env\":\"KEY\"}}", .err = error.ReservedHeader, .path = "omlx.headers.Authorization" },
+        .{ .json = "\"headers\":{\"content-TYPE\":{\"env\":\"KEY\"}}", .err = error.ReservedHeader, .path = "omlx.headers.content-TYPE" },
+        .{ .json = "\"headers\":{\"Host\":{\"env\":\"KEY\"}}", .err = error.ReservedHeader, .path = "omlx.headers.Host" },
+        .{ .json = "\"headers\":{\"X-Org\":{\"env\":\"A\"},\"x-org\":{\"env\":\"B\"}}", .err = error.DuplicateField, .path = "omlx.headers.x-org" },
+        .{ .json = "\"headers\":{\"X Org\":{\"env\":\"KEY\"}}", .err = error.InvalidHeaderName, .path = "omlx.headers.\"X Org\"" },
+        .{ .json = "\"headers\":{\"X-Org:\":{\"env\":\"KEY\"}}", .err = error.InvalidHeaderName, .path = "omlx.headers.\"X-Org:\"" },
+        .{ .json = "\"headers\":{\"\":{\"env\":\"KEY\"}}", .err = error.InvalidHeaderName, .path = "omlx.headers.\"\"" },
+        .{ .json = "\"headers\":{\"X-Org\":\"literal-value\"}", .err = error.InvalidHeader, .path = "omlx.headers.X-Org" },
+        .{ .json = "\"headers\":[]", .err = error.InvalidObject, .path = "omlx.headers" },
+        .{ .json = "\"headers\":{\"X-Org\":{}}", .err = error.MissingField, .path = "omlx.headers.X-Org.env" },
+        .{ .json = "\"headers\":{\"X-Org\":{\"env\":\"KEY\",\"value\":\"literal\"}}", .err = error.UnknownField, .path = "omlx.headers.X-Org.value" },
+        .{ .json = "\"headers\":{\"X-Org\":{\"env\":\"1KEY\"}}", .err = error.InvalidEnvironmentName, .path = "omlx.headers.X-Org.env" },
+        .{ .json = "\"headers\":{\"" ++ text_utils.repeat("h", max_header_name_bytes + 1) ++ "\":{\"env\":\"KEY\"}}", .err = error.LimitExceeded, .path = "omlx.headers." ++ text_utils.repeat("h", FailurePath.max_key_bytes) ++ FailurePath.cut_mark },
+        .{ .json = "\"timeouts\":{\"connect_ms\":0}", .err = error.InvalidTimeout, .path = "omlx.timeouts.connect_ms" },
+        .{ .json = "\"timeouts\":{\"first_response_ms\":-1}", .err = error.InvalidTimeout, .path = "omlx.timeouts.first_response_ms" },
+        .{ .json = "\"timeouts\":{\"stall_ms\":86400001}", .err = error.InvalidTimeout, .path = "omlx.timeouts.stall_ms" },
+        .{ .json = "\"timeouts\":{\"stall_ms\":1.5}", .err = error.InvalidTimeout, .path = "omlx.timeouts.stall_ms" },
+        .{ .json = "\"timeouts\":{\"stall_ms\":\"30s\"}", .err = error.InvalidTimeout, .path = "omlx.timeouts.stall_ms" },
+        .{ .json = "\"timeouts\":{\"stall_ms\":null}", .err = error.InvalidTimeout, .path = "omlx.timeouts.stall_ms" },
+        .{ .json = "\"timeouts\":300", .err = error.InvalidObject, .path = "omlx.timeouts" },
+        .{ .json = "\"timeouts\":{\"total_ms\":1}", .err = error.UnknownField, .path = "omlx.timeouts.total_ms" },
+        .{ .json = "\"fetch_models\":\"yes\"", .err = error.InvalidConnectionOption, .path = "omlx.fetch_models" },
+        .{ .json = "\"fetch_models\":null", .err = error.InvalidConnectionOption, .path = "omlx.fetch_models" },
+        .{ .json = "\"title_model\":\"\"", .err = error.InvalidModelId, .path = "omlx.title_model" },
+        .{ .json = "\"vision_model\":7", .err = error.InvalidModelId, .path = "omlx.vision_model" },
+        .{ .json = "\"tool_choice_mode\":\"always\"", .err = error.InvalidToolChoiceMode, .path = "omlx.tool_choice_mode" },
+        .{ .json = "\"bogus\":1", .err = error.UnknownField, .path = "omlx.bogus" },
     };
     for (cases) |case| {
-        const json = "{\"local\":{" ++ test_required_fields ++ ",";
+        const json = "{\"omlx\":{" ++ test_required_fields ++ ",";
         const whole = try std.mem.concat(std.testing.allocator, u8, &.{ json, case.json, "}}" });
         defer std.testing.allocator.free(whole);
         std.testing.expectError(case.err, Registry.parse_json(std.testing.allocator, whole)) catch |err| {
@@ -1593,34 +1517,10 @@ test "configured provider refuses fx's own fields and headers, and malformed opt
         };
     }
 
-    // Each protocol keeps its own fields, and only Chat Completions has two
-    // names for the output limit.
-    const per_protocol = [_]struct { protocol: []const u8, fragment: []const u8, err: ?ParseError }{
-        .{ .protocol = "openai-chat-completions", .fragment = "\"request\":{\"input\":1,\"system\":2,\"max_output_tokens\":3,\"reasoning\":{},\"thinking\":{}}", .err = null },
-        .{ .protocol = "openai-responses", .fragment = "\"request\":{\"input\":1}", .err = error.ReservedRequestField },
-        .{ .protocol = "openai-responses", .fragment = "\"request\":{\"max_output_tokens\":1}", .err = error.ReservedRequestField },
-        .{ .protocol = "openai-responses", .fragment = "\"request\":{\"messages\":1,\"max_tokens\":2,\"reasoning\":{\"effort\":\"low\"}}", .err = null },
-        .{ .protocol = "openai-responses", .fragment = "\"output_limit_field\":\"max_tokens\"", .err = error.InvalidModelMetadata },
-        .{ .protocol = "anthropic-messages", .fragment = "\"request\":{\"system\":\"x\"}", .err = error.ReservedRequestField },
-        .{ .protocol = "anthropic-messages", .fragment = "\"request\":{\"max_tokens\":1}", .err = error.ReservedRequestField },
-        .{ .protocol = "anthropic-messages", .fragment = "\"request\":{\"input\":1,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}", .err = null },
-        .{ .protocol = "anthropic-messages", .fragment = "\"output_limit_field\":\"max_tokens\"", .err = error.InvalidModelMetadata },
-    };
-    for (per_protocol) |case| {
-        const json = try std.testing.allocator.print("{{\"c\":{{\"protocol\":\"{s}\",\"base_url\":\"https://example.com\",\"auth\":{{\"type\":\"none\"}},\"model_metadata\":{{\"m\":{{{s}}}}}}}}}", .{ case.protocol, case.fragment });
-        defer std.testing.allocator.free(json);
-        if (case.err) |err| {
-            try std.testing.expectError(err, Registry.parse_json(std.testing.allocator, json));
-        } else {
-            var registry = try Registry.parse_json(std.testing.allocator, json);
-            registry.deinit(std.testing.allocator);
-        }
-    }
-}
-
-test "configured provider refuses a Responses fragment that names instructions" {
-    const json = "{\"c\":{\"protocol\":\"openai-responses\",\"base_url\":\"https://example.com\",\"auth\":{\"type\":\"none\"},\"model_metadata\":{\"m\":{\"request\":{\"instructions\":\"second copy\"}}}}}";
-    try std.testing.expectError(error.ReservedRequestField, Registry.parse_json(std.testing.allocator, json));
+    const chat_fields = "\"request\":{\"input\":1,\"system\":2,\"max_output_tokens\":3,\"reasoning\":{},\"thinking\":{}}";
+    const accepted = "{\"omlx\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{" ++ chat_fields ++ "}}}}";
+    var registry = try Registry.parse_json(std.testing.allocator, accepted);
+    registry.deinit(std.testing.allocator);
 }
 
 test "configured provider takes sixteen effort levels and sixteen headers, and one more of neither" {
@@ -1639,12 +1539,12 @@ test "configured provider takes sixteen effort levels and sixteen headers, and o
             try alloc.print("\"headers\":{{{s}}}", .{headers.items}),
         }) |option| {
             defer alloc.free(option);
-            const json = try std.mem.concat(alloc, u8, &.{ "{\"local\":{" ++ test_required_fields ++ ",", option, "}}" });
+            const json = try std.mem.concat(alloc, u8, &.{ "{\"omlx\":{" ++ test_required_fields ++ ",", option, "}}" });
             defer alloc.free(json);
             if (count == max_effort_levels) {
                 var registry = try Registry.parse_json(alloc, json);
                 defer registry.deinit(alloc);
-                const local = registry.get("local").?;
+                const local = registry.get("omlx").?;
                 const listed = if (local.model("m")) |m| m.reasoning_efforts.?.len else local.headers.len;
                 try std.testing.expectEqual(count, listed);
             } else try std.testing.expectError(error.LimitExceeded, Registry.parse_json(alloc, json));
@@ -1655,9 +1555,9 @@ test "configured provider takes sixteen effort levels and sixteen headers, and o
 fn test_option_allocations(alloc: Allocator) !void {
     var registry = try Registry.parse_json(alloc, test_options_json);
     defer registry.deinit(alloc);
-    const url = try registry.get("router").?.request_url(alloc);
+    const url = try registry.get("opencode-go").?.request_url(alloc);
     defer alloc.free(url);
-    const invalid = "{\"first\":{" ++ test_required_fields ++ ",\"headers\":{\"X-A\":{\"env\":\"A\"}},\"model_metadata\":{\"m\":{\"request\":{\"a\":[1,{\"b\":2}]},\"reasoning_efforts\":{\"low\":{\"c\":1},\"high\":{\"model\":2}}}}}}";
+    const invalid = "{\"omlx\":{" ++ test_required_fields ++ ",\"headers\":{\"X-A\":{\"env\":\"A\"}},\"model_metadata\":{\"m\":{\"request\":{\"a\":[1,{\"b\":2}]},\"reasoning_efforts\":{\"low\":{\"c\":1},\"high\":{\"model\":2}}}}}}";
     if (Registry.parse_json(alloc, invalid)) |parsed| {
         var unexpected = parsed;
         unexpected.deinit(alloc);
@@ -1672,20 +1572,13 @@ test "configured provider options release everything on any allocation failure" 
     try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, test_option_allocations, .{});
 }
 
-test "a bearer token file belongs only to a profile and identifies the connection" {
+test "a bearer token file is refused for every connection" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const auth = try std.json.parseFromSliceLeaky(std.json.Value, alloc, "{\"type\":\"bearer\",\"file\":\"work.key\"}", .{});
-    try std.testing.expectError(error.InvalidAuth, parse_auth(alloc, auth, null, "/mod"));
-    if (comptime @import("build_options").libfx) return std.testing.expectError(error.InvalidAuth, parse_auth(alloc, auth, null, null));
-    const file = try parse_auth(alloc, auth, null, null);
-    try std.testing.expectEqualStrings("work.key", file.bearer_file);
-    var def: Definition = .{ .id = "local", .protocol = .@"openai-responses", .base_url = "http://127.0.0.1:1234", .auth = file };
-    const before = def.binding_identity();
-    def.auth = .{ .bearer_file = "other.key" };
-    try std.testing.expect(!std.mem.eql(u8, &before, &def.binding_identity()));
     for ([_][]const u8{
+        \\{"type":"bearer","file":"work.key"}
+        ,
         \\{"type":"bearer","env":"WORK_TOKEN","file":"work.key"}
         ,
         \\{"type":"bearer","file":"../work.key"}
@@ -1697,19 +1590,20 @@ test "a bearer token file belongs only to a profile and identifies the connectio
     }) |invalid| {
         const value = try std.json.parseFromSliceLeaky(std.json.Value, alloc, invalid, .{});
         try std.testing.expectError(error.InvalidAuth, parse_auth(alloc, value, null, null));
+        try std.testing.expectError(error.InvalidAuth, parse_auth(alloc, value, null, "/mod"));
     }
 }
 
 test "configured provider settings parse or are refused on fuzzed bytes" {
     try std.testing.fuzz({}, fuzzDefinition, .{
         .corpus = &(@import("fuzz_seed").slices(.{
-            "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:11434/v1\",\"auth\":{\"type\":\"none\"}}}",
-            "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:11434/v1\",\"auth\":{\"type\":\"bearer\",\"file\":\"work.key\"}}}",
+            "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"}}}",
+            "{\"openrouter\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{\"type\":\"bearer\",\"file\":\"work.key\"}}}",
             test_options_json,
             "{\"a\":{\"protocol\":\"anthropic-messages\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"},\"headers\":{\"x-api-key\":{\"env\":\"KEY\"}},\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"high\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048}}}}}}}",
             "{\"r\":{\"protocol\":\"openai-responses\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"},\"model_metadata\":{\"m\":{\"request\":{\"input\":1}}}}}",
-            "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:1/v1\",\"auth\":{\"type\":\"none\"},\"timeouts\":{\"stall_ms\":0}}}",
-            "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:11434/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"/usr/bin/printf\",\"{\\\"token\\\":\\\"t\\\"}\"]}}}",
+            "{\"omlx\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://127.0.0.1:8000/v1\",\"auth\":{\"type\":\"none\"},\"timeouts\":{\"stall_ms\":0}}}",
+            "{\"opencode-go\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://opencode.ai/inference/go/openai/v1\",\"auth\":{\"type\":\"command\",\"command\":[\"/usr/bin/printf\",\"{\\\"token\\\":\\\"t\\\"}\"]}}}",
             "\xff\x00{",
         }) ++ @import("fuzz_corpus").configured_provider_definition.*),
     });
@@ -1737,7 +1631,6 @@ fn fuzzDefinition(_: void, smith: *std.testing.Smith) anyerror!void {
     };
     defer registry.deinit(alloc);
     for (registry.definitions) |definition| {
-        if (definition.auth == .bearer_file) try std.testing.expect(token_file.isKeyFileName(definition.auth.bearer_file));
         const owned = definition.protocol.owned_request_fields();
         if (definition.model_defaults) |defaults| try expectWithinLimits(defaults, owned);
         for (definition.model_metadata) |metadata| {
@@ -1807,7 +1700,7 @@ test "failure path quotes, cuts on a character boundary, and forgets a key it le
     for (0..FailurePath.max_depth + 3) |_| at.pop();
     try std.testing.expectEqual(@as(usize, 0), at.text().len);
 
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"local\":{" ++ test_required_fields ++ "}}", .{});
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"omlx\":{" ++ test_required_fields ++ "}}", .{});
     defer parsed.deinit();
     var registry = try Registry.parse_located(std.testing.allocator, parsed.value, &at);
     defer registry.deinit(std.testing.allocator);
@@ -1894,64 +1787,70 @@ fn fuzzFragment(arena: Allocator, bytes: []const u8, owned: []const []const u8) 
     return request_fragment.parse(arena, value, owned) catch null;
 }
 
+fn parseModConnection(alloc: Allocator, program: []const u8, mod_dir: []const u8, at: ?*FailurePath) !Registry {
+    const json = try alloc.print(
+        "{{\"openrouter\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{{\"type\":\"command\",\"command\":{s}}}}}}}",
+        .{program},
+    );
+    defer alloc.free(json);
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{ .duplicate_field_behavior = .@"error" });
+    defer parsed.deinit();
+    return Registry.parse_located_for_mod(alloc, parsed.value, at, .{ .name = "glm", .dir = mod_dir });
+}
+
 test "configured provider mod parsing resolves relative commands, rejects .., and keeps identity stable across unchanged updates" {
     const alloc = std.testing.allocator;
     const mod_dir = "/tmp/fx-home/mods/glm";
 
-    const json =
-        \\{
-        \\  "rel":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["bin/glm-auth","token"]}},
-        \\  "dot":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["./bin/glm-auth"]}},
-        \\  "bare":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["glm-auth","token"]}},
-        \\  "abs":{"protocol":"openai-chat-completions","base_url":"https://example.com/v1","auth":{"type":"command","command":["/usr/local/bin/glm-auth"]}}
-        \\}
-    ;
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{ .duplicate_field_behavior = .@"error" });
-    defer parsed.deinit();
-
     // Settings reject relative program paths with '/'.
-    try std.testing.expectError(error.InvalidAuth, Registry.parse(alloc, parsed.value));
+    for ([_][]const u8{ "[\"bin/glm-auth\",\"token\"]", "[\"./bin/glm-auth\"]" }) |relative| {
+        const settings_json = try alloc.print(
+            "{{\"openrouter\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://openrouter.ai/api/v1\",\"auth\":{{\"type\":\"command\",\"command\":{s}}}}}}}",
+            .{relative},
+        );
+        defer alloc.free(settings_json);
+        try std.testing.expectError(error.InvalidAuth, Registry.parse_json(alloc, settings_json));
+    }
 
     var at: FailurePath = .{};
-    var reg = try Registry.parse_located_for_mod(alloc, parsed.value, &at, .{ .name = "glm", .dir = mod_dir });
-    defer reg.deinit(alloc);
+    var rel_reg = try parseModConnection(alloc, "[\"bin/glm-auth\",\"token\"]", mod_dir, &at);
+    defer rel_reg.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 0), at.text().len);
-
-    const rel = reg.get("rel").?;
+    const rel = rel_reg.get("openrouter").?;
     try std.testing.expectEqualStrings("/tmp/fx-home/mods/glm/bin/glm-auth", rel.auth.command[0]);
     try std.testing.expectEqualStrings("token", rel.auth.command[1]);
     try std.testing.expectEqualStrings(mod_dir, rel.working_dir.?);
     try std.testing.expectEqualStrings("glm", rel.mod_name.?);
 
-    const dot = reg.get("dot").?;
-    try std.testing.expectEqualStrings("/tmp/fx-home/mods/glm/bin/glm-auth", dot.auth.command[0]);
+    var dot_reg = try parseModConnection(alloc, "[\"./bin/glm-auth\"]", mod_dir, null);
+    defer dot_reg.deinit(alloc);
+    try std.testing.expectEqualStrings("/tmp/fx-home/mods/glm/bin/glm-auth", dot_reg.get("openrouter").?.auth.command[0]);
 
-    const bare = reg.get("bare").?;
+    var bare_reg = try parseModConnection(alloc, "[\"glm-auth\",\"token\"]", mod_dir, null);
+    defer bare_reg.deinit(alloc);
+    const bare = bare_reg.get("openrouter").?;
     try std.testing.expectEqualStrings("glm-auth", bare.auth.command[0]);
     try std.testing.expectEqualStrings(mod_dir, bare.working_dir.?);
 
-    const abs = reg.get("abs").?;
+    var abs_reg = try parseModConnection(alloc, "[\"/usr/local/bin/glm-auth\"]", mod_dir, null);
+    defer abs_reg.deinit(alloc);
+    const abs = abs_reg.get("openrouter").?;
     try std.testing.expectEqualStrings("/usr/local/bin/glm-auth", abs.auth.command[0]);
     try std.testing.expectEqualStrings(mod_dir, abs.working_dir.?);
 
     // Relative paths with `..` are refused with mod_failure_advice naming the mod containment rule.
     for ([_][]const u8{ "../outside", "bin/../../outside", "bin/..", "./../outside", "..", "." }) |bad_prog| {
-        const bad_json = try alloc.print(
-            "{{\"rel\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{{\"type\":\"command\",\"command\":[\"{s}\"]}}}}}}",
-            .{bad_prog},
-        );
-        defer alloc.free(bad_json);
-        var bad_parsed = try std.json.parseFromSlice(std.json.Value, alloc, bad_json, .{ .duplicate_field_behavior = .@"error" });
-        defer bad_parsed.deinit();
+        const program = try alloc.print("[\"{s}\"]", .{bad_prog});
+        defer alloc.free(program);
         var bad_at: FailurePath = .{};
-        try std.testing.expectError(error.InvalidAuth, Registry.parse_located_for_mod(alloc, bad_parsed.value, &bad_at, .{ .name = "glm", .dir = mod_dir }));
+        try std.testing.expectError(error.InvalidAuth, parseModConnection(alloc, program, mod_dir, &bad_at));
         try std.testing.expect(std.mem.find(u8, mod_failure_advice(error.InvalidAuth).?, "must stay inside the mod") != null);
     }
 
     // Re-parsing for the same mod link yields the same binding_identity; changing provider or working_dir changes it.
-    var reg2 = try Registry.parse_located_for_mod(alloc, parsed.value, null, .{ .name = "glm", .dir = mod_dir });
+    var reg2 = try parseModConnection(alloc, "[\"bin/glm-auth\",\"token\"]", mod_dir, null);
     defer reg2.deinit(alloc);
-    try std.testing.expectEqual(rel.binding_identity(), reg2.get("rel").?.binding_identity());
+    try std.testing.expectEqual(rel.binding_identity(), reg2.get("openrouter").?.binding_identity());
 
     var moved = rel.*;
     moved.working_dir = "/tmp/fx-home/mods/other";
@@ -1962,21 +1861,7 @@ test "configured provider mod parsing resolves relative commands, rejects .., an
     try std.testing.expect(!std.mem.eql(u8, &rel.binding_identity(), &changed.binding_identity()));
 }
 
-test "the reserved-name advice names fx's providers in catalog order, for settings and for mods" {
-    const provider_catalog = @import("../auth/provider_catalog.zig");
-    const settings_advice = failure_advice(error.ReservedProviderId).?;
-    const mod_advice = mod_failure_advice(error.ReservedProviderId).?;
-    for ([_][]const u8{ settings_advice, mod_advice }) |advice| {
-        var at: usize = 0;
-        for (provider_catalog.provider_names) |name| {
-            at = (std.mem.findPos(u8, advice, at, name) orelse return error.TestUnexpectedResult) + name.len;
-        }
-    }
-}
-
-
 test "fleet profile admits only approved connections and OpenRouter request constraints" {
-    if (comptime !fleet_profile.enabled) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var approved = try Registry.parse_json(alloc,
         \\{"opencode-go":{"protocol":"openai-chat-completions","base_url":"https://opencode.ai/inference/go/openai/v1","auth":{"type":"none"}},
@@ -1990,6 +1875,13 @@ test "fleet profile admits only approved connections and OpenRouter request cons
     try std.testing.expect(approved.get("opencode-go") != null);
     try std.testing.expect(approved.get("openrouter") != null);
     try std.testing.expect(approved.get("omlx") != null);
+
+    var ephemeral = try Registry.parse_json(alloc,
+        \\{"omlx":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:41873/v1","auth":{"type":"none"}}}
+    );
+    defer ephemeral.deinit(alloc);
+    try ephemeral.requireFleetApproved();
+    try std.testing.expectEqualStrings("http://127.0.0.1:41873/v1", ephemeral.get("omlx").?.base_url);
 
     const rejected = [_]struct { json: []const u8, err: ParseError }{
         .{ .json = "{\"local\":{\"protocol\":\"openai-chat-completions\",\"base_url\":\"https://example.com/v1\",\"auth\":{\"type\":\"none\"}}}", .err = error.FleetConnectionNotApproved },

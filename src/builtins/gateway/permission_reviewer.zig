@@ -625,7 +625,7 @@ test "gateway automatic reviewer transport is single-attempt" {
 
 test "the gateway reviewer sends nothing with a sign-in AI Gateway does not take" {
     const alloc = std.testing.allocator;
-    for ([_]?types.CredentialSource{ .chatgpt_subscription, .grok_subscription, .gemini_api_key, .google_subscription, .configured, null }) |source| {
+    for ([_]?types.CredentialSource{ .chatgpt_subscription, .grok_subscription, .gemini_api_key, .google_subscription, .configured, .fx_login, null }) |source| {
         var fake = FakeStream{ .outcomes = &.{.valid} };
         const outcome = try reviewGatewayWithStream(alloc, .{
             .credential = "tok_test_other",
@@ -636,8 +636,7 @@ test "the gateway reviewer sends nothing with a sign-in AI Gateway does not take
         try std.testing.expectEqual(@as(usize, 0), fake.calls);
     }
 
-    // AI Gateway's own sign-ins, and one the host manages, are still reviewed.
-    for ([_]types.CredentialSource{ .ai_gateway_api_key, .fx_login, .host_managed }) |source| {
+    for ([_]types.CredentialSource{.ai_gateway_api_key}) |source| {
         var fake = FakeStream{ .outcomes = &.{.valid} };
         var outcome = try reviewGatewayWithStream(alloc, .{
             .credential = "tok_test_123",

@@ -71,17 +71,12 @@ class InventoryTests(unittest.TestCase):
 
     def test_only_the_live_acp_suite_and_informational_steps_are_outside_every_required_check(self) -> None:
         outside = [step for step in pinned()["steps"] if not step["required_by"]]
-        self.assertEqual({"e2e_acp_live"}, {step["job"] for step in outside if step["job"] != "sdk-package-guards"})
-        # A step that may fail without failing its job checks nothing.
-        informational = [(step["job"], step["step"]) for step in outside if step["job"] != "e2e_acp_live"]
-        self.assertEqual([("sdk-package-guards", "Report code size per area")], informational)
+        self.assertEqual({"e2e_acp_live"}, {step["job"] for step in outside})
 
     def test_a_step_that_may_continue_on_error_counts_for_no_required_check(self) -> None:
         for step in pinned()["steps"]:
             if inventory.may_continue(step["continue_on_error"]) or inventory.may_continue(step["job_continue_on_error"]):
                 self.assertEqual([], step["required_by"], step["step"])
-        report = next(step for step in pinned()["steps"] if step["step"] == "Report code size per area")
-        self.assertEqual("true", report["continue_on_error"])
 
 
 class PlantedBugTests(unittest.TestCase):

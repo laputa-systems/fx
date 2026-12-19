@@ -12,7 +12,7 @@ from unittest import mock
 from scripts import macos_e2e
 from scripts.macos_e2e import ISSUE_TITLE, last_tested_commit, preview, read_failed_units, report, should_run
 from scripts.tests.test_ci_modules import ci_runs_module
-from scripts.tests.test_pgso_concurrency import concurrency, top_level_triggers
+from scripts.tests.workflow_text import concurrency, top_level_triggers
 from scripts.tests.workflow_text import WORKFLOWS, has_line, workflow_job, workflow_jobs, workflow_step
 
 WORKFLOW_PATH = WORKFLOWS / "macos-e2e.yml"

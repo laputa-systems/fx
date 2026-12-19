@@ -42,7 +42,3 @@ src/core/app/
 src/core/agents/
 # fx ask to src/frontend/ask/, the other commands to src/host/.
 src/core/cli/
-# To src/bindings/.
-src/napi_core_main.zig
-src/wasm_core_main.zig
-src/wasm_term_main.zig

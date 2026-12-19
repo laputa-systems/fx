@@ -16,7 +16,7 @@ const build_options = @import("build_options");
 const config_runtime = @import("../core/config/config_runtime.zig");
 const profile_paths = @import("../core/shared/profile_paths.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
-const mods_mod = if (build_options.libfx) struct {} else @import("../core/mods/mods.zig");
+const mods_mod = @import("../core/mods/mods.zig");
 
 const Allocator = std.mem.Allocator;
 const McpServerConfig = mcp_contract.McpServerConfig;
@@ -35,17 +35,15 @@ pub fn configPathFromHome(alloc: Allocator, home: []const u8) ![]u8 {
 pub const NativeConfigs = struct {
     configs: std.ArrayList(McpServerConfig) = .empty,
     diagnostics: std.ArrayList(project_config.WorkspaceDiagnostic) = .empty,
-    mod_pins: if (build_options.libfx) struct {} else ?mods_mod.ModPins = if (build_options.libfx) .{} else null,
-    mods_root: if (build_options.libfx) struct {} else ?[]u8 = if (build_options.libfx) .{} else null,
+    mod_pins: ?mods_mod.ModPins = null,
+    mods_root: ?[]u8 = null,
 
     pub fn deinit(self: *NativeConfigs, alloc: Allocator) void {
         freeConfigs(alloc, &self.configs);
         for (self.diagnostics.items) |*diagnostic| diagnostic.deinit(alloc);
         self.diagnostics.deinit(alloc);
-        if (comptime !build_options.libfx) {
-            if (self.mod_pins) |*pins| pins.deinit(alloc);
-            if (self.mods_root) |root| alloc.free(root);
-        }
+        if (self.mod_pins) |*pins| pins.deinit(alloc);
+        if (self.mods_root) |root| alloc.free(root);
         self.* = undefined;
     }
 };
@@ -59,13 +57,9 @@ pub fn loadModServersForProfile(
     home: []const u8,
     profile: []const McpServerConfig,
     diagnostics: ?*std.ArrayList(project_config.WorkspaceDiagnostic),
-    out_pins: if (build_options.libfx) struct {} else *?mods_mod.ModPins,
-    out_mods_root: if (build_options.libfx) struct {} else *?[]u8,
+    out_pins: *?mods_mod.ModPins,
+    out_mods_root: *?[]u8,
 ) error{OutOfMemory}!std.ArrayList(McpServerConfig) {
-    if (comptime build_options.libfx) {
-        _ = .{ home, profile, diagnostics, out_pins, out_mods_root };
-        return .empty;
-    }
     if (!experiments.on(.mods)) return .empty;
     const mods_dir = try profile_paths.modsDir(alloc, home);
     errdefer alloc.free(mods_dir);
@@ -171,12 +165,10 @@ fn loadStampedParts(alloc: Allocator, workspace_root: []const u8, home: ?[]const
         const config_path = try configPathFromHome(alloc, dir);
         defer alloc.free(config_path);
         profile = try readProfileStamped(alloc, config_path, &loaded.diagnostics, &parts.profile);
-        if (comptime !build_options.libfx) {
-            mod_configs = try loadModServersForProfile(alloc, dir, profile.items, &loaded.diagnostics, &loaded.mod_pins, &loaded.mods_root);
-            // The mods as the pins took them; when they could not be pinned, none loads, and the mods stamp as
-            // they are now.
-            if (experiments.on(.mods)) parts.mods = if (loaded.mod_pins) |pinned| pinned.stamp else modsOnDisk(alloc, dir);
-        }
+        mod_configs = try loadModServersForProfile(alloc, dir, profile.items, &loaded.diagnostics, &loaded.mod_pins, &loaded.mods_root);
+        // The mods as the pins took them; when they could not be pinned, none loads, and the mods stamp as
+        // they are now.
+        if (experiments.on(.mods)) parts.mods = if (loaded.mod_pins) |pinned| pinned.stamp else modsOnDisk(alloc, dir);
     }
 
     var choice_load = config_runtime.loadProjectMcpChoices(alloc, workspace_root) catch |err| {
@@ -262,7 +254,6 @@ fn keepCancel(err: anyerror) void {
 /// The installed mods as they are now (`mod_pins.computeStamp`), or null where no mod loads: in libfx, or with
 /// `experimental.mods` off.
 fn modsOnDisk(alloc: Allocator, home: []const u8) ?u64 {
-    if (comptime build_options.libfx) return null;
     if (!experiments.on(.mods)) return null;
     const mods_dir = profile_paths.modsDir(alloc, home) catch |err| return config_stamp.failure(err);
     defer alloc.free(mods_dir);
@@ -381,26 +372,24 @@ pub fn loadHost(
     if (extras.reuse) |h| reuse: {
         // Only the servers whose config changed restart. The host owns the
         // notes either way.
-        var cloned_pins: if (build_options.libfx) struct {} else ?mods_mod.ModPins = if (build_options.libfx) .{} else null;
-        defer if (comptime !build_options.libfx) if (cloned_pins) |*p| p.deinit(h.gpa);
-        if (comptime !build_options.libfx) {
-            // Without its own copy of the pins, the reloaded host would start
-            // mod servers that no pin protects, so a new host takes `loaded`'s
-            // pins instead (`tests/tla/mods/ModServe.tla` ServersPinned).
-            if (loaded.mod_pins) |*p| cloned_pins = p.clone(h.gpa, mods_mod.realModPinsOps()) catch |err| switch (err) {
-                error.OutOfMemory, error.Canceled => |e| return e,
-                else => {
-                    debug_trace.logf("mcp", "MCP host not reloaded in place, starting a new one err={s} reason=mod pins not copied", .{@errorName(err)});
-                    break :reuse;
-                },
-            };
-        }
+        var cloned_pins: ?mods_mod.ModPins = null;
+        defer if (cloned_pins) |*p| p.deinit(h.gpa);
+        // Without its own copy of the pins, the reloaded host would start
+        // mod servers that no pin protects, so a new host takes `loaded`'s
+        // pins instead (`tests/tla/mods/ModServe.tla` ServersPinned).
+        if (loaded.mod_pins) |*p| cloned_pins = p.clone(h.gpa, mods_mod.realModPinsOps()) catch |err| switch (err) {
+            error.OutOfMemory, error.Canceled => |e| return e,
+            else => {
+                debug_trace.logf("mcp", "MCP host not reloaded in place, starting a new one err={s} reason=mod pins not copied", .{@errorName(err)});
+                break :reuse;
+            },
+        };
         if (h.reloadWithPins(
             loaded.configs.items,
             &inherited,
             try renderNotes(alloc, loaded.diagnostics.items),
-            if (build_options.libfx) .{} else if (cloned_pins != null) &cloned_pins.? else null,
-            if (build_options.libfx) .{} else loaded.mods_root,
+            if (cloned_pins != null) &cloned_pins.? else null,
+            loaded.mods_root,
         )) |_| return h else |err| {
             debug_trace.logf("mcp", "MCP host not reloaded in place, starting a new one err={s}", .{@errorName(err)});
         }
@@ -433,8 +422,8 @@ pub fn loadHost(
         .slash_commands = extras.slash_commands,
         .idle_ms = mcp_host.idleMs(),
         .share = if (fx_home) |path| .{ .fx_home = path } else null,
-        .mod_pins = if (build_options.libfx) .{} else if (loaded.mod_pins != null) &loaded.mod_pins.? else null,
-        .mods_root = if (build_options.libfx) .{} else loaded.mods_root,
+        .mod_pins = if (loaded.mod_pins != null) &loaded.mod_pins.? else null,
+        .mods_root = loaded.mods_root,
         .tool_names_dir = tool_names_dir,
     }, builtins);
     h.notes = notes;
@@ -528,10 +517,10 @@ pub fn inspectLocalConfig(
     defer freeConfigs(alloc, &profile);
     var mod_configs: std.ArrayList(McpServerConfig) = .empty;
     defer freeConfigs(alloc, &mod_configs);
-    var mod_pins: if (build_options.libfx) struct {} else ?mods_mod.ModPins = if (build_options.libfx) .{} else null;
-    defer if (comptime !build_options.libfx) if (mod_pins) |*p| p.deinit(alloc);
-    var mods_root: if (build_options.libfx) struct {} else ?[]u8 = if (build_options.libfx) .{} else null;
-    defer if (comptime !build_options.libfx) if (mods_root) |root| alloc.free(root);
+    var mod_pins: ?mods_mod.ModPins = null;
+    defer if (mod_pins) |*p| p.deinit(alloc);
+    var mods_root: ?[]u8 = null;
+    defer if (mods_root) |root| alloc.free(root);
 
     // The profile entries fx skips, as the runtime skips them, ahead of the project's notes.
     var profile_notes: std.ArrayList(project_config.WorkspaceDiagnostic) = .empty;
@@ -557,9 +546,7 @@ pub fn inspectLocalConfig(
             profile_diagnostic = .{ .failed = err };
             inspection_error = @errorName(err);
         }
-        if (comptime !build_options.libfx) {
-            mod_configs = try loadModServersForProfile(alloc, home, profile.items, null, &mod_pins, &mods_root);
-        }
+        mod_configs = try loadModServersForProfile(alloc, home, profile.items, null, &mod_pins, &mods_root);
     }
 
     var choice_load = config_runtime.loadProjectMcpChoices(alloc, workspace_root) catch |err| {
@@ -2071,7 +2058,6 @@ const ModServersFixture = struct {
 };
 
 test "a host's destroy returns only once the store cleanup of its mod versions has ended" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     var fx: ModServersFixture = undefined;
     try fx.init(&.{"alpha"});
     defer fx.deinit();
@@ -2087,7 +2073,6 @@ test "a host's destroy returns only once the store cleanup of its mod versions h
 }
 
 test "a cancel of a host's destroy ends its store cleanup at once, though another fx holds the store lock of each mod, and stays requested for the task" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const io = io_mod.getIo();
     var fx: ModServersFixture = undefined;
     try fx.init(&.{ "alpha", "beta" });
@@ -2116,7 +2101,6 @@ test "a cancel of a host's destroy ends its store cleanup at once, though anothe
 }
 
 test "a new host starts its servers while the replaced host's store cleanup still waits on another fx's lock" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const io = io_mod.getIo();
     var fx: ModServersFixture = undefined;
     try fx.init(&.{ "alpha", "beta" });
@@ -2162,7 +2146,6 @@ test "a new host starts its servers while the replaced host's store cleanup stil
 }
 
 test "a reload whose mod pins can't be copied asks its hook again before it builds a new host, and builds none once fx closes" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const io = io_mod.getIo();
     var tmp = std.testing.tmpDir(.{});
@@ -2339,7 +2322,6 @@ test "traceChoiceDiagnostics emits lines only when mcp scope is enabled" {
 }
 
 test "the MCP config reload keeps a cancel at every catch it goes on from, and passes it up from the project's file" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const io = io_mod.getIo();
     var tmp = std.testing.tmpDir(.{});

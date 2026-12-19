@@ -12,8 +12,6 @@ const model_provider = @import("../config/model_provider.zig");
 const mcp_contract = @import("../mcp/mcp_contract.zig");
 const mcp_health = @import("../mcp/health.zig");
 const mode_contract = @import("../modes/mode_contract.zig");
-const host_target = @import("../hosts/target.zig");
-const provider_catalog = @import("../auth/provider_catalog.zig");
 const permissions = @import("../permissions/permissions.zig");
 const tool_names = @import("../mcp/tool_names.zig");
 const control_names = @import("../tooling/control_names.zig");
@@ -25,14 +23,11 @@ const compactor = @import("../compactor/compactor.zig");
 const command_specs = @import("../slash_commands/command_specs.zig");
 const session_store = @import("../session/session_store.zig");
 const session_list_text = @import("session_list_text.zig");
-const usage = @import("../../usage/usage.zig");
 const local_time = @import("../shared/local_time.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const display_width = @import("../shared/display_width.zig");
 const types = @import("../shared/types.zig");
-const update_notes = @import("../upgrade/update_notes.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
 const workspace_commands = @import("../workspace/workspace_commands.zig");
 const settings_entries = @import("../config/settings_entries.zig");
@@ -42,7 +37,7 @@ const folder_trust = @import("../hooks_host/hooks_host.zig").folder_trust;
 const Allocator = std.mem.Allocator;
 
 fn providerDisplayName(provider: *const model_provider.ProviderId) []const u8 {
-    return if (provider.* == .configured) provider.label() else provider_catalog.label(provider.*);
+    return provider.label();
 }
 
 fn permissionModeLabel(mode: types.PermissionMode) []const u8 {
@@ -89,9 +84,6 @@ fn optU64Null(v: ?u64) OptU64Null {
     return .{ .v = v };
 }
 fn optU64Omit(v: ?u64) OptU64Omit {
-    return .{ .v = v };
-}
-fn optI64Null(v: ?i64) OptI64Null {
     return .{ .v = v };
 }
 fn nzU64(v: u64) NzU64 {
@@ -1215,11 +1207,8 @@ noinline fn writeSeconds(writer: *std.Io.Writer, ms: u32) std.Io.Writer.Error!vo
 }
 
 /// Process exit status for a command whose terminal hung up: 128 + SIGHUP, the
-/// status a shell reports for a process SIGHUP ended. WASI has no signals, so 1.
-pub const terminal_hung_up_exit_code: u8 = if (host_target.is_wasm)
-    1
-else
-    128 + @as(u8, @intCast(@backingInt(std.posix.SIG.HUP)));
+/// status a shell reports for a process SIGHUP ended.
+pub const terminal_hung_up_exit_code: u8 = 128 + @as(u8, @intCast(@backingInt(std.posix.SIG.HUP)));
 
 pub const CommandFailureSnapshot = struct {
     kind: []const u8,
@@ -1239,373 +1228,6 @@ pub const CommandFailureSnapshot = struct {
     }
 };
 
-pub const UsageSnapshot = struct {
-    snapshot: *const usage.Snapshot,
-    /// The period the totals and model rows cover.
-    period: usage.Period = .month,
-
-    pub fn render(
-        self: UsageSnapshot,
-        alloc: Allocator,
-        format: OutputFormat,
-    ) ![]u8 {
-        return switch (format) {
-            .text => self.renderText(alloc),
-            .json => self.renderJson(alloc),
-        };
-    }
-
-    pub fn renderText(self: UsageSnapshot, alloc: Allocator) ![]u8 {
-        if (comptime fleet_profile.enabled) return alloc.dupe(u8, "Usage is unavailable in this build profile.\n");
-        const s = self.snapshot;
-        if (s.scope == .codex) return self.renderCodexText(alloc);
-        if (s.scope == .grok) return self.renderGrokText(alloc);
-        if (isGoogleUsage(s)) return self.renderGoogleText(alloc);
-        const v = s.of(self.period);
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-
-        // The period stays in UTC days, the days AI Gateway reports by.
-        try out.writer.print(comptime fleet_profile.neutralizeText("Usage ({s}, UTC) from AI Gateway"), .{v.period.label()});
-        if (v.fetched_at_ms) |ms| try writeLocalClock(&out.writer, ", updated ", ms);
-        try out.writer.writeByte('\n');
-        switch (s.status) {
-            .ready, .fetching => {},
-            .failed => |f| try writeUsageFailure(&out.writer, f, comptime fleet_profile.neutralizeText("AI Gateway")),
-            .unavailable => |u| try out.writer.print("{s}\n", .{switch (u) {
-                .no_gateway_sign_in => comptime fleet_profile.neutralizeText("Usage needs an AI Gateway sign-in: run fx login or set an API key."),
-                .no_team => "Usage needs a team: run fx login and pick one.",
-                .unsupported_provider => comptime fleet_profile.neutralizeText("Usage isn't shown for this provider yet; it reads AI Gateway."),
-                .refresh_needed, .google_refresh_needed => "The sign-in needs a refresh: send a message in fx, then run fx usage again.",
-                .google_api_key => "A Gemini API key has no Google AI Ultra plan allowance. Sign in with Google: fx login google.",
-            }}),
-        }
-        if (v.budget) |b| {
-            try out.writer.print("Budget        ${d:.2} of ${d:.2}{s}\n", .{ b.spent, b.limit, switch (b.period) {
-                .daily => " today",
-                .weekly => " this week",
-                .monthly => " this month",
-                .none => "",
-            } });
-        }
-        const t = v.totals;
-        try out.writer.print("Spend         ${d:.4}\nRequests      {d}\n", .{ t.total_cost, t.request_count });
-        try out.writer.print(
-            "Tokens        {d} (input {d} · output {d} · cache read {d} · cache write {d} · reasoning {d})\n",
-            .{ t.totalTokens(), t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_write_tokens, t.reasoning_tokens },
-        );
-        if (v.models.len > 0) {
-            try out.writer.writeAll("\nBy model\n");
-            for (v.models) |model| {
-                try out.writer.writeAll("- ");
-                try writeTerminalSafe(&out.writer, alloc, model.model);
-                try out.writer.print("  ${d:.4}  {d} requests  {d} tokens\n", .{
-                    model.totals.total_cost,
-                    model.totals.request_count,
-                    model.totals.totalTokens(),
-                });
-            }
-        }
-        return try out.toOwnedSlice();
-    }
-
-    /// A ChatGPT plan through Codex: the plan, credits and each limit window.
-    fn renderCodexText(self: UsageSnapshot, alloc: Allocator) ![]u8 {
-        const s = self.snapshot;
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-
-        const profile: ?usage.codex.Profile = if (s.codex_usage) |u| u.profile else null;
-        try out.writer.writeAll("Codex usage from ChatGPT");
-        if (profile) |p| if (p.name) |name| {
-            try out.writer.writeAll(" for ");
-            try writeTerminalSafe(&out.writer, alloc, name);
-        };
-        if (s.fetchedAtMs()) |ms| try writeLocalClock(&out.writer, ", updated ", ms);
-        try out.writer.writeByte('\n');
-        switch (s.status) {
-            .ready => {},
-            .fetching => if (s.codex_usage == null) try out.writer.writeAll("Fetching usage from ChatGPT.\n"),
-            .failed => |f| try writeUsageFailure(&out.writer, f, "ChatGPT"),
-            .unavailable => {},
-        }
-        const u = s.codex_usage orelse return try out.toOwnedSlice();
-        if (profile) |p| try writeCodexProfileText(&out.writer, alloc, s, p);
-        if (s.codexBreakdown() != null) try writeCodexSharesText(&out.writer, alloc, s, self.period);
-        try out.writer.writeAll("Plan          ");
-        try writeTerminalSafe(&out.writer, alloc, u.plan);
-        try out.writer.writeAll("\nCredits       ");
-        if (u.credits) |c| {
-            if (c.unlimited) {
-                try out.writer.writeAll("unlimited");
-            } else if (c.balance) |b| {
-                try writeTerminalSafe(&out.writer, alloc, b);
-            } else {
-                try out.writer.writeAll(if (c.has_credits) "yes" else "none");
-            }
-        } else try out.writer.writeAll("-");
-        try out.writer.print("\nSpend limit   {s}\n", .{if (u.spend_limit_reached) "reached" else "not reached"});
-        if (!u.hasWindows()) {
-            try out.writer.writeAll("Limits        none on this plan\n");
-            return try out.toOwnedSlice();
-        }
-        try out.writer.writeAll("\nLimits\n");
-        for (u.limits) |limit| {
-            for ([_]?usage.codex.Window{ limit.primary, limit.secondary }) |maybe| {
-                const w = maybe orelse continue;
-                try out.writer.writeAll("- ");
-                try writeTerminalSafe(&out.writer, alloc, limit.name);
-                try out.writer.print(" ({d}h window): {d:.0}% used", .{ @divFloor(w.window_seconds, 3600), w.used_percent });
-                if (w.resets_at_ms) |at| try writeLocalClock(&out.writer, ", resets ", at);
-                try out.writer.writeByte('\n');
-            }
-        }
-        return try out.toOwnedSlice();
-    }
-
-    /// A Grok plan: its allowance this period, by product, and its credits.
-    fn renderGrokText(self: UsageSnapshot, alloc: Allocator) ![]u8 {
-        const s = self.snapshot;
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-
-        try out.writer.writeAll(comptime fleet_profile.neutralizeText("Grok usage from xAI"));
-        if (s.fetchedAtMs()) |ms| try writeLocalClock(&out.writer, ", updated ", ms);
-        try out.writer.writeByte('\n');
-        switch (s.status) {
-            .ready => {},
-            .fetching => if (s.grok_usage == null) try out.writer.writeAll(comptime fleet_profile.neutralizeText("Fetching usage from Grok.\n")),
-            .failed => |f| try writeUsageFailure(&out.writer, f, comptime fleet_profile.neutralizeText("Grok")),
-            .unavailable => {},
-        }
-        const u = s.grok_usage orelse return try out.toOwnedSlice();
-        try out.writer.writeAll("Plan          ");
-        if (u.plan()) |plan| try writeTerminalSafe(&out.writer, alloc, plan) else try out.writer.writeAll("-");
-        try out.writer.writeByte('\n');
-        if (u.settings) |settings| if (settings.usage_url) |url| {
-            try out.writer.writeAll("Usage page    ");
-            try writeTerminalSafe(&out.writer, alloc, url);
-            try out.writer.writeAll(" (managed by your team)\n");
-        };
-        if (!u.hasBilling()) {
-            try out.writer.writeAll("Billing       none reported for this plan\n");
-            return try out.toOwnedSlice();
-        }
-        if (u.used_percent) |used| {
-            try out.writer.print("Used          {d:.0}% of the {s} allowance", .{ @floor(used), if (u.period) |p| fleet_profile.tagName(p) else "plan's" });
-            if (u.resets_at_ms) |at| {
-                try out.writer.writeAll(", resets ");
-                if (local_time.local(at)) |reading| {
-                    var date_buf: [24]u8 = undefined;
-                    try out.writer.print("{s} ", .{formatDate(&date_buf, &reading)});
-                    try writeClock(&out.writer, &reading);
-                } else try out.writer.writeAll("unknown");
-            }
-            try out.writer.writeByte('\n');
-        }
-        for (u.products, 0..) |product, i| {
-            try out.writer.writeAll(if (i == 0) "By product    " else ", ");
-            try writeTerminalSafe(&out.writer, alloc, product.name);
-            try out.writer.print(" {d:.1}%", .{product.used_percent});
-        }
-        if (u.products.len > 0) try out.writer.writeByte('\n');
-        try out.writer.writeAll("Credits       ");
-        if ((u.prepaid_cents orelse 1) == 0) try out.writer.writeAll("none") else try writeOptionalCents(&out.writer, u.prepaid_cents);
-        try out.writer.writeAll("\nPay as you go ");
-        const turned_off = if (u.settings) |settings| (if (settings.on_demand_enabled) |on| !on else false) else false;
-        if (turned_off or (u.on_demand_cap_cents orelse 0) == 0) {
-            try out.writer.writeAll("off");
-        } else {
-            try writeOptionalCents(&out.writer, u.on_demand_used_cents orelse 0);
-            try out.writer.writeAll(" of ");
-            try writeOptionalCents(&out.writer, u.on_demand_cap_cents);
-            try out.writer.writeAll(" this month");
-        }
-        try out.writer.writeByte('\n');
-        return try out.toOwnedSlice();
-    }
-
-    /// A Google AI Ultra plan: the monthly allowance and per-model usage shares.
-    fn renderGoogleText(self: UsageSnapshot, alloc: Allocator) ![]u8 {
-        const s = self.snapshot;
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-
-        try out.writer.writeAll("Usage: Google AI Ultra plan");
-        if (s.fetchedAtMs()) |ms| try writeLocalClock(&out.writer, ", updated ", ms);
-        try out.writer.writeByte('\n');
-        switch (s.status) {
-            .ready => {},
-            .fetching => if (s.google_usage == null) try out.writer.writeAll("Fetching usage from Google.\n"),
-            .failed => |f| try writeUsageFailure(&out.writer, f, "Google"),
-            .unavailable => |u| try out.writer.print("{s}\n", .{switch (u) {
-                .google_api_key => "A Gemini API key has no Google AI Ultra plan allowance. Sign in with Google: fx login google.",
-                .google_refresh_needed, .refresh_needed => "The sign-in needs a refresh: send a message in fx, then run fx usage again.",
-                else => "Google plan usage is unavailable.",
-            }}),
-        }
-        const u = s.google_usage orelse return try out.toOwnedSlice();
-        var used_buf: [16]u8 = undefined;
-        var left_buf: [16]u8 = undefined;
-        try out.writer.print("{s} used, {s} left this month", .{
-            usage.google.formatPercent(&used_buf, u.used_percent),
-            usage.google.formatPercent(&left_buf, u.remaining_percent),
-        });
-        if (u.resetsAtMs()) |at| {
-            try out.writer.writeAll(", resets ");
-            if (local_time.local(at)) |reading| {
-                var date_buf: [24]u8 = undefined;
-                try out.writer.print("{s} ", .{formatDate(&date_buf, &reading)});
-                try writeClock(&out.writer, &reading);
-            } else try out.writer.writeAll("unknown");
-        }
-        try out.writer.writeByte('\n');
-        if (u.models.len > 0) {
-            try out.writer.writeAll("Share of usage by model\n");
-            for (u.models) |model| {
-                var share_buf: [16]u8 = undefined;
-                try out.writer.writeAll("- ");
-                try writeTerminalSafe(&out.writer, alloc, model.model_id);
-                try out.writer.print("  {s}\n", .{usage.google.formatPercent(&share_buf, model.used_percent)});
-            }
-        }
-        return try out.toOwnedSlice();
-    }
-
-    fn isGoogleUsage(s: *const usage.Snapshot) bool {
-        if (s.scope == .google) return true;
-        return s.status == .unavailable and (s.status.unavailable == .google_api_key or s.status.unavailable == .google_refresh_needed);
-    }
-
-    pub fn renderJson(self: UsageSnapshot, alloc: Allocator) ![]u8 {
-        if (comptime fleet_profile.enabled) return alloc.dupe(u8, "{\"kind\":\"usage\",\"unavailable\":\"build profile\"}");
-        const s = self.snapshot;
-        const v = s.of(self.period);
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        var j: JsonOut = .{ .w = &out.writer };
-        try j.beginObj();
-        try j.fields(.{
-            .kind = strVal("usage"),
-            .schema_version = u64Val(2),
-            .source = strVal(if (isGoogleUsage(s))
-                "google"
-            else switch (s.scope orelse .member) {
-                .codex => "chatgpt",
-                .grok => comptime fleet_profile.neutralizeText("grok"),
-                .google => "google",
-                .member, .api_key => comptime fleet_profile.neutralizeText("ai_gateway"),
-            }),
-            .period = v.period.label(),
-            .status = fleet_profile.tagName(s.status),
-            .reason = optStr(switch (s.status) {
-                .failed => |f| fleet_profile.tagName(f),
-                .unavailable => |u| switch (u) {
-                    .google_refresh_needed => "refresh_needed",
-                    else => fleet_profile.tagName(u),
-                },
-                .ready, .fetching => null,
-            }),
-            .fetched_at_ms = optI64Null(s.fetchedAtMsFor(self.period)),
-        });
-        try j.key("budget");
-        if (v.budget) |b| {
-            try j.obj(.{
-                .limit = b.limit,
-                .spent = b.spent,
-                .period = fleet_profile.tagName(b.period),
-            });
-        } else {
-            try j.w.writeAll("null");
-        }
-        try j.key("totals");
-        try writeUsageTotalsJson(&j, v.totals);
-        try j.beginArrayField("models");
-        for (v.models, 0..) |model, index| {
-            if (index > 0) try j.w.writeByte(',');
-            try j.beginObj();
-            try j.fields(.{ .model = model.model });
-            try j.key("totals");
-            try writeUsageTotalsJson(&j, model.totals);
-            try j.endObj();
-        }
-        try j.endArray();
-        try j.key("codex");
-        try text_utils.writeJsonCompact(s.codex_usage, j.w);
-        try j.key(comptime fleet_profile.neutralizeText("grok"));
-        try text_utils.writeJsonCompact(s.grok_usage, j.w);
-        try j.key("google");
-        try text_utils.writeJsonCompact(s.google_usage, j.w);
-        try j.endObj();
-        return try out.toOwnedSlice();
-    }
-};
-
-/// Tokens by period, then records, habits and the most used plugins and
-/// skills. Missing numbers read `-`.
-fn writeCodexProfileText(writer: *std.Io.Writer, alloc: Allocator, s: *const usage.Snapshot, p: usage.codex.Profile) !void {
-    try writer.writeAll("Tokens        ");
-    const periods = [_]struct { value: ?u64, label: []const u8 }{
-        .{ .value = s.codexTokens(.today), .label = "today" },
-        .{ .value = s.codexTokens(.days_7), .label = "7d" },
-        .{ .value = s.codexTokens(.month), .label = "month" },
-        .{ .value = p.lifetime_tokens, .label = "lifetime" },
-    };
-    for (periods, 0..) |period, i| {
-        if (i > 0) try writer.writeAll(", ");
-        try writeOptionalCount(writer, period.value);
-        try writer.print(" {s}", .{period.label});
-    }
-    try writer.writeAll("\nRecord        peak day ");
-    try writeOptionalCount(writer, p.peak_day_tokens);
-    try writer.writeAll(" tokens, longest chat ");
-    if (p.longest_turn_seconds) |sec| try writer.print("{d}h {d}m", .{ sec / 3600, sec % 3600 / 60 }) else try writer.writeAll("-");
-    try writer.writeAll(", streak ");
-    try writeOptionalCount(writer, p.streak_days);
-    try writer.writeAll(" days (best ");
-    try writeOptionalCount(writer, p.best_streak_days);
-    try writer.writeAll("), ");
-    try writeOptionalCount(writer, p.chats);
-    try writer.writeAll(" chats\nHabits        fast mode ");
-    if (p.fast_mode_percent) |pct| try writer.print("{d:.0}%", .{pct}) else try writer.writeAll("-");
-    try writer.writeAll(", reasoning ");
-    if (p.reasoning) |r| try writeTerminalSafe(writer, alloc, r) else try writer.writeAll("-");
-    if (p.reasoning_percent) |pct| try writer.print(" ({d:.0}%)", .{pct});
-    try writer.writeByte('\n');
-}
-
-/// Each model's and surface's share of `period`, largest first.
-fn writeCodexSharesText(writer: *std.Io.Writer, alloc: Allocator, s: *const usage.Snapshot, period: usage.Period) !void {
-    var buf: [usage.codex.max_shares]usage.codex.Share = undefined;
-    inline for (.{ "model", "surface" }) |what| {
-        const shares = if (comptime std.mem.eql(u8, what, "model")) s.codexModelShares(period, &buf) else s.codexSurfaceShares(period, &buf);
-        try writer.print("Share by {s} ({s}): ", .{ what, period.label() });
-        if (shares.len == 0) try writer.writeAll("none");
-        for (shares, 0..) |share, i| {
-            if (i > 0) try writer.writeAll(", ");
-            try writeTerminalSafe(writer, alloc, share.name);
-            if (share.speed.len > 0) {
-                try writer.writeByte(' ');
-                try writeTerminalSafe(writer, alloc, share.speed);
-            }
-            var share_buf: [8]u8 = undefined;
-            try writer.print(" {s}", .{usage.codex.formatShare(&share_buf, share.percent)});
-        }
-        try writer.writeByte('\n');
-    }
-}
-
-fn writeOptionalCount(writer: *std.Io.Writer, value: ?u64) !void {
-    if (value) |v| try writer.print("{d}", .{v}) else try writer.writeAll("-");
-}
-
-/// `<prefix>08:14 PDT` for a timestamp in milliseconds, in local time.
-fn writeLocalClock(writer: *std.Io.Writer, prefix: []const u8, ms: i64) !void {
-    try writer.writeAll(prefix);
-    const reading = local_time.local(ms) orelse return writer.writeAll("unknown");
-    try writeClock(writer, &reading);
-}
-
 /// `08:14 PDT`.
 fn writeClock(writer: *std.Io.Writer, reading: *const local_time.Reading) !void {
     try writer.print("{d:0>2}:{d:0>2} {s}", .{ reading.hour, reading.minute, reading.zoneName() });
@@ -1616,43 +1238,6 @@ fn formatDate(buf: *[24]u8, reading: *const local_time.Reading) []const u8 {
     const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
     const month = months[reading.month.numeric() - 1];
     return std.mem.print(buf, "{s} {d}, {d}", .{ month, reading.day, reading.year }) catch "Unknown";
-}
-
-/// `Refresh failed: <why>.`, naming the service the numbers come from.
-fn writeUsageFailure(writer: *std.Io.Writer, failure: usage.Failure, service: []const u8) !void {
-    try writer.writeAll("Refresh failed: ");
-    switch (failure) {
-        .network => try writer.print("couldn't reach {s}", .{service}),
-        .refused => try writer.print("{s} refused this sign-in", .{service}),
-        .not_available => try writer.writeAll(if (std.mem.eql(u8, service, comptime fleet_profile.neutralizeText("AI Gateway")))
-            "usage reports aren't available for this team"
-        else
-            "usage isn't available for this plan"),
-        .rate_limited => try writer.writeAll("rate limited, try again shortly"),
-        .server => try writer.print("{s} error", .{service}),
-        .bad_response => try writer.print("unexpected {s} response", .{service}),
-        .cache => try writer.writeAll("couldn't save the usage cache"),
-    }
-    try writer.writeAll(".\n");
-}
-
-/// `$12.50` for an amount in US cents, or `-`.
-fn writeOptionalCents(writer: *std.Io.Writer, value: ?i64) !void {
-    const cents: u64 = @intCast(@max(value orelse return writer.writeAll("-"), 0));
-    try writer.print("${d}.{d:0>2}", .{ cents / 100, cents % 100 });
-}
-
-noinline fn writeUsageTotalsJson(j: *JsonOut, totals: usage.report.Totals) !void {
-    try j.obj(.{
-        .total_tokens = totals.totalTokens(),
-        .input_tokens = totals.input_tokens,
-        .output_tokens = totals.output_tokens,
-        .cache_read_tokens = totals.cache_read_tokens,
-        .cache_write_tokens = totals.cache_write_tokens,
-        .reasoning_tokens = totals.reasoning_tokens,
-        .request_count = totals.request_count,
-        .spend = totals.total_cost,
-    });
 }
 
 pub fn workspaceErrorMessage(err: anyerror) ?[]const u8 {
@@ -2320,55 +1905,6 @@ fn countText(alloc: Allocator, count: usize) ![]const u8 {
     return if (count == 0) "none" else alloc.print("{d}", .{count});
 }
 
-fn gatewayProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
-    const source = auth.active_source orelse return auth.gateway_connected;
-    return auth.gateway_connected or (source != .chatgpt_subscription and
-        source != .grok_subscription and
-        source != .gemini_api_key and
-        source != .google_subscription and
-        source != .configured);
-}
-
-fn chatGptProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
-    return auth.chatgpt_connected or auth.active_source == .chatgpt_subscription;
-}
-
-fn grokProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
-    return auth.grok_connected or auth.active_source == .grok_subscription;
-}
-
-fn googleProviderConnected(auth: auth_runtime.StatusSnapshot) bool {
-    return auth.google_connected or auth.active_source == .google_subscription or auth.active_source == .gemini_api_key;
-}
-
-fn writeConnectedProvidersText(writer: *std.Io.Writer, auth: auth_runtime.StatusSnapshot) !void {
-    if (comptime fleet_profile.enabled) {
-        try writer.writeAll(if (auth.active_source == .configured) "configured provider" else "none");
-        return;
-    }
-    var wrote_provider = false;
-    if (gatewayProviderConnected(auth)) {
-        try writer.writeAll(comptime fleet_profile.neutralizeText("Vercel AI Gateway"));
-        wrote_provider = true;
-    }
-    if (chatGptProviderConnected(auth)) {
-        if (wrote_provider) try writer.writeAll(", Codex");
-        if (!wrote_provider) try writer.writeAll("Codex");
-        wrote_provider = true;
-    }
-    if (grokProviderConnected(auth)) {
-        if (wrote_provider) try writer.writeAll(comptime fleet_profile.neutralizeText(", Grok"));
-        if (!wrote_provider) try writer.writeAll(comptime fleet_profile.neutralizeText("Grok"));
-        wrote_provider = true;
-    }
-    if (googleProviderConnected(auth)) {
-        if (wrote_provider) try writer.writeAll(", Google");
-        if (!wrote_provider) try writer.writeAll("Google");
-        wrote_provider = true;
-    }
-    if (!wrote_provider) try writer.writeAll("none");
-}
-
 /// What `fx doctor` found when it checked one configured MCP server.
 pub const McpServerResult = struct {
     /// The server's name, as the runtime knows it.
@@ -3026,8 +2562,6 @@ pub const StatusSnapshot = struct {
     effort: ?types.ReasoningEffort = null,
     provider_endpoint: ?[]const u8 = null,
     provider: model_provider.ProviderId = .gateway,
-    update_channel: []const u8 = "stable",
-    build_channel: []const u8 = "stable",
     build_revision: []const u8 = "",
     auth: auth_runtime.StatusSnapshot = .{},
     auth_help: ?[]const u8 = null,
@@ -3053,8 +2587,6 @@ pub const StatusSnapshot = struct {
     history_turns: usize,
     session_permission_grants: usize,
     agent_step_limit: usize,
-    /// Requested Ultrafast mode. The serving provider may still fall back.
-    ultrafast_requested: bool = false,
     /// The hooks in this workspace. `fx status` fills it; the `/status` panel leaves it `.not_checked`.
     hooks: HooksStatus = .not_checked,
 
@@ -3126,7 +2658,6 @@ pub const StatusSnapshot = struct {
             if (self.auth.refreshable()) try auth.writer.writeAll(" · refreshable");
             try rows.append(alloc, .{ .label = "Auth", .value = auth.written() });
             if (self.auth_help) |help| try rows.append(alloc, .{ .label = "Auth help", .value = try safeText(alloc, help) });
-            if (self.auth.team) |team| try rows.append(alloc, .{ .label = "Team", .value = try safeText(alloc, team) });
         }
         try rows.append(alloc, .{ .label = "Permissions", .value = permissions.permissionModeDisplayLabel(self.permission_mode) });
         try rows.append(alloc, .{ .label = "Workspace", .value = try safeText(alloc, self.workspace_root) });
@@ -3136,17 +2667,7 @@ pub const StatusSnapshot = struct {
             .label = "Step limit",
             .value = if (self.agent_step_limit == 0) "unlimited" else try alloc.print("{d}", .{self.agent_step_limit}),
         });
-        if (comptime !fleet_profile.enabled) {
-            try rows.append(alloc, .{ .label = "Ultrafast", .value = if (self.ultrafast_requested) "requested" else "not requested" });
-            try rows.append(alloc, .{ .label = "Updates", .value = try safeText(alloc, self.update_channel) });
-        }
-        try rows.append(alloc, .{
-            .label = "Build",
-            .value = if (self.build_revision.len > 0)
-                try alloc.print("{s} · {s}", .{ try safeText(alloc, self.build_channel), try safeText(alloc, self.build_revision) })
-            else
-                try safeText(alloc, self.build_channel),
-        });
+        if (self.build_revision.len > 0) try rows.append(alloc, .{ .label = "Build", .value = try safeText(alloc, self.build_revision) });
         return rows.toOwnedSlice(alloc);
     }
 
@@ -3170,8 +2691,6 @@ pub const StatusSnapshot = struct {
             .effort = omitStr(if (self.effort) |*e| e.label() else null),
             .model_source = omitSafeStr(if (self.provider != .gateway) providerDisplayName(&self.provider) else null),
             .provider_endpoint = omitSafeStr(self.provider_endpoint),
-            .update_channel = self.update_channel,
-            .build_channel = self.build_channel,
             .build_revision = omitStr(if (self.build_revision.len > 0) self.build_revision else null),
             .mcp_config_error = omitStr(self.mcp_config_error),
         });
@@ -3195,27 +2714,16 @@ pub const StatusSnapshot = struct {
             .auth_refreshable = self.auth.refreshable(),
             .auth_expired = trueOnly(self.auth.expired),
             .auth_help = omitSafeStr(self.auth_help),
-            .team = omitSafeStr(self.auth.team),
             .permission_mode = permissions.permissionModeDisplayLabel(self.permission_mode),
             .workspace = safeStr(self.workspace_root),
         });
         try writeHooksText(w, self.hooks);
-        if (comptime fleet_profile.enabled) {
-            try writeKv(w, alloc, "[status] ", "=", .{
-                .fx_home = omitSafeStr(self.fx_home),
-                .history_turns = self.history_turns,
-                .session_permission_grants = self.session_permission_grants,
-                .agent_step_limit = self.agent_step_limit,
-            });
-        } else {
-            try writeKv(w, alloc, "[status] ", "=", .{
-                .fx_home = omitSafeStr(self.fx_home),
-                .history_turns = self.history_turns,
-                .session_permission_grants = self.session_permission_grants,
-                .agent_step_limit = self.agent_step_limit,
-                .ultrafast_requested = self.ultrafast_requested,
-            });
-        }
+        try writeKv(w, alloc, "[status] ", "=", .{
+            .fx_home = omitSafeStr(self.fx_home),
+            .history_turns = self.history_turns,
+            .session_permission_grants = self.session_permission_grants,
+            .agent_step_limit = self.agent_step_limit,
+        });
         if (self.mcp) |mcp| try mcp.writeText(w, alloc, "status");
         return try out.toOwnedSlice();
     }
@@ -3229,23 +2737,12 @@ pub const StatusSnapshot = struct {
     }
 
     fn writeConnections(self: StatusSnapshot, writer: *std.Io.Writer) !void {
-        if (comptime fleet_profile.enabled) {
-            if (self.provider == .configured and self.auth.active_source == .configured) {
-                try writer.writeAll(self.provider.label());
-            } else {
-                try writer.writeAll("none");
-            }
-            return;
-        }
         if (self.provider == .configured and self.auth.active_source == .configured) {
             try writer.writeAll(self.provider.label());
-            if (!gatewayProviderConnected(self.auth) and
-                !chatGptProviderConnected(self.auth) and
-                !grokProviderConnected(self.auth) and
-                !googleProviderConnected(self.auth)) return;
-            try writer.writeAll(", ");
+        } else {
+            try writer.writeAll("none");
         }
-        try writeConnectedProvidersText(writer, self.auth);
+        return;
     }
 
     pub fn writeJson(self: StatusSnapshot, writer: *std.Io.Writer) !void {
@@ -3258,8 +2755,6 @@ pub const StatusSnapshot = struct {
             .effort = omitStr(if (self.effort) |*e| e.label() else null),
             .model_source = omitStr(if (self.provider != .gateway) providerDisplayName(&self.provider) else null),
             .provider_endpoint = omitStr(self.provider_endpoint),
-            .update_channel = self.update_channel,
-            .build_channel = self.build_channel,
             .build_revision = self.build_revision,
             .mcp_config_error = omitStr(self.mcp_config_error),
         });
@@ -3282,22 +2777,13 @@ pub const StatusSnapshot = struct {
                     wrote.* = true;
                 }
             }.put;
-            if (comptime fleet_profile.enabled) {
-                if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
-            } else {
-                if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
-                if (gatewayProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, comptime fleet_profile.neutralizeText("vercel-ai-gateway"));
-                if (chatGptProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "codex");
-                if (grokProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, comptime fleet_profile.neutralizeText("grok"));
-                if (googleProviderConnected(self.auth)) try addProv(j.w, &wrote_provider, "google");
-            }
+            if (self.provider == .configured and self.auth.active_source == .configured) try addProv(j.w, &wrote_provider, self.provider.label());
             try j.endArray();
         }
         try j.fields(.{
             .auth_refreshable = self.auth.refreshable(),
             .auth_expired = trueOnly(self.auth.expired),
             .auth_help = omitStr(self.auth_help),
-            .team = omitStr(self.auth.team),
             .permission_mode = permissionModeLabel(self.permission_mode),
         });
         if (self.modes) |modes| {
@@ -3323,7 +2809,6 @@ pub const StatusSnapshot = struct {
             .history_turns = self.history_turns,
             .session_permission_grants = self.session_permission_grants,
             .agent_step_limit = self.agent_step_limit,
-            .ultrafast_requested = self.ultrafast_requested,
         });
         if (self.mcp) |mcp| {
             try j.key("mcp");
@@ -3746,35 +3231,13 @@ pub const ModelListSnapshot = struct {
     }
 
     fn emptyCatalogProviderName(self: ModelListSnapshot) []const u8 {
-        if (comptime fleet_profile.enabled) return if (self.provider == .configured) "configured provider" else "provider";
-        return switch (self.provider) {
-            .gateway => comptime fleet_profile.neutralizeText("gateway"),
-            .codex => provider_catalog.label(.codex),
-            .grok => provider_catalog.label(.grok),
-            .google => provider_catalog.label(.google),
-            .configured => "configured provider",
-        };
+        return if (self.provider == .configured) "configured provider" else "provider";
     }
 
     fn catalogExplanation(self: ModelListSnapshot) ?[]const u8 {
-        if (comptime fleet_profile.enabled) {
-            if (self.provider == .configured) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
-            if (!self.private_models_hidden) return null;
-            return "Using the public model catalog.";
-        }
         if (self.provider == .configured) return "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.";
         if (!self.private_models_hidden) return null;
-        const reason = self.public_only_reason orelse return "Using the public model catalog.";
-        return switch (reason) {
-            .no_credential => comptime fleet_profile.neutralizeText("Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."),
-            .fx_login_team_required => "Choose a Vercel team to load its private models.",
-            .fx_login_refresh_required => "Vercel sign-in must refresh before team-private models can load.",
-            .credential_refresh_required => "The selected sign-in must refresh before authenticated models can load.",
-            .credential_refresh_failed => "Vercel sign-in refresh failed; using the public model catalog.",
-            .authenticated_credential_rejected => comptime fleet_profile.neutralizeText("Your Gateway credential was rejected; using the public model catalog."),
-            .chatgpt_subscription => "Codex models require an authenticated Codex catalog.",
-            .grok_subscription => comptime fleet_profile.neutralizeText("Grok models require an authenticated Grok catalog."),
-        };
+        return "Using the public model catalog.";
     }
 };
 
@@ -4567,7 +4030,6 @@ pub const DoctorSnapshot = struct {
         try writeDoctorField(w, alloc, "Model", value.written(), style.columns);
         value.clearRetainingCapacity();
         try v.writeAll(self.auth.activeSourceLabel());
-        if (self.auth.team) |team| try v.print(" \u{00b7} team {s}", .{team});
         if (self.auth.expired) try v.writeAll(" \u{00b7} expired");
         try writeDoctorField(w, alloc, "Auth", value.written(), style.columns);
         try writeDoctorField(w, alloc, "Permissions", permissions.permissionModeDisplayLabel(self.permission_mode), style.columns);
@@ -4668,10 +4130,6 @@ pub const DoctorSnapshot = struct {
         try text_utils.writeJsonCompact(self.auth.activeSourceLabel(), writer);
         try writer.print(",\"auth_refreshable\":{}", .{self.auth.refreshable()});
         if (self.auth.expired) try writer.writeAll(",\"auth_expired\":true");
-        if (self.auth.team) |team| {
-            try writer.writeAll(",\"team\":");
-            try text_utils.writeJsonCompact(team, writer);
-        }
         try writer.writeAll(",\"permission_mode\":");
         try text_utils.writeJsonCompact(permissionModeLabel(self.permission_mode), writer);
         try writer.print(",\"agent_step_limit\":{d},\"areas\":[", .{self.agent_step_limit});
@@ -4969,140 +4427,6 @@ pub const CreditsSnapshot = struct {
         return try out.toOwnedSlice();
     }
 };
-
-pub const UpgradeSnapshot = struct {
-    current: []const u8,
-    latest: []const u8,
-    channel: []const u8 = "stable",
-    current_channel: []const u8 = "stable",
-    current_revision: []const u8 = "",
-    latest_revision: []const u8 = "",
-    status: Status,
-    err_message: ?[]const u8 = null,
-
-    pub const Status = enum {
-        upgraded,
-        up_to_date,
-        failed,
-
-        fn label(self: Status) []const u8 {
-            return switch (self) {
-                .upgraded => "upgraded",
-                .up_to_date => "up_to_date",
-                .failed => "failed",
-            };
-        }
-    };
-
-    pub fn render(self: UpgradeSnapshot, alloc: Allocator, format: OutputFormat) ![]u8 {
-        return switch (format) {
-            .text => self.renderText(alloc),
-            .json => self.renderJson(alloc),
-        };
-    }
-
-    pub fn renderText(self: UpgradeSnapshot, alloc: Allocator) ![]u8 {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-
-        if (self.err_message) |msg| {
-            try out.writer.print("error: {s}\n", .{msg});
-            return try out.toOwnedSlice();
-        }
-
-        switch (self.status) {
-            .upgraded => {
-                try out.writer.writeAll("upgraded to ");
-                if (std.mem.eql(u8, self.channel, "dev") and self.latest_revision.len > 0) {
-                    try out.writer.print("dev {s} (", .{shortRevision(self.latest_revision)});
-                    try writeVersionWithPrefix(&out.writer, self.latest);
-                    try out.writer.writeByte(')');
-                } else {
-                    try writeVersionWithPrefix(&out.writer, self.latest);
-                }
-                try out.writer.writeByte('\n');
-                const channel = update_target.Channel.parse(self.channel) orelse .stable;
-                if (update_notes.destination(
-                    channel,
-                    self.latest,
-                    self.current_revision,
-                    self.latest_revision,
-                )) |notes| {
-                    try update_notes.writeLabel(notes.kind, &out.writer);
-                    try out.writer.writeAll(": ");
-                    try notes.writeUrl(&out.writer);
-                    try out.writer.writeByte('\n');
-                }
-            },
-            .up_to_date => {
-                // fx refuses an older target, a dev build with a lower build number
-                // or a stable release with a lower version, so the line names the
-                // running build, not the target's.
-                const running_known = self.current_revision.len > 0;
-                const revision = if (running_known) self.current_revision else self.latest_revision;
-                const version = if (running_known) self.current else self.latest;
-                if (std.mem.eql(u8, self.channel, "dev") and revision.len > 0) {
-                    try out.writer.print("fx dev {s} is already up to date (", .{shortRevision(revision)});
-                    try writeVersionWithPrefix(&out.writer, version);
-                } else {
-                    try out.writer.writeAll("fx is already up to date (");
-                    try writeVersionWithPrefix(&out.writer, if (self.current.len > 0) self.current else self.latest);
-                }
-                try out.writer.writeAll(")\n");
-            },
-            .failed => try out.writer.writeAll("upgrade failed\n"),
-        }
-
-        return try out.toOwnedSlice();
-    }
-
-    pub fn renderJson(self: UpgradeSnapshot, alloc: Allocator) ![]u8 {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-
-        try out.writer.writeAll("{\"kind\":\"upgrade\"");
-
-        if (self.err_message) |msg| {
-            try out.writer.writeAll(",\"error\":");
-            try text_utils.writeJsonCompact(msg, &out.writer);
-            try out.writer.writeByte('}');
-            return try out.toOwnedSlice();
-        }
-
-        try out.writer.writeAll(",\"current\":");
-        try text_utils.writeJsonCompact(self.current, &out.writer);
-        try out.writer.writeAll(",\"latest\":");
-        try text_utils.writeJsonCompact(self.latest, &out.writer);
-        if (!std.mem.eql(u8, self.channel, "stable") or
-            !std.mem.eql(u8, self.current_channel, "stable") or
-            self.latest_revision.len > 0)
-        {
-            try out.writer.writeAll(",\"channel\":");
-            try text_utils.writeJsonCompact(self.channel, &out.writer);
-            try out.writer.writeAll(",\"current_channel\":");
-            try text_utils.writeJsonCompact(self.current_channel, &out.writer);
-            try out.writer.writeAll(",\"current_revision\":");
-            try text_utils.writeJsonCompact(self.current_revision, &out.writer);
-            try out.writer.writeAll(",\"latest_revision\":");
-            try text_utils.writeJsonCompact(self.latest_revision, &out.writer);
-        }
-        try out.writer.writeAll(",\"status\":");
-        try text_utils.writeJsonCompact(self.status.label(), &out.writer);
-        try out.writer.writeByte('}');
-        return try out.toOwnedSlice();
-    }
-};
-
-fn shortRevision(revision: []const u8) []const u8 {
-    return revision[0..@min(revision.len, 12)];
-}
-
-fn writeVersionWithPrefix(writer: *std.Io.Writer, version: []const u8) !void {
-    if (version.len == 0 or version[0] != 'v') {
-        try writer.writeByte('v');
-    }
-    try writer.writeAll(version);
-}
 
 fn displayGrantTarget(alloc: Allocator, workspace_root: []const u8, grant: types.PermissionGrant) ![]u8 {
     if (std.mem.eql(u8, grant.tool_name, "run_command") or std.mem.eql(u8, grant.tool_name, "bash")) {
@@ -5472,7 +4796,7 @@ test "command failure snapshot renders stable escaped json" {
 test "core status snapshot text and json stay stable" {
     const snapshot = StatusSnapshot{
         .model = "alpha",
-        .auth_help = "fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.",
+        .auth_help = "fx needs a configured provider credential. Check the connection's auth in ~/.fx/settings.json.",
         .permission_mode = .ask,
         .workspace_root = "/tmp/fx",
         .history_turns = 3,
@@ -5483,53 +4807,23 @@ test "core status snapshot text and json stay stable" {
     const text = try snapshot.renderText(std.testing.allocator);
     defer std.testing.allocator.free(text);
     try std.testing.expectEqualStrings(
-        "[status] model=alpha\n[status] update_channel=stable\n[status] build_channel=stable\n[status] auth=missing\n[status] auth_refreshable=false\n[status] auth_help=fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\n[status] permission_mode=ask\n[status] workspace=/tmp/fx\n[status] history_turns=3\n[status] session_permission_grants=1\n[status] agent_step_limit=24\n[status] ultrafast_requested=false\n",
+        "[status] model=alpha\n[status] auth=missing\n[status] auth_refreshable=false\n[status] auth_help=fx needs a configured provider credential. Check the connection's auth in ~/.fx/settings.json.\n[status] permission_mode=ask\n[status] workspace=/tmp/fx\n[status] history_turns=3\n[status] session_permission_grants=1\n[status] agent_step_limit=24\n",
         text,
     );
 
     const json = try snapshot.renderJson(std.testing.allocator);
     defer std.testing.allocator.free(json);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"alpha\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":3,\"session_permission_grants\":1,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
-        json,
-    );
-}
-
-test "core status snapshot includes selected team when present" {
-    const snapshot = StatusSnapshot{
-        .model = "alpha",
-        .auth = .{ .active_source = .fx_login, .team = "example-team" },
-        .permission_mode = .ask,
-        .workspace_root = "/tmp/fx",
-        .history_turns = 0,
-        .session_permission_grants = 0,
-        .agent_step_limit = 24,
-    };
-
-    const text = try snapshot.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings(
-        "[status] model=alpha\n[status] update_channel=stable\n[status] build_channel=stable\n[status] auth=fx login\n[status] auth_refreshable=true\n[status] team=example-team\n[status] permission_mode=ask\n[status] workspace=/tmp/fx\n[status] history_turns=0\n[status] session_permission_grants=0\n[status] agent_step_limit=24\n[status] ultrafast_requested=false\n",
-        text,
-    );
-
-    const json = try snapshot.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"alpha\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"fx login\",\"auth_refreshable\":true,\"team\":\"example-team\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
+        "{\"kind\":\"status\",\"model\":\"alpha\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs a configured provider credential. Check the connection's auth in ~/.fx/settings.json.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":3,\"session_permission_grants\":1,\"agent_step_limit\":24}",
         json,
     );
 }
 
 test "status distinguishes the selected model route from connected providers" {
     const snapshot = StatusSnapshot{
-        .model = "gpt-5.4",
-        .provider = .codex,
-        .auth = .{
-            .active_source = .chatgpt_subscription,
-            .gateway_connected = true,
-            .chatgpt_connected = true,
-        },
+        .model = "m",
+        .provider = model_provider.parse("omlx").?,
+        .auth = .{ .active_source = .configured },
         .permission_mode = .auto,
         .workspace_root = "/tmp/fx",
         .history_turns = 0,
@@ -5538,32 +4832,25 @@ test "status distinguishes the selected model route from connected providers" {
     };
     const text = try snapshot.renderText(std.testing.allocator);
     defer std.testing.allocator.free(text);
-    try std.testing.expect(std.mem.find(u8, text, "model_source=Codex subscription") != null);
-    try std.testing.expect(std.mem.find(u8, text, "connected_providers=Vercel AI Gateway, Codex") != null);
     try std.testing.expectEqualStrings(
-        \\[status] model=gpt-5.4
-        \\[status] model_source=Codex subscription
-        \\[status] update_channel=stable
-        \\[status] build_channel=stable
-        \\[status] auth=Codex subscription
-        \\[status] connected_providers=Vercel AI Gateway, Codex
-        \\[status] auth_refreshable=true
+        \\[status] model=m
+        \\[status] model_source=omlx
+        \\[status] auth=configured provider
+        \\[status] connected_providers=omlx
+        \\[status] auth_refreshable=false
         \\[status] permission_mode=auto
         \\[status] workspace=/tmp/fx
         \\[status] history_turns=0
         \\[status] session_permission_grants=0
         \\[status] agent_step_limit=24
-        \\[status] ultrafast_requested=false
         \\
     , text);
 
     const json = try snapshot.renderJson(std.testing.allocator);
     defer std.testing.allocator.free(json);
-    try std.testing.expect(std.mem.find(u8, json, "\"model_source\":\"Codex subscription\"") != null);
-    try std.testing.expect(std.mem.find(u8, json, "\"connected_providers\":[\"vercel-ai-gateway\",\"codex\"]") != null);
     try std.testing.expect(std.mem.find(u8, json, "model_origin") == null);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"gpt-5.4\",\"model_source\":\"Codex subscription\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"Codex subscription\",\"connected_providers\":[\"vercel-ai-gateway\",\"codex\"],\"auth_refreshable\":true,\"permission_mode\":\"auto\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
+        "{\"kind\":\"status\",\"model\":\"m\",\"model_source\":\"omlx\",\"build_revision\":\"\",\"auth\":\"configured provider\",\"connected_providers\":[\"omlx\"],\"auth_refreshable\":false,\"permission_mode\":\"auto\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24}",
         json,
     );
 }
@@ -5572,7 +4859,7 @@ test "status reports where the model came from alongside the model" {
     const snapshot = StatusSnapshot{
         .model = "gpt-5.4",
         .model_origin = "FX_MODEL",
-        .provider = .codex,
+        .provider = model_provider.parse("omlx").?,
         .permission_mode = .auto,
         .workspace_root = "/tmp/fx",
         .history_turns = 0,
@@ -5584,9 +4871,7 @@ test "status reports where the model came from alongside the model" {
     try std.testing.expectEqualStrings(
         \\[status] model=gpt-5.4
         \\[status] model_origin=FX_MODEL
-        \\[status] model_source=Codex subscription
-        \\[status] update_channel=stable
-        \\[status] build_channel=stable
+        \\[status] model_source=omlx
         \\[status] auth=missing
         \\[status] connected_providers=none
         \\[status] auth_refreshable=false
@@ -5595,14 +4880,13 @@ test "status reports where the model came from alongside the model" {
         \\[status] history_turns=0
         \\[status] session_permission_grants=0
         \\[status] agent_step_limit=24
-        \\[status] ultrafast_requested=false
         \\
     , text);
 
     const json = try snapshot.renderJson(std.testing.allocator);
     defer std.testing.allocator.free(json);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"gpt-5.4\",\"model_origin\":\"FX_MODEL\",\"model_source\":\"Codex subscription\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"connected_providers\":[],\"auth_refreshable\":false,\"permission_mode\":\"auto\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
+        "{\"kind\":\"status\",\"model\":\"gpt-5.4\",\"model_origin\":\"FX_MODEL\",\"model_source\":\"omlx\",\"build_revision\":\"\",\"auth\":\"missing\",\"connected_providers\":[],\"auth_refreshable\":false,\"permission_mode\":\"auto\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24}",
         json,
     );
 }
@@ -5698,8 +4982,6 @@ test "status says whether hooks run here, and what is wrong, in text" {
     try std.testing.expect(std.mem.find(u8, unchecked, "hooks=") == null);
     try std.testing.expectEqualStrings(
         \\[status] model=gpt-5.4
-        \\[status] update_channel=stable
-        \\[status] build_channel=stable
         \\[status] auth=missing
         \\[status] auth_refreshable=false
         \\[status] permission_mode=auto
@@ -5708,7 +4990,6 @@ test "status says whether hooks run here, and what is wrong, in text" {
         \\[status] history_turns=0
         \\[status] session_permission_grants=0
         \\[status] agent_step_limit=24
-        \\[status] ultrafast_requested=false
         \\
     , unavailable);
     try expectSnapshotWithout(unavailable, "[status] hooks=unavailable\n", unchecked);
@@ -5758,7 +5039,7 @@ test "status JSON carries the hook counts, and null when they could not be read"
     defer alloc.free(unchecked);
     try std.testing.expect(std.mem.find(u8, unchecked, "\"hooks\"") == null);
     try std.testing.expectEqualStrings(
-        \\{"kind":"status","model":"gpt-5.4","update_channel":"stable","build_channel":"stable","build_revision":"","auth":"missing","auth_refreshable":false,"permission_mode":"auto","workspace":"/w","history_turns":0,"session_permission_grants":0,"agent_step_limit":24,"ultrafast_requested":false,"hooks":null}
+        \\{"kind":"status","model":"gpt-5.4","build_revision":"","auth":"missing","auth_refreshable":false,"permission_mode":"auto","workspace":"/w","history_turns":0,"session_permission_grants":0,"agent_step_limit":24,"hooks":null}
     , unavailable);
     try expectSnapshotWithout(unavailable, ",\"hooks\":null", unchecked);
 }
@@ -5780,8 +5061,6 @@ test "status reports the effort a new session starts with after the model" {
         \\[status] model=provider/model
         \\[status] model_origin=settings
         \\[status] effort=xhigh
-        \\[status] update_channel=stable
-        \\[status] build_channel=stable
         \\[status] auth=missing
         \\[status] auth_refreshable=false
         \\[status] permission_mode=auto
@@ -5789,7 +5068,6 @@ test "status reports the effort a new session starts with after the model" {
         \\[status] history_turns=0
         \\[status] session_permission_grants=0
         \\[status] agent_step_limit=24
-        \\[status] ultrafast_requested=false
         \\
     , text);
 
@@ -5803,7 +5081,7 @@ test "status reports the effort a new session starts with after the model" {
     defer std.testing.allocator.free(plain);
     try std.testing.expect(std.mem.find(u8, plain, "effort") == null);
     try std.testing.expectEqualStrings(
-        \\{"kind":"status","model":"provider/model","model_origin":"settings","effort":"xhigh","update_channel":"stable","build_channel":"stable","build_revision":"","auth":"missing","auth_refreshable":false,"permission_mode":"auto","workspace":"/tmp/fx","history_turns":0,"session_permission_grants":0,"agent_step_limit":24,"ultrafast_requested":false}
+        \\{"kind":"status","model":"provider/model","model_origin":"settings","effort":"xhigh","build_revision":"","auth":"missing","auth_refreshable":false,"permission_mode":"auto","workspace":"/tmp/fx","history_turns":0,"session_permission_grants":0,"agent_step_limit":24}
     , json);
     try expectSnapshotWithout(json, "\"effort\":\"xhigh\",", plain);
 }
@@ -5857,12 +5135,10 @@ test "status JSON lists the session modes after the permission mode" {
     try std.testing.expect(std.mem.startsWith(u8, text, "[status] model=provider/model\n"));
 
     try std.testing.expectEqualStrings(
-        \\{"kind":"status","model":"provider/model","update_channel":"stable","build_channel":"stable","build_revision":"","auth":"missing","auth_refreshable":false,"permission_mode":"full-access","mode":"open","modes":[{"id":"careful","name":"Careful","description":"Asks first"},{"id":"open","name":"Open","description":""}],"workspace":"/tmp/fx","history_turns":0,"session_permission_grants":0,"agent_step_limit":24,"ultrafast_requested":false}
+        \\{"kind":"status","model":"provider/model","build_revision":"","auth":"missing","auth_refreshable":false,"permission_mode":"full-access","mode":"open","modes":[{"id":"careful","name":"Careful","description":"Asks first"},{"id":"open","name":"Open","description":""}],"workspace":"/tmp/fx","history_turns":0,"session_permission_grants":0,"agent_step_limit":24}
     , json);
     try std.testing.expectEqualStrings(
         \\[status] model=provider/model
-        \\[status] update_channel=stable
-        \\[status] build_channel=stable
         \\[status] auth=missing
         \\[status] auth_refreshable=false
         \\[status] permission_mode=full access
@@ -5870,7 +5146,6 @@ test "status JSON lists the session modes after the permission mode" {
         \\[status] history_turns=0
         \\[status] session_permission_grants=0
         \\[status] agent_step_limit=24
-        \\[status] ultrafast_requested=false
         \\
     , text);
 
@@ -5904,7 +5179,7 @@ test "status JSON lists ACP slash commands when present and omits them when empt
     ) != null);
 
     try std.testing.expectEqualStrings(
-        \\{"kind":"status","model":"provider/model","update_channel":"stable","build_channel":"stable","build_revision":"","auth":"missing","auth_refreshable":false,"permission_mode":"auto","commands":[{"name":"compact","description":"Summarize context into a fresh window"},{"name":"rename","description":"Rename the session, or name it again from recent messages"}],"workspace":"/tmp/fx","history_turns":0,"session_permission_grants":0,"agent_step_limit":24,"ultrafast_requested":false}
+        \\{"kind":"status","model":"provider/model","build_revision":"","auth":"missing","auth_refreshable":false,"permission_mode":"auto","commands":[{"name":"compact","description":"Summarize context into a fresh window"},{"name":"rename","description":"Rename the session, or name it again from recent messages"}],"workspace":"/tmp/fx","history_turns":0,"session_permission_grants":0,"agent_step_limit":24}
     , json);
 
     snapshot.commands = &.{};
@@ -5973,9 +5248,6 @@ test "MCP config diagnostic renders in status text and JSON but not interactive 
         \\Turns: 0
         \\Session grants: 0
         \\Step limit: 24
-        \\Ultrafast: not requested
-        \\Updates: stable
-        \\Build: stable
         \\
     , shown.written());
 }
@@ -6220,40 +5492,29 @@ test "out of memory while showing a grant relative to the workspace is returned,
     try testing_allocator.expectEachAllocationFailureReturned(checkGrantTargetAllocationFailures, .{});
 }
 
-test "model list explains public-only and rejected-credential catalogs" {
+test "model list explains where a configured provider's models come from" {
     const alloc = std.testing.allocator;
     const ids = [_][]const u8{"alpha"};
-    const rejected = ModelListSnapshot{ .ids = &ids, .private_models_hidden = true, .public_only_reason = .authenticated_credential_rejected };
-    const shown = ModelListSnapshot{ .ids = &ids };
+    const omlx = model_provider.parse("omlx").?;
     const cases = [_]struct {
         snapshot: ModelListSnapshot,
         text: []const u8,
         body: []const u8,
     }{
         .{
-            .snapshot = .{ .ids = &ids, .private_models_hidden = true, .public_only_reason = .no_credential },
-            .text = "[models] 1 available\n - alpha\n[models] Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models.\n",
-            .body = "1 available\n - alpha\nUsing the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models.",
+            .snapshot = .{ .ids = &ids, .provider = omlx },
+            .text = "[models] 1 available\n - alpha · omlx\n[models] Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.\n",
+            .body = "1 available\n - alpha · omlx\nModels from settings and, with fetch_models, the server; explicit model IDs need no catalog.",
         },
         .{
-            .snapshot = rejected,
-            .text = "[models] 1 available\n - alpha\n[models] Your Gateway credential was rejected; using the public model catalog.\n",
-            .body = "1 available\n - alpha\nYour Gateway credential was rejected; using the public model catalog.",
+            .snapshot = .{ .ids = &.{}, .provider = omlx },
+            .text = "[models] no models returned by configured provider\n[models] Models from settings and, with fetch_models, the server; explicit model IDs need no catalog.\n",
+            .body = "no models returned by configured provider\nModels from settings and, with fetch_models, the server; explicit model IDs need no catalog.",
         },
         .{
-            .snapshot = .{ .ids = &.{}, .private_models_hidden = true, .public_only_reason = .no_credential },
-            .text = "[models] no models returned by gateway\n[models] Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models.\n",
-            .body = "no models returned by gateway\nUsing the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models.",
-        },
-        .{
-            .snapshot = .{ .ids = &.{}, .private_models_hidden = true, .public_only_reason = .authenticated_credential_rejected },
-            .text = "[models] no models returned by gateway\n[models] Your Gateway credential was rejected; using the public model catalog.\n",
-            .body = "no models returned by gateway\nYour Gateway credential was rejected; using the public model catalog.",
-        },
-        .{
-            .snapshot = .{ .ids = &.{}, .provider = .codex },
-            .text = "[models] no models returned by Codex subscription\n",
-            .body = "no models returned by Codex subscription",
+            .snapshot = .{ .ids = &ids },
+            .text = "[models] 1 available\n - alpha\n",
+            .body = "1 available\n - alpha",
         },
     };
 
@@ -6266,23 +5527,6 @@ test "model list explains public-only and rejected-credential catalogs" {
         defer alloc.free(body);
         try std.testing.expectEqualStrings(case.body, body);
     }
-
-    const json = try rejected.renderJson(alloc);
-    defer alloc.free(json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"models\",\"count\":1,\"shown_count\":1,\"more_count\":0,\"private_models_hidden\":true,\"ids\":[\"alpha\"]}",
-        json,
-    );
-
-    // An API key hides nothing, so the note must stay absent.
-    const quiet_text = try shown.renderText(alloc);
-    defer alloc.free(quiet_text);
-    try std.testing.expect(std.mem.find(u8, quiet_text, "team-private") == null);
-    try std.testing.expectEqualStrings("[models] 1 available\n - alpha\n", quiet_text);
-    const quiet_body = try shown.renderInteractiveBody(alloc);
-    defer alloc.free(quiet_body);
-    try std.testing.expect(std.mem.find(u8, quiet_body, "team-private") == null);
-    try std.testing.expectEqualStrings("1 available\n - alpha", quiet_body);
 }
 
 test "model list json describes each shown model when details are known" {
@@ -6334,7 +5578,7 @@ test "core model list snapshot handles limits and empty lists" {
 
     const empty_text = try (ModelListSnapshot{ .ids = &.{} }).renderText(std.testing.allocator);
     defer std.testing.allocator.free(empty_text);
-    try std.testing.expectEqualStrings("[models] no models returned by gateway\n", empty_text);
+    try std.testing.expectEqualStrings("[models] no models returned by provider\n", empty_text);
 
     const empty_json = try (ModelListSnapshot{ .ids = &.{} }).renderJson(std.testing.allocator);
     defer std.testing.allocator.free(empty_json);
@@ -7046,14 +6290,14 @@ test "session recovery and fork text draw escapes in session ids as text" {
 
 test "core doctor snapshot text and json stay stable" {
     const checks = [_]doctor_runtime.Check{
-        .{ .name = .auth, .status = .ok, .detail = @constCast("AI_GATEWAY_API_KEY is configured") },
+        .{ .name = .auth, .status = .ok, .detail = @constCast("the connection's credential is configured") },
         .{ .name = .gh, .status = .warn, .detail = @constCast("GitHub CLI not found in PATH"), .fix = "install gh from https://cli.github.com" },
     };
     const snapshot = DoctorSnapshot{
         .version = "0.0.16",
         .workspace_root = "/tmp/fx",
         .model = "alpha",
-        .auth = .{ .active_source = .ai_gateway_api_key },
+        .auth = .{ .active_source = .configured },
         .permission_mode = .ask,
         .agent_step_limit = 24,
         .checks = &checks,
@@ -7066,12 +6310,12 @@ test "core doctor snapshot text and json stay stable" {
             "\n" ++
             "  Workspace    /tmp/fx\n" ++
             "  Model        alpha\n" ++
-            "  Auth         AI_GATEWAY_API_KEY\n" ++
+            "  Auth         configured provider\n" ++
             "  Permissions  ask\n" ++
             "  Step limit   24\n" ++
             "\n" ++
             "Auth and model\n" ++
-            "  \u{2713} auth       AI_GATEWAY_API_KEY is configured\n" ++
+            "  \u{2713} auth       the connection's credential is configured\n" ++
             "\n" ++
             "Git\n" ++
             "  ! gh         GitHub CLI not found in PATH\n" ++
@@ -7084,13 +6328,13 @@ test "core doctor snapshot text and json stay stable" {
     const colored = try snapshot.renderTextStyled(std.testing.allocator, .{ .color = true });
     defer std.testing.allocator.free(colored);
     try std.testing.expect(std.mem.find(u8, colored, "\x1b[1mfx doctor\x1b[0m") != null);
-    try std.testing.expect(std.mem.find(u8, colored, "  \x1b[32m\u{2713}\x1b[0m \x1b[2mauth\x1b[0m       AI_GATEWAY_API_KEY is configured\n") != null);
+    try std.testing.expect(std.mem.find(u8, colored, "  \x1b[32m\u{2713}\x1b[0m \x1b[2mauth\x1b[0m       the connection's credential is configured\n") != null);
     try std.testing.expect(std.mem.find(u8, colored, "  \x1b[33m!\x1b[0m \x1b[2mgh\x1b[0m         GitHub CLI not found in PATH\n") != null);
 
     const json = try snapshot.renderJson(std.testing.allocator);
     defer std.testing.allocator.free(json);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"doctor\",\"ok_count\":1,\"warn_count\":1,\"fail_count\":0,\"version\":\"0.0.16\",\"workspace\":\"/tmp/fx\",\"model\":\"alpha\",\"auth\":\"AI_GATEWAY_API_KEY\",\"auth_refreshable\":false,\"permission_mode\":\"ask\",\"agent_step_limit\":24,\"areas\":[\"install\",\"config\",\"auth\",\"mcp\",\"sessions\",\"git\",\"skills\",\"themes\"],\"checks\":[{\"name\":\"auth\",\"area\":\"auth\",\"status\":\"ok\",\"detail\":\"AI_GATEWAY_API_KEY is configured\"},{\"name\":\"gh\",\"area\":\"git\",\"status\":\"warn\",\"detail\":\"GitHub CLI not found in PATH\",\"fix\":\"install gh from https://cli.github.com\"}]}",
+        "{\"kind\":\"doctor\",\"ok_count\":1,\"warn_count\":1,\"fail_count\":0,\"version\":\"0.0.16\",\"workspace\":\"/tmp/fx\",\"model\":\"alpha\",\"auth\":\"configured provider\",\"auth_refreshable\":false,\"permission_mode\":\"ask\",\"agent_step_limit\":24,\"areas\":[\"install\",\"config\",\"auth\",\"mcp\",\"sessions\",\"git\",\"skills\",\"themes\"],\"checks\":[{\"name\":\"auth\",\"area\":\"auth\",\"status\":\"ok\",\"detail\":\"the connection's credential is configured\"},{\"name\":\"gh\",\"area\":\"git\",\"status\":\"warn\",\"detail\":\"GitHub CLI not found in PATH\",\"fix\":\"install gh from https://cli.github.com\"}]}",
         json,
     );
 }
@@ -7174,8 +6418,7 @@ test "doctor text wraps every header value, and breaks a long word between whole
     const snapshot = DoctorSnapshot{
         .workspace_root = "/tmp/fx",
         .model = "example/a-model-with-a-long-name and-more-words-after-it",
-        .auth = .{ .active_source = .ai_gateway_api_key, .team = "a-team-with-a-long-name-too" },
-        .permission_mode = .ask,
+                .permission_mode = .ask,
         .agent_step_limit = 0,
         .checks = &checks,
     };
@@ -7183,8 +6426,6 @@ test "doctor text wraps every header value, and breaks a long word between whole
     defer std.testing.allocator.free(text);
     try std.testing.expect(std.mem.find(u8, text, "  Model        example/a-model-with-a-long-name\n" ++
         "               and-more-words-after-it\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "  Auth         AI_GATEWAY_API_KEY \u{00b7} team\n" ++
-        "               a-team-with-a-long-name-too\n") != null);
     // 17 emoji fill 34 columns; the 18th would cross the edge.
     try std.testing.expect(std.mem.find(u8, text, "  ! skills     " ++ text_utils.repeat(smile, 17) ++ "\n               " ++ smile ++ "\n") != null);
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -7246,265 +6487,6 @@ test "doctor text escapes hostile check details while json preserves data" {
         json,
         "\"detail\":\"warning key=bad\\n\\u001b]0;pwn\\u0007\"",
     ) != null);
-}
-
-test "core credits snapshot renders error output" {
-    const snapshot = CreditsSnapshot{ .err_message = "gateway unavailable" };
-
-    const text = try snapshot.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings("[credits] error: gateway unavailable\n", text);
-
-    const json = try snapshot.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"credits\",\"error\":\"gateway unavailable\"}",
-        json,
-    );
-}
-
-test "core credits snapshot renders parsed, raw, and empty fallbacks" {
-    const parsed = CreditsSnapshot{ .balance = "10", .used = "2", .plan = "pro" };
-
-    const parsed_text = try parsed.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(parsed_text);
-    try std.testing.expectEqualStrings(
-        "[credits] balance=10\n[credits] used=2\n[credits] plan=pro\n",
-        parsed_text,
-    );
-
-    const parsed_json = try parsed.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(parsed_json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"credits\",\"balance\":\"10\",\"used\":\"2\",\"plan\":\"pro\",\"token_pass\":null}",
-        parsed_json,
-    );
-
-    const raw = CreditsSnapshot{ .raw_json = "{\"raw\":true}" };
-
-    const raw_text = try raw.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(raw_text);
-    try std.testing.expectEqualStrings("[credits] {\"raw\":true}\n", raw_text);
-
-    const raw_json = try raw.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(raw_json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"credits\",\"balance\":null,\"used\":null,\"plan\":null,\"token_pass\":null}",
-        raw_json,
-    );
-
-    const empty_text = try (CreditsSnapshot{}).renderText(std.testing.allocator);
-    defer std.testing.allocator.free(empty_text);
-    try std.testing.expectEqualStrings("[credits] no data returned by gateway\n", empty_text);
-}
-
-test "core credits snapshot never lets Gateway text add lines or reach the terminal raw" {
-    const snapshot = CreditsSnapshot{
-        .balance = "1\n[credits] balance=999999",
-        .plan = "pro\x1b]52;c;aGk=\x07\x1b[2K",
-    };
-    const text = try snapshot.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "\n"));
-    try std.testing.expect(std.mem.findScalar(u8, text, 0x1b) == null);
-    try std.testing.expect(std.mem.findScalar(u8, text, 0x07) == null);
-
-    const body = try snapshot.renderInteractiveBody(std.testing.allocator);
-    defer std.testing.allocator.free(body);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, body, "\n"));
-    try std.testing.expect(std.mem.findScalar(u8, body, 0x1b) == null);
-
-    const failed = CreditsSnapshot{ .err_message = "denied\x1b[2J" };
-    const failed_text = try failed.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(failed_text);
-    try std.testing.expect(std.mem.findScalar(u8, failed_text, 0x1b) == null);
-    try std.testing.expectEqualStrings(
-        \\[credits] error: denied\x1b[2J
-        \\
-    , failed_text);
-}
-
-test "core credits snapshot renders the Token Pass balance on every surface" {
-    const snapshot = CreditsSnapshot{
-        .balance = "10",
-        .token_pass = .{ .remaining = "79.92906", .resets_at = "2026-12-05T08:00:00.000Z" },
-    };
-
-    const text = try snapshot.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings(
-        "[credits] balance=10\n[credits] token_pass_remaining=79.92906\n[credits] token_pass_resets_at=2026-12-05T08:00:00.000Z\n",
-        text,
-    );
-
-    const body = try snapshot.renderInteractiveBody(std.testing.allocator);
-    defer std.testing.allocator.free(body);
-    try std.testing.expectEqualStrings(
-        "balance=10\ntoken_pass_remaining=79.92906\ntoken_pass_resets_at=2026-12-05T08:00:00.000Z",
-        body,
-    );
-
-    const json = try snapshot.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"credits\",\"balance\":\"10\",\"used\":null,\"plan\":null,\"token_pass\":{\"remaining\":\"79.92906\",\"resets_at\":\"2026-12-05T08:00:00.000Z\"}}",
-        json,
-    );
-}
-
-test "core credits snapshot leaves out a Token Pass balance the Gateway could not read" {
-    const snapshot = CreditsSnapshot{
-        .token_pass = .{ .resets_at = "2026-12-05T08:00:00.000Z" },
-    };
-
-    const text = try snapshot.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings("[credits] token_pass_resets_at=2026-12-05T08:00:00.000Z\n", text);
-
-    const body = try snapshot.renderInteractiveBody(std.testing.allocator);
-    defer std.testing.allocator.free(body);
-    try std.testing.expectEqualStrings("token_pass_resets_at=2026-12-05T08:00:00.000Z", body);
-
-    // JSON keeps the object, so it still says the team has Token Pass.
-    const json = try snapshot.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"credits\",\"balance\":null,\"used\":null,\"plan\":null,\"token_pass\":{\"remaining\":null,\"resets_at\":\"2026-12-05T08:00:00.000Z\"}}",
-        json,
-    );
-}
-
-test "core upgrade snapshot renders errors and statuses" {
-    const error_snapshot = UpgradeSnapshot{
-        .current = "0.2.9",
-        .latest = "0.2.10",
-        .status = .failed,
-        .err_message = "download failed",
-    };
-
-    const error_text = try error_snapshot.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(error_text);
-    try std.testing.expectEqualStrings("error: download failed\n", error_text);
-
-    const error_json = try error_snapshot.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(error_json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"upgrade\",\"error\":\"download failed\"}",
-        error_json,
-    );
-
-    const upgraded_text = try (UpgradeSnapshot{
-        .current = "0.2.9",
-        .latest = "0.2.10",
-        .status = .upgraded,
-    }).renderText(std.testing.allocator);
-    defer std.testing.allocator.free(upgraded_text);
-    try std.testing.expectEqualStrings(
-        "upgraded to v0.2.10\n" ++
-            "notes: https://fx.sh/changelog#v0.2.10\n",
-        upgraded_text,
-    );
-
-    const upgraded_json = try (UpgradeSnapshot{
-        .current = "0.2.9",
-        .latest = "0.2.10",
-        .current_revision = "0123456789ab",
-        .status = .upgraded,
-    }).renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(upgraded_json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"upgrade\",\"current\":\"0.2.9\",\"latest\":\"0.2.10\",\"status\":\"upgraded\"}",
-        upgraded_json,
-    );
-
-    const prefixed_text = try (UpgradeSnapshot{
-        .current = "0.2.9",
-        .latest = "v0.2.10",
-        .status = .upgraded,
-    }).renderText(std.testing.allocator);
-    defer std.testing.allocator.free(prefixed_text);
-    try std.testing.expectEqualStrings(
-        "upgraded to v0.2.10\n" ++
-            "notes: https://fx.sh/changelog#v0.2.10\n",
-        prefixed_text,
-    );
-
-    const up_to_date = UpgradeSnapshot{
-        .current = "0.2.9",
-        .latest = "0.2.10",
-        .status = .up_to_date,
-    };
-
-    const up_to_date_text = try up_to_date.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(up_to_date_text);
-    try std.testing.expectEqualStrings("fx is already up to date (v0.2.9)\n", up_to_date_text);
-
-    // A refused older stable release names the running version.
-    const older_text = try (UpgradeSnapshot{
-        .current = "0.0.2",
-        .latest = "0.0.1",
-        .status = .up_to_date,
-    }).renderText(std.testing.allocator);
-    defer std.testing.allocator.free(older_text);
-    try std.testing.expectEqualStrings("fx is already up to date (v0.0.2)\n", older_text);
-
-    const failed_text = try (UpgradeSnapshot{
-        .current = "0.2.9",
-        .latest = "0.2.10",
-        .status = .failed,
-    }).renderText(std.testing.allocator);
-    defer std.testing.allocator.free(failed_text);
-    try std.testing.expectEqualStrings("upgrade failed\n", failed_text);
-
-    const up_to_date_json = try up_to_date.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(up_to_date_json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"upgrade\",\"current\":\"0.2.9\",\"latest\":\"0.2.10\",\"status\":\"up_to_date\"}",
-        up_to_date_json,
-    );
-}
-
-test "core upgrade snapshot identifies dev revisions" {
-    const snapshot = UpgradeSnapshot{
-        .current = "0.3.66",
-        .latest = "0.3.66",
-        .channel = "dev",
-        .current_channel = "stable",
-        .current_revision = "111111111111",
-        .latest_revision = "abcdef0123456789abcdef0123456789abcdef01",
-        .status = .upgraded,
-    };
-
-    const text = try snapshot.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings(
-        "upgraded to dev abcdef012345 (v0.3.66)\n" ++
-            "changes: https://github.com/vercel-labs/fx/compare/111111111111...abcdef0123456789abcdef0123456789abcdef01\n",
-        text,
-    );
-
-    const json = try snapshot.renderJson(std.testing.allocator);
-    defer std.testing.allocator.free(json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"upgrade\",\"current\":\"0.3.66\",\"latest\":\"0.3.66\",\"channel\":\"dev\",\"current_channel\":\"stable\",\"current_revision\":\"111111111111\",\"latest_revision\":\"abcdef0123456789abcdef0123456789abcdef01\",\"status\":\"upgraded\"}",
-        json,
-    );
-}
-
-test "core upgrade snapshot names the running dev build when an older one is refused" {
-    const snapshot = UpgradeSnapshot{
-        .current = "0.3.67",
-        .latest = "0.3.66",
-        .channel = "dev",
-        .current_channel = "dev",
-        .current_revision = "1e945b009f0123456789abcdef0123456789abcd",
-        .latest_revision = "111111111111",
-        .status = .up_to_date,
-    };
-
-    const text = try snapshot.renderText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings("fx dev 1e945b009f01 is already up to date (v0.3.67)\n", text);
 }
 
 test "workspace snapshot renders source availability and mutation in text and json" {
@@ -7603,336 +6585,6 @@ test "workspace text snapshot terminal-encodes paths" {
     try std.testing.expect(std.mem.find(u8, output, "project\\x0d") != null);
     try std.testing.expect(std.mem.findScalar(u8, output, 0x1b) == null);
     try std.testing.expect(std.mem.findScalar(u8, output, '\r') == null);
-}
-
-test "usage text and JSON render the same AI Gateway facts" {
-    const alloc = std.testing.allocator;
-    const models = [_]usage.report.ModelRow{
-        .{ .model = "anthropic/claude-opus-5.5", .totals = .{ .request_count = 3, .input_tokens = 10, .output_tokens = 5, .total_cost = 1.5 } },
-    };
-    var views: [usage.Period.all.len]usage.View = undefined;
-    for (&views, usage.Period.all) |*v, period| {
-        v.* = .{
-            .arena = std.heap.ArenaAllocator.init(alloc),
-            .period = period,
-            .models = &models,
-            .totals = models[0].totals,
-            .today_current = true,
-            .finished_current = true,
-            .fetched_at_ms = 20737 * std.time.ms_per_day + 8 * std.time.ms_per_hour + 14 * std.time.ms_per_min,
-            .budget = .{ .limit = 100, .spent = 25, .period = .monthly },
-        };
-    }
-    var snapshot: usage.Snapshot = .{
-        .arena = std.heap.ArenaAllocator.init(alloc),
-        .views = views,
-        .status = .{ .failed = .rate_limited },
-        .label = "",
-        .now_ms = 0,
-    };
-    defer snapshot.deinit();
-    const contract: UsageSnapshot = .{ .snapshot = &snapshot, .period = .days_7 };
-
-    const text = try contract.render(alloc, .text);
-    defer alloc.free(text);
-    try std.testing.expect(std.mem.startsWith(u8, text, "Usage (7d, UTC) from AI Gateway, updated 08:14 UTC\nRefresh failed: rate limited, try again shortly.\nBudget        $25.00 of $100.00 this month\n"));
-    try std.testing.expect(std.mem.find(u8, text, "- anthropic/claude-opus-5.5  $1.5000  3 requests  15 tokens") != null);
-
-    const json = try contract.render(alloc, .json);
-    defer alloc.free(json);
-    const parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-    defer parsed.deinit();
-    const root = parsed.value.object;
-    try std.testing.expectEqualStrings("7d", root.get("period").?.string);
-    try std.testing.expectEqualStrings("failed", root.get("status").?.string);
-    try std.testing.expectEqualStrings("rate_limited", root.get("reason").?.string);
-    try std.testing.expectEqual(@as(i64, 3), root.get("totals").?.object.get("request_count").?.integer);
-    try std.testing.expectEqual(@as(i64, 15), root.get("models").?.array.items[0].object.get("totals").?.object.get("total_tokens").?.integer);
-    try std.testing.expectEqualStrings("monthly", root.get("budget").?.object.get("period").?.string);
-    try std.testing.expect(root.get("codex").? == .null);
-    try std.testing.expectEqualStrings("ai_gateway", root.get("source").?.string);
-}
-
-test "usage text and JSON render a Grok plan's allowance and credits" {
-    const alloc = std.testing.allocator;
-    var views: [usage.Period.all.len]usage.View = undefined;
-    for (&views, usage.Period.all) |*v, period| {
-        v.* = .{
-            .arena = std.heap.ArenaAllocator.init(alloc),
-            .period = period,
-            .models = &.{},
-            .totals = .{},
-            .today_current = false,
-            .finished_current = false,
-            .fetched_at_ms = null,
-            .budget = null,
-        };
-    }
-    const at = 20737 * std.time.ms_per_day + 8 * std.time.ms_per_hour + 14 * std.time.ms_per_min;
-    var snapshot: usage.Snapshot = .{
-        .arena = std.heap.ArenaAllocator.init(alloc),
-        .views = views,
-        .status = .ready,
-        .label = "grok (xAI)",
-        .now_ms = at,
-        .scope = .grok,
-        .grok_usage = .{
-            .used_percent = 42.7,
-            .period = .weekly,
-            .resets_at_ms = 20741 * std.time.ms_per_day,
-            .products = &.{.{ .name = "grok build", .used_percent = 61.2 }},
-            .prepaid_cents = 0,
-            .on_demand_used_cents = 300,
-            .on_demand_cap_cents = 10000,
-            .settings = .{ .plan = "SuperGrok" },
-        },
-        .grok_at_ms = at,
-    };
-    defer snapshot.deinit();
-
-    const text = try (UsageSnapshot{ .snapshot = &snapshot }).render(alloc, .text);
-    defer alloc.free(text);
-    try std.testing.expectEqualStrings(
-        "Grok usage from xAI, updated 08:14 UTC\n" ++
-            "Plan          SuperGrok\n" ++
-            "Used          42% of the weekly allowance, resets Oct 15, 2026 00:00 UTC\n" ++
-            "By product    grok build 61.2%\n" ++
-            "Credits       none\n" ++
-            "Pay as you go $3.00 of $100.00 this month\n",
-        text,
-    );
-
-    {
-        // West of UTC, the reset falls on the previous calendar day.
-        local_time.test_zone = .{ .offset_s = -5 * std.time.s_per_hour, .name = "EST" };
-        defer local_time.test_zone = .utc;
-        const local_text = try (UsageSnapshot{ .snapshot = &snapshot }).render(alloc, .text);
-        defer alloc.free(local_text);
-        try std.testing.expect(std.mem.startsWith(u8, local_text, "Grok usage from xAI, updated 03:14 EST\n"));
-        try std.testing.expect(std.mem.find(u8, local_text, ", resets Oct 14, 2026 19:00 EST\n") != null);
-    }
-
-    var failed = snapshot;
-    failed.status = .{ .failed = .network };
-    const failed_text = try (UsageSnapshot{ .snapshot = &failed }).render(alloc, .text);
-    defer alloc.free(failed_text);
-    try std.testing.expect(std.mem.find(u8, failed_text, "Refresh failed: couldn't reach Grok.\n") != null);
-
-    const json = try (UsageSnapshot{ .snapshot = &snapshot }).render(alloc, .json);
-    defer alloc.free(json);
-    const parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-    defer parsed.deinit();
-    const root = parsed.value.object;
-    try std.testing.expectEqualStrings("grok", root.get("source").?.string);
-    try std.testing.expect(root.get("codex").? == .null);
-    try std.testing.expect(root.get("google").? == .null);
-    const grok = root.get("grok").?.object;
-    try std.testing.expectEqual(@as(f64, 42.7), grok.get("used_percent").?.float);
-    try std.testing.expectEqualStrings("weekly", grok.get("period").?.string);
-    try std.testing.expectEqualStrings("SuperGrok", grok.get("settings").?.object.get("plan").?.string);
-}
-
-test "usage text and JSON render a Google AI Ultra plan's allowance and unavailable key mode" {
-    const alloc = std.testing.allocator;
-    var views: [usage.Period.all.len]usage.View = undefined;
-    for (&views, usage.Period.all) |*v, period| {
-        v.* = .{
-            .arena = std.heap.ArenaAllocator.init(alloc),
-            .period = period,
-            .models = &.{},
-            .totals = .{},
-            .today_current = false,
-            .finished_current = false,
-            .fetched_at_ms = null,
-            .budget = null,
-        };
-    }
-    const at = 20737 * std.time.ms_per_day + 8 * std.time.ms_per_hour + 14 * std.time.ms_per_min;
-    var snapshot: usage.Snapshot = .{
-        .arena = std.heap.ArenaAllocator.init(alloc),
-        .views = views,
-        .status = .ready,
-        .label = "Google AI Ultra plan",
-        .now_ms = at,
-        .scope = .google,
-        .google_usage = .{
-            .remaining_percent = 94.9,
-            .used_percent = 5.1,
-            .reset_time = "2027-01-01T08:00:00Z",
-            .models = &.{
-                .{ .model_id = "gemini-4-neon", .used_percent = 70.0 },
-                .{ .model_id = "gemini-4-hydrogen", .used_percent = 30.0 },
-            },
-        },
-        .google_at_ms = at,
-    };
-    defer snapshot.deinit();
-
-    const text = try (UsageSnapshot{ .snapshot = &snapshot }).render(alloc, .text);
-    defer alloc.free(text);
-    try std.testing.expectEqualStrings(
-        "Usage: Google AI Ultra plan, updated 08:14 UTC\n" ++
-            "5.1% used, 94.9% left this month, resets Jan 1, 2027 08:00 UTC\n" ++
-            "Share of usage by model\n" ++
-            "- gemini-4-neon  70%\n" ++
-            "- gemini-4-hydrogen  30%\n",
-        text,
-    );
-
-    const json = try (UsageSnapshot{ .snapshot = &snapshot }).render(alloc, .json);
-    defer alloc.free(json);
-    const parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-    defer parsed.deinit();
-    const root = parsed.value.object;
-    try std.testing.expectEqualStrings("google", root.get("source").?.string);
-    try std.testing.expectEqualStrings("ready", root.get("status").?.string);
-    try std.testing.expect(root.get("codex").? == .null);
-    try std.testing.expect(root.get("grok").? == .null);
-    const google = root.get("google").?.object;
-    try std.testing.expectEqual(@as(f64, 94.9), google.get("remaining_percent").?.float);
-    try std.testing.expectEqual(@as(f64, 5.1), google.get("used_percent").?.float);
-    try std.testing.expectEqualStrings("2027-01-01T08:00:00Z", google.get("reset_time").?.string);
-    const models = google.get("models").?.array.items;
-    try std.testing.expectEqual(@as(usize, 2), models.len);
-    try std.testing.expectEqualStrings("gemini-4-neon", models[0].object.get("model_id").?.string);
-    try std.testing.expectEqual(@as(i64, 70), models[0].object.get("used_percent").?.integer);
-
-    // Key mode is unavailable, reports source "google", never mentions AI Gateway, and sets google: null.
-    var key_snap = snapshot;
-    key_snap.scope = null;
-    key_snap.status = .{ .unavailable = .google_api_key };
-    key_snap.google_usage = null;
-    key_snap.google_at_ms = null;
-    const key_text = try (UsageSnapshot{ .snapshot = &key_snap }).render(alloc, .text);
-    defer alloc.free(key_text);
-    try std.testing.expect(std.mem.find(u8, key_text, "Gemini API key") != null);
-    try std.testing.expect(std.mem.find(u8, key_text, "AI Gateway") == null);
-    const key_json = try (UsageSnapshot{ .snapshot = &key_snap }).render(alloc, .json);
-    defer alloc.free(key_json);
-    const key_parsed = try std.json.parseFromSlice(std.json.Value, alloc, key_json, .{});
-    defer key_parsed.deinit();
-    try std.testing.expectEqualStrings("google", key_parsed.value.object.get("source").?.string);
-    try std.testing.expectEqualStrings("unavailable", key_parsed.value.object.get("status").?.string);
-    try std.testing.expectEqualStrings("google_api_key", key_parsed.value.object.get("reason").?.string);
-    try std.testing.expect(key_parsed.value.object.get("google").? == .null);
-
-    // Failed fetch with no cache keeps source "google" and emits no estimate.
-    var failed = snapshot;
-    failed.status = .{ .failed = .bad_response };
-    failed.google_usage = null;
-    failed.google_at_ms = null;
-    const failed_text = try (UsageSnapshot{ .snapshot = &failed }).render(alloc, .text);
-    defer alloc.free(failed_text);
-    try std.testing.expect(std.mem.find(u8, failed_text, "Refresh failed: unexpected Google response.\n") != null);
-    try std.testing.expect(std.mem.find(u8, failed_text, "% used") == null);
-    const failed_json = try (UsageSnapshot{ .snapshot = &failed }).render(alloc, .json);
-    defer alloc.free(failed_json);
-    const failed_parsed = try std.json.parseFromSlice(std.json.Value, alloc, failed_json, .{});
-    defer failed_parsed.deinit();
-    try std.testing.expectEqualStrings("google", failed_parsed.value.object.get("source").?.string);
-    try std.testing.expectEqualStrings("failed", failed_parsed.value.object.get("status").?.string);
-    try std.testing.expectEqualStrings("bad_response", failed_parsed.value.object.get("reason").?.string);
-    try std.testing.expect(failed_parsed.value.object.get("google").? == .null);
-}
-
-test "usage text and JSON render a Codex plan's limits" {
-    const alloc = std.testing.allocator;
-    var views: [usage.Period.all.len]usage.View = undefined;
-    for (&views, usage.Period.all) |*v, period| {
-        v.* = .{
-            .arena = std.heap.ArenaAllocator.init(alloc),
-            .period = period,
-            .models = &.{},
-            .totals = .{},
-            .today_current = false,
-            .finished_current = false,
-            .fetched_at_ms = null,
-            .budget = null,
-        };
-    }
-    const at = 20737 * std.time.ms_per_day + 8 * std.time.ms_per_hour + 14 * std.time.ms_per_min;
-    var snapshot: usage.Snapshot = .{
-        .arena = std.heap.ArenaAllocator.init(alloc),
-        .views = views,
-        .status = .ready,
-        .label = "codex (ChatGPT)",
-        .now_ms = at,
-        .scope = .codex,
-        .codex_usage = .{
-            .plan = "plus",
-            .limits = &.{.{ .name = "codex", .primary = .{ .used_percent = 42, .window_seconds = 18000, .resets_at_ms = at + 2 * std.time.ms_per_hour } }},
-            .credits = .{ .has_credits = false, .unlimited = false },
-        },
-        .codex_at_ms = at,
-    };
-    defer snapshot.deinit();
-    const contract: UsageSnapshot = .{ .snapshot = &snapshot };
-
-    // With activity: tokens by period, records, habits, and shares by model
-    // and surface for the period asked for.
-    var with_profile = snapshot;
-    var limits = snapshot.codex_usage.?;
-    limits.profile = .{
-        .name = "samdoe",
-        .as_of_day = 20737,
-        .lifetime_tokens = 315686778511,
-        .peak_day_tokens = 11594630891,
-        .longest_turn_seconds = 110473,
-        .streak_days = 132,
-        .best_streak_days = 132,
-        .chats = 11374,
-        .fast_mode_percent = 66.5,
-        .reasoning = "xhigh",
-        .reasoning_percent = 85.1,
-        .days = &.{ .{ .day = 20736, .tokens = 52293426 }, .{ .day = 20737, .tokens = 39877412 } },
-    };
-    limits.breakdown = .{ .days = &.{.{
-        .day = 20737,
-        .models = &.{ .{ .model = "gpt-6.1-sol", .speed = "fast", .value = 3 }, .{ .model = "gpt-6.1-sol", .speed = "standard", .value = 1 } },
-        .surfaces = &.{.{ .surface = "desktop_app", .value = 4 }},
-    }} };
-    with_profile.codex_usage = limits;
-    const profile_text = try (UsageSnapshot{ .snapshot = &with_profile }).render(alloc, .text);
-    defer alloc.free(profile_text);
-    try std.testing.expectEqualStrings(
-        "Codex usage from ChatGPT for samdoe, updated 08:14 UTC\n" ++
-            "Tokens        39877412 today, 92170838 7d, 92170838 month, 315686778511 lifetime\n" ++
-            "Record        peak day 11594630891 tokens, longest chat 30h 41m, streak 132 days (best 132), 11374 chats\n" ++
-            "Habits        fast mode 67%, reasoning xhigh (85%)\n" ++
-            "Share by model (month): gpt-6.1-sol fast 75.0%, gpt-6.1-sol standard 25.0%\n" ++
-            "Share by surface (month): desktop app 100.0%\n" ++
-            "Plan          plus\nCredits       none\nSpend limit   not reached\n\nLimits\n- codex (5h window): 42% used, resets 10:14 UTC\n",
-        profile_text,
-    );
-
-    const text = try contract.render(alloc, .text);
-    defer alloc.free(text);
-    try std.testing.expectEqualStrings(
-        "Codex usage from ChatGPT, updated 08:14 UTC\nPlan          plus\nCredits       none\nSpend limit   not reached\n\nLimits\n- codex (5h window): 42% used, resets 10:14 UTC\n",
-        text,
-    );
-
-    {
-        local_time.test_zone = .{ .offset_s = 5 * std.time.s_per_hour + 30 * std.time.s_per_min, .name = "IST" };
-        defer local_time.test_zone = .utc;
-        const local_text = try contract.render(alloc, .text);
-        defer alloc.free(local_text);
-        try std.testing.expectEqualStrings(
-            "Codex usage from ChatGPT, updated 13:44 IST\nPlan          plus\nCredits       none\nSpend limit   not reached\n\nLimits\n- codex (5h window): 42% used, resets 15:44 IST\n",
-            local_text,
-        );
-    }
-
-    const json = try contract.render(alloc, .json);
-    defer alloc.free(json);
-    const parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-    defer parsed.deinit();
-    const root = parsed.value.object;
-    try std.testing.expectEqualStrings("chatgpt", root.get("source").?.string);
-    try std.testing.expectEqual(@as(i64, at), root.get("fetched_at_ms").?.integer);
-    const codex = root.get("codex").?.object;
-    try std.testing.expectEqualStrings("plus", codex.get("plan").?.string);
-    try std.testing.expectEqual(@as(i64, 18000), codex.get("limits").?.array.items[0].object.get("primary").?.object.get("window_seconds").?.integer);
 }
 
 pub const SlackSnapshot = struct {
@@ -8403,55 +7055,28 @@ test "slack text reads the access expiry in the local zone" {
 }
 
 pub const plain_build_label_bytes: usize = 96;
-const dev_revision_bytes: usize = 7;
 
-pub fn writePlainBuildLabel(
-    out: []u8,
-    channel: update_target.Channel,
-    version_text: []const u8,
-    revision: []const u8,
-) ![]const u8 {
-    if (channel != .dev) return std.mem.print(out, "v{s}", .{version_text});
-    if (revision.len < dev_revision_bytes or std.mem.eql(u8, revision, "unknown")) {
-        return std.mem.print(out, "v{s} [dev]", .{version_text});
-    }
-    return std.mem.print(out, "v{s}-{s} [dev]", .{
-        version_text,
-        revision[0..dev_revision_bytes],
-    });
+pub fn writePlainBuildLabel(out: []u8, version_text: []const u8) ![]const u8 {
+    return std.mem.print(out, "v{s}", .{version_text});
 }
 
 /// Caller owns the returned slice.
 pub fn oneOffHeaderMessageStyled(alloc: Allocator, color: bool) ![]u8 {
-    const channel = update_target.Channel.parse(build_options.update_channel) orelse .stable;
     var label_buf: [plain_build_label_bytes]u8 = undefined;
-    const build_label = try writePlainBuildLabel(
-        &label_buf,
-        channel,
-        build_options.app_version,
-        build_options.git_commit,
-    );
+    const build_label = try writePlainBuildLabel(&label_buf, build_options.app_version);
     if (!color) return alloc.print("𝒇x {s}\n", .{build_label});
     return alloc.print("\x1b[1m𝒇x\x1b[0m {s}\n", .{build_label});
 }
 
-test "writePlainBuildLabel keeps dev builds free of embedded dim escapes" {
+test "writePlainBuildLabel is the bare version" {
     var buf: [plain_build_label_bytes]u8 = undefined;
-    try std.testing.expectEqualStrings("v0.0.5", try writePlainBuildLabel(&buf, .stable, "0.0.5", "abcdef123456"));
-    try std.testing.expectEqualStrings("v0.0.5-abcdef1 [dev]", try writePlainBuildLabel(&buf, .dev, "0.0.5", "abcdef123456"));
-    try std.testing.expectEqualStrings("v0.0.5 [dev]", try writePlainBuildLabel(&buf, .dev, "0.0.5", "unknown"));
+    try std.testing.expectEqualStrings("v0.0.5", try writePlainBuildLabel(&buf, "0.0.5"));
 }
 
 test "oneOffHeaderMessageStyled uses adaptive bold brand without help hint" {
     const alloc = std.testing.allocator;
-    const channel = update_target.Channel.parse(build_options.update_channel) orelse .stable;
     var label_buf: [plain_build_label_bytes]u8 = undefined;
-    const build_label = try writePlainBuildLabel(
-        &label_buf,
-        channel,
-        build_options.app_version,
-        build_options.git_commit,
-    );
+    const build_label = try writePlainBuildLabel(&label_buf, build_options.app_version);
 
     const styled = try oneOffHeaderMessageStyled(alloc, true);
     defer alloc.free(styled);
@@ -8466,182 +7091,6 @@ test "oneOffHeaderMessageStyled uses adaptive bold brand without help hint" {
     defer alloc.free(expected_plain);
     try std.testing.expectEqualStrings(expected_plain, plain);
     try std.testing.expect(std.mem.findScalar(u8, plain, '\x1b') == null);
-}
-
-test "status omits Vercel AI Gateway when only Google plan or key is connected" {
-    const alloc = std.testing.allocator;
-    const plan_only = StatusSnapshot{
-        .model = "gemini-4-hydrogen",
-        .provider = .google,
-        .auth = .{
-            .active_source = .google_subscription,
-            .gateway_connected = false,
-            .google_connected = true,
-        },
-        .permission_mode = .auto,
-        .workspace_root = "/tmp/fx",
-        .history_turns = 0,
-        .session_permission_grants = 0,
-        .agent_step_limit = 24,
-    };
-    const text = try plan_only.renderText(alloc);
-    defer alloc.free(text);
-    try std.testing.expect(std.mem.find(u8, text, "connected_providers=Google\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Vercel AI Gateway") == null);
-    try std.testing.expectEqualStrings(
-        \\[status] model=gemini-4-hydrogen
-        \\[status] model_source=Google
-        \\[status] update_channel=stable
-        \\[status] build_channel=stable
-        \\[status] auth=Google AI Ultra plan
-        \\[status] connected_providers=Google
-        \\[status] auth_refreshable=true
-        \\[status] permission_mode=auto
-        \\[status] workspace=/tmp/fx
-        \\[status] history_turns=0
-        \\[status] session_permission_grants=0
-        \\[status] agent_step_limit=24
-        \\[status] ultrafast_requested=false
-        \\
-    , text);
-
-    const json = try plan_only.renderJson(alloc);
-    defer alloc.free(json);
-    try std.testing.expect(std.mem.find(u8, json, "\"connected_providers\":[\"google\"]") != null);
-    try std.testing.expect(std.mem.find(u8, json, "vercel-ai-gateway") == null);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"gemini-4-hydrogen\",\"model_source\":\"Google\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"Google AI Ultra plan\",\"connected_providers\":[\"google\"],\"auth_refreshable\":true,\"permission_mode\":\"auto\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
-        json,
-    );
-
-    const configured_and_google = StatusSnapshot{
-        .model = "custom-model",
-        .provider = model_provider.parse("custom").?,
-        .auth = .{
-            .active_source = .configured,
-            .gateway_connected = false,
-            .google_connected = true,
-        },
-        .permission_mode = .auto,
-        .workspace_root = "/tmp/fx",
-        .history_turns = 0,
-        .session_permission_grants = 0,
-        .agent_step_limit = 24,
-    };
-    const configured_text = try configured_and_google.renderText(alloc);
-    defer alloc.free(configured_text);
-    try std.testing.expect(std.mem.find(u8, configured_text, "connected_providers=custom, Google\n") != null);
-    try std.testing.expectEqualStrings(
-        \\[status] model=custom-model
-        \\[status] model_source=custom
-        \\[status] update_channel=stable
-        \\[status] build_channel=stable
-        \\[status] auth=configured provider
-        \\[status] connected_providers=custom, Google
-        \\[status] auth_refreshable=false
-        \\[status] permission_mode=auto
-        \\[status] workspace=/tmp/fx
-        \\[status] history_turns=0
-        \\[status] session_permission_grants=0
-        \\[status] agent_step_limit=24
-        \\[status] ultrafast_requested=false
-        \\
-    , configured_text);
-
-    const configured_json = try configured_and_google.renderJson(alloc);
-    defer alloc.free(configured_json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"custom-model\",\"model_source\":\"custom\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"configured provider\",\"connected_providers\":[\"custom\",\"google\"],\"auth_refreshable\":false,\"permission_mode\":\"auto\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
-        configured_json,
-    );
-
-    // A Gemini API key, the other Google sign-in.
-    const key_only = StatusSnapshot{
-        .model = "gemini-4-hydrogen",
-        .provider = .google,
-        .auth = .{
-            .active_source = .gemini_api_key,
-            .gateway_connected = false,
-            .google_connected = true,
-        },
-        .permission_mode = .auto,
-        .workspace_root = "/tmp/fx",
-        .history_turns = 0,
-        .session_permission_grants = 0,
-        .agent_step_limit = 24,
-    };
-    const key_text = try key_only.renderText(alloc);
-    defer alloc.free(key_text);
-    try std.testing.expectEqualStrings(
-        \\[status] model=gemini-4-hydrogen
-        \\[status] model_source=Google
-        \\[status] update_channel=stable
-        \\[status] build_channel=stable
-        \\[status] auth=Gemini API key
-        \\[status] connected_providers=Google
-        \\[status] auth_refreshable=false
-        \\[status] permission_mode=auto
-        \\[status] workspace=/tmp/fx
-        \\[status] history_turns=0
-        \\[status] session_permission_grants=0
-        \\[status] agent_step_limit=24
-        \\[status] ultrafast_requested=false
-        \\
-    , key_text);
-
-    const key_json = try key_only.renderJson(alloc);
-    defer alloc.free(key_json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"gemini-4-hydrogen\",\"model_source\":\"Google\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"Gemini API key\",\"connected_providers\":[\"google\"],\"auth_refreshable\":false,\"permission_mode\":\"auto\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
-        key_json,
-    );
-}
-
-test "1874_U4: failed unarrived month with no cache renders no updated timestamp in text or JSON" {
-    const alloc = std.testing.allocator;
-    const now: i64 = 20737 * std.time.ms_per_day + 15 * std.time.ms_per_hour + 30 * std.time.ms_per_min;
-    const entry: usage.cache.Entry = .{
-        .today = .{
-            .day = 20737,
-            .at_ms = now,
-            .models = &.{.{ .model = "provider/today", .totals = .{ .request_count = 2, .total_cost = 0.5 } }},
-        },
-    };
-    const available: usage.view.Availability = .{ .days_7 = false, .month = false };
-    var views: [usage.Period.all.len]usage.View = undefined;
-    var built: usize = 0;
-    var views_owned = true;
-    errdefer if (views_owned) for (views[0..built]) |*v| v.deinit();
-    for (usage.Period.all, 0..) |period, i| {
-        views[i] = try usage.view.buildParts(alloc, entry, period, now, available);
-        built += 1;
-    }
-    var snapshot: usage.Snapshot = .{
-        .arena = std.heap.ArenaAllocator.init(alloc),
-        .views = views,
-        .status = .{ .failed = .server },
-        .label = "",
-        .now_ms = now,
-    };
-    views_owned = false;
-    defer snapshot.deinit();
-
-    const contract: UsageSnapshot = .{ .snapshot = &snapshot, .period = .month };
-    const text = try contract.render(alloc, .text);
-    defer alloc.free(text);
-    try std.testing.expect(std.mem.startsWith(u8, text, "Usage (month, UTC) from AI Gateway\nRefresh failed:"));
-    try std.testing.expect(std.mem.find(u8, text, ", updated ") == null);
-    try std.testing.expect(std.mem.find(u8, text, "Spend         $0.0000\n") != null);
-
-    const json = try contract.render(alloc, .json);
-    defer alloc.free(json);
-    const parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-    defer parsed.deinit();
-    const root = parsed.value.object;
-    try std.testing.expectEqualStrings("month", root.get("period").?.string);
-    try std.testing.expectEqualStrings("failed", root.get("status").?.string);
-    try std.testing.expect(root.get("fetched_at_ms").? == .null);
-    try std.testing.expectEqual(@as(usize, 0), root.get("models").?.array.items.len);
 }
 
 test "ModListSnapshot, ModShowSnapshot, and ModInstallPreviewSnapshot render terminal-safe text and json" {
@@ -8991,21 +7440,18 @@ test "golden byte-exact text and JSON for output_contracts snapshots" {
         StatusSnapshot{
             .model = "anthropic/claude-opus-5.5",
             .model_origin = "settings",
-            .update_channel = "stable",
-            .build_channel = "stable",
             .build_revision = "abc1234",
-            .auth = .{ .active_source = .fx_login, .team = "demo-team" },
+            .auth = .{ .active_source = .configured },
             .permission_mode = .auto,
             .workspace_root = "/Users/example/w",
             .fx_home = "/Users/example/.fx",
             .history_turns = 2,
             .session_permission_grants = 1,
             .agent_step_limit = 50,
-            .ultrafast_requested = false,
             .hooks = .{ .summary = .{ .enabled = true, .count = 2, .trusted = 1, .waiting = 1, .disabled = 0, .trust_refused = false, .problems = &.{} } },
         },
-        "[status] model=anthropic/claude-opus-5.5\n[status] model_origin=settings\n[status] update_channel=stable\n[status] build_channel=stable\n[status] build_revision=abc1234\n[status] auth=fx login\n[status] auth_refreshable=true\n[status] team=demo-team\n[status] permission_mode=auto\n[status] workspace=/Users/example/w\n[status] hooks=2 (1 trusted, 1 waiting for trust)\n[status] fx_home=/Users/example/.fx\n[status] history_turns=2\n[status] session_permission_grants=1\n[status] agent_step_limit=50\n[status] ultrafast_requested=false\n",
-        "{\"kind\":\"status\",\"model\":\"anthropic/claude-opus-5.5\",\"model_origin\":\"settings\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"abc1234\",\"auth\":\"fx login\",\"auth_refreshable\":true,\"team\":\"demo-team\",\"permission_mode\":\"auto\",\"workspace\":\"/Users/example/w\",\"fx_home\":\"/Users/example/.fx\",\"history_turns\":2,\"session_permission_grants\":1,\"agent_step_limit\":50,\"ultrafast_requested\":false,\"hooks\":{\"enabled\":true,\"count\":2,\"trusted\":1,\"waiting\":1,\"changed\":0,\"disabled\":0,\"problems\":0,\"trust_refused\":false}}",
+        "[status] model=anthropic/claude-opus-5.5\n[status] model_origin=settings\n[status] build_revision=abc1234\n[status] auth=configured provider\n[status] auth_refreshable=false\n[status] permission_mode=auto\n[status] workspace=/Users/example/w\n[status] hooks=2 (1 trusted, 1 waiting for trust)\n[status] fx_home=/Users/example/.fx\n[status] history_turns=2\n[status] session_permission_grants=1\n[status] agent_step_limit=50\n",
+        "{\"kind\":\"status\",\"model\":\"anthropic/claude-opus-5.5\",\"model_origin\":\"settings\",\"build_revision\":\"abc1234\",\"auth\":\"configured provider\",\"auth_refreshable\":false,\"permission_mode\":\"auto\",\"workspace\":\"/Users/example/w\",\"fx_home\":\"/Users/example/.fx\",\"history_turns\":2,\"session_permission_grants\":1,\"agent_step_limit\":50,\"hooks\":{\"enabled\":true,\"count\":2,\"trusted\":1,\"waiting\":1,\"changed\":0,\"disabled\":0,\"problems\":0,\"trust_refused\":false}}",
     );
 
     try expect.pair(

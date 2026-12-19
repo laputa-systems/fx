@@ -370,18 +370,6 @@ test "the default row is never a team fx knows it cannot use while another row m
     for (cases) |case| try std.testing.expectEqual(case.want, defaultIndex(case.rows, case.saved));
 }
 
-test "a team row shows a mark only when fx cannot use the team as it is" {
-    try std.testing.expectEqualStrings("", rowMark(.usable));
-    try std.testing.expectEqualStrings("", rowMark(.unchecked));
-    try std.testing.expectEqualStrings("AI Gateway busy", rowMark(.{ .busy = .{ .http_status = 503 } }));
-    try std.testing.expectEqualStrings("needs SSO sign-in", rowMark(.{ .needs_team_sign_in = .{ .saml = true } }));
-    try std.testing.expectEqualStrings("needs sign-in", rowMark(.{ .needs_team_sign_in = .{ .saml = false } }));
-    try std.testing.expectEqualStrings("no access", rowMark(.{ .refused = .{ .reason = .no_access, .http_status = 403 } }));
-    try std.testing.expectEqualStrings("no access (HTTP 401)", rowMark(.{ .refused = .{ .reason = .login_not_accepted_here, .http_status = 401 } }));
-    try std.testing.expectEqualStrings("no models", rowMark(.{ .refused = .{ .reason = .no_models, .http_status = 200 } }));
-    try std.testing.expectEqualStrings("refused by AI Gateway", rowMark(.{ .refused = .{ .reason = .refused, .http_status = 402 } }));
-}
-
 test "every state has exactly one pick plan" {
     try std.testing.expectEqual(PickPlan.switch_now, pickPlan(.usable));
     try std.testing.expectEqual(PickPlan.switch_with_warning, pickPlan(.{ .busy = .{ .http_status = 0 } }));

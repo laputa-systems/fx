@@ -54,7 +54,7 @@ const FallbackProbe = *const fn (path: []const u8) bool;
 /// returns the first candidate, so the failure is the same as before. Windows
 /// and WASI never probe the filesystem.
 fn fallbackLoginShellFrom(candidates: []const []const u8, is_executable: FallbackProbe) []const u8 {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return candidates[0];
+    if (comptime builtin.target.os.tag == .windows) return candidates[0];
     for (candidates) |candidate| {
         if (is_executable(candidate)) return candidate;
     }
@@ -64,7 +64,7 @@ fn fallbackLoginShellFrom(candidates: []const []const u8, is_executable: Fallbac
 /// A usable candidate is a regular file, following symlinks, that the current
 /// user may execute. Any stat or access error means it is not usable.
 fn isExecutableRegularFile(path: []const u8) bool {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return false;
+    if (comptime builtin.target.os.tag == .windows) return false;
     const io = io_mod.getIo();
     const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
     if (stat.kind != .file) return false;
@@ -161,7 +161,7 @@ pub fn resolve(
 }
 
 pub fn configuredLoginShellInto(buffer: []u8) ?[]const u8 {
-    if (comptime !builtin.link_libc or builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime !builtin.link_libc or builtin.target.os.tag == .windows) {
         return null;
     }
     var entry: std.c.passwd = undefined;
@@ -585,7 +585,7 @@ fn appendShellWord(
 }
 
 fn skipWithoutProbing() !void {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
 }
 
 fn isOneOf(path: []const u8, candidates: []const []const u8) bool {

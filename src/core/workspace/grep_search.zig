@@ -288,7 +288,7 @@ fn openCandidateFile(
 }
 
 fn openCandidateAt(arena: Allocator, workspace_root: []const u8, absolute_match: []const u8) Allocator.Error!?std.Io.File {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
         const entry_kind = candidateKind(absolute_match) catch |err| {
             logScanSkipped(absolute_match, err);
             return null;
@@ -1067,7 +1067,7 @@ test "grep search logs skipped per-file scan errors during directory traversal" 
 }
 
 test "grep search never lists a Unix socket, and an open of one, as after a swap, logs NoDevice" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const sys = std.posix.system;
     var tmp = std.testing.tmpDir(.{});

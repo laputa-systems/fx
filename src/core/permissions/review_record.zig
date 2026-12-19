@@ -4,7 +4,6 @@ const std = @import("std");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
-const host_target = @import("../hosts/target.zig");
 const io_mod = @import("../shared/io.zig");
 const local_time = @import("../shared/local_time.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -51,7 +50,6 @@ var write_mutex: std.Io.Mutex = .init;
 
 /// Whether `FX_DEBUG_REVIEW_RECORD` turns recording on. Only the exact value `1` does.
 pub fn enabled() bool {
-    if (comptime host_target.is_wasm) return false;
     return isOn(io_mod.getenv("FX_DEBUG_REVIEW_RECORD"));
 }
 
@@ -64,7 +62,6 @@ fn isOn(value: ?[]const u8) bool {
 /// records folder. Does nothing unless recording is on. Never fails: a record
 /// that cannot be saved is dropped, and a trace line names what was dropped and why.
 pub fn append(send: Send) void {
-    if (comptime host_target.is_wasm) return;
     if (!enabled()) return;
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
@@ -140,7 +137,7 @@ fn fileNameFor(alloc: std.mem.Allocator, at_ms: i64, pid: i64) ![]u8 {
 }
 
 fn currentProcessId() i64 {
-    if (comptime host_target.is_wasm or builtin.target.os.tag == .windows) return 0;
+    if (comptime builtin.target.os.tag == .windows) return 0;
     return std.c.getpid();
 }
 

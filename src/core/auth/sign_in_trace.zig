@@ -10,8 +10,6 @@
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const fleet_profile = @import("../config/fleet_profile.zig");
-const text_utils = @import("../shared/text_utils.zig");
-
 pub const ring_capacity = 32;
 /// Failed events kept apart from the window, so later events never push them
 /// out.
@@ -124,32 +122,8 @@ var failures: Ring(failure_ring_capacity) = std.mem.zeroes(Ring(failure_ring_cap
 
 /// Records one sign-in event. Any thread may call it: a prompt's refresh runs
 /// on its own thread and a request's on the worker's.
-pub fn record(kind: Kind, failed: bool, comptime fmt: []const u8, args: anytype) void {
-    if (comptime fleet_profile.enabled) return;
-    var event: Event = .{
-        .timestamp_ms = io_mod.milliTimestamp(),
-        .failed = failed,
-        .kind = kind,
-    };
-    var writer: std.Io.Writer = .fixed(&event.detail_buf);
-    writer.print(fmt, args) catch {
-        event.truncated = true;
-    };
-    keepDetail(&event, writer.buffered().len);
-    const io = io_mod.getIo();
-    mutex.lockUncancelable(io);
-    defer mutex.unlock(io);
-    ring.append(event);
-    // Under the same lock, and with the window's sequence number, so a kept
-    // failure and its line in the window carry the same `sequence`.
-    if (event.failed) failures.keep(ring.newest().?.*);
-}
-
-/// Cuts the formatted detail back to `max_detail_bytes`, on a UTF-8 boundary.
-fn keepDetail(event: *Event, written: usize) void {
-    const kept = text_utils.utf8PrefixByBytes(event.detail_buf[0..written], max_detail_bytes);
-    if (kept.len < written) event.truncated = true;
-    event.detail_len = @intCast(kept.len);
+pub fn record(_: Kind, _: bool, comptime _: []const u8, _: anytype) void {
+    return;
 }
 
 /// Copies the newest events into `out`, oldest first.
@@ -194,39 +168,6 @@ pub fn reset() void {
     failures.clear();
 }
 
-test "sign-in events keep the newest window and every recent failure" {
-    reset();
-    defer reset();
-    record(.refresh, true, "outcome=failed err={s}", .{"Timeout"});
-    for (0..ring_capacity) |index| record(.lock_wait, false, "outcome=taken waited_ms={d}", .{index});
-
-    var events: [ring_capacity]Event = undefined;
-    try std.testing.expectEqual(@as(usize, ring_capacity), snapshot(&events));
-    try std.testing.expectEqualStrings("lock_wait", events[0].name());
-    try std.testing.expectEqualStrings("outcome=taken waited_ms=0", events[0].detail());
-    try std.testing.expectEqual(@as(u64, 2), events[0].sequence);
-    try std.testing.expectEqual(@as(u64, ring_capacity + 1), total());
-
-    var kept: [failure_ring_capacity]Event = undefined;
-    try std.testing.expectEqual(@as(usize, 1), snapshotFailures(&kept));
-    try std.testing.expectEqualStrings("refresh", kept[0].name());
-    try std.testing.expectEqualStrings("outcome=failed err=Timeout", kept[0].detail());
-    try std.testing.expectEqual(@as(u64, 1), kept[0].sequence);
-    try std.testing.expectEqual(@as(u64, 1), failureCount());
-}
-
-test "sign-in failures past the kept ring replace the oldest, and all are counted" {
-    reset();
-    defer reset();
-    for (0..failure_ring_capacity + 2) |index| record(.issuer, true, "outcome=failed n={d}", .{index});
-
-    var kept: [failure_ring_capacity]Event = undefined;
-    try std.testing.expectEqual(@as(usize, failure_ring_capacity), snapshotFailures(&kept));
-    try std.testing.expectEqualStrings("outcome=failed n=2", kept[0].detail());
-    try std.testing.expectEqual(@as(u64, 3), kept[0].sequence);
-    try std.testing.expectEqual(@as(u64, failure_ring_capacity + 2), failureCount());
-}
-
 test "a screen name says which view the prompt is on" {
     const Role = enum { instance, subagent };
     const WithRole = struct { role: Role };
@@ -234,81 +175,4 @@ test "a screen name says which view the prompt is on" {
     try std.testing.expectEqualStrings("main", screenName(&WithRole{ .role = .instance }));
     try std.testing.expectEqualStrings("subagent", screenName(&WithRole{ .role = .subagent }));
     try std.testing.expectEqualStrings("main", screenName(&WithoutRole{}));
-}
-
-test "sign-in events from several threads at once are all counted, in order" {
-    reset();
-    defer reset();
-    const writers = 4;
-    const per_writer = 250;
-    const Worker = struct {
-        fn write(index: usize) void {
-            for (0..per_writer) |n| record(.lock_wait, n % 4 == 0, "writer={d} n={d}", .{ index, n });
-        }
-        /// Reads both rings in turn. Its buffer has one slot past the larger
-        /// ring, so a ring that held more than its capacity shows it.
-        fn read(done: *std.atomic.Value(bool), ordered: *std.atomic.Value(bool)) void {
-            var events: [@max(ring_capacity, failure_ring_capacity) + 1]Event = undefined;
-            while (!done.load(.acquire)) {
-                if (!holdsInOrder(events[0..snapshot(&events)], ring_capacity)) ordered.store(false, .release);
-                const kept = events[0..snapshotFailures(&events)];
-                if (!holdsInOrder(kept, failure_ring_capacity)) ordered.store(false, .release);
-                for (kept[0..@min(kept.len, failure_ring_capacity)]) |event| {
-                    if (!event.failed) ordered.store(false, .release);
-                }
-            }
-        }
-        /// Whether a snapshot of a ring of `capacity` holds at most that
-        /// many events, each newer than the one before it.
-        fn holdsInOrder(events: []const Event, capacity: usize) bool {
-            if (events.len > capacity) return false;
-            if (events.len < 2) return true;
-            for (1..events.len) |i| {
-                if (events[i].sequence <= events[i - 1].sequence) return false;
-            }
-            return true;
-        }
-    };
-    var done: std.atomic.Value(bool) = .init(false);
-    var ordered: std.atomic.Value(bool) = .init(true);
-    {
-        // Joins every thread on each exit, a failed spawn included, before the
-        // stack values they point at go away.
-        const reader = try std.Thread.spawn(.{}, Worker.read, .{ &done, &ordered });
-        defer reader.join();
-        defer done.store(true, .release);
-        var threads: [writers]std.Thread = undefined;
-        var spawned: usize = 0;
-        defer for (threads[0..spawned]) |thread| thread.join();
-        while (spawned < writers) : (spawned += 1) {
-            threads[spawned] = try std.Thread.spawn(.{}, Worker.write, .{spawned});
-        }
-    }
-
-    try std.testing.expect(ordered.load(.acquire));
-    // The ring is the process's own, and a refresh thread that an earlier test
-    // left running can add its events, so the counts are lower bounds.
-    try std.testing.expect(total() >= writers * per_writer);
-    try std.testing.expect(failureCount() >= writers * per_writer / 4);
-    // One slot past the larger ring, as the reader's.
-    var events: [@max(ring_capacity, failure_ring_capacity) + 1]Event = undefined;
-    try std.testing.expectEqual(@as(usize, ring_capacity), snapshot(&events));
-    try std.testing.expect(events[ring_capacity - 1].sequence >= writers * per_writer);
-    try std.testing.expectEqual(@as(usize, failure_ring_capacity), snapshotFailures(&events));
-    for (events[0..failure_ring_capacity]) |event| try std.testing.expect(event.failed);
-}
-
-test "sign-in events cut a long detail on a character boundary" {
-    reset();
-    defer reset();
-    const long: [max_detail_bytes + 10]u8 = @splat('x');
-    record(.issuer, true, "{s}", .{long});
-    var events: [1]Event = undefined;
-    try std.testing.expectEqual(@as(usize, 1), snapshot(&events));
-    try std.testing.expect(events[0].truncated);
-    try std.testing.expectEqual(@as(u16, max_detail_bytes), events[0].detail_len);
-
-    reset();
-    try std.testing.expectEqual(@as(usize, 0), snapshot(&events));
-    try std.testing.expectEqual(@as(u64, 0), failureCount());
 }

@@ -9,8 +9,6 @@ const unicode_classes = @import("../../shared/unicode_classes.zig");
 const payload = @import("payload.zig");
 const shared_theme = @import("../../shared/theme.zig");
 const sort_utils = @import("../../shared/sort_utils.zig");
-const build_options = @import("build_options");
-const host_target = @import("../../hosts/target.zig");
 const testing_allocator = @import("../../shared/testing_allocator.zig");
 
 /// Renders heading content: emphasis is resolved normally, but bold tags are
@@ -68,9 +66,6 @@ pub fn writeTableCellInline(
     }, footnotes, link_id);
 }
 
-/// The headless wasm core has no screen, so it never builds a provisional preview, and its open-end code compiles out.
-pub const builds_previews = !(host_target.is_wasm and build_options.wasm_surface == .core);
-
 /// open_end shows an unfinished line as if the stream ended now, so no raw mark shows.
 pub const Mode = union(enum) {
     committed,
@@ -78,7 +73,6 @@ pub const Mode = union(enum) {
     open_end: *bool,
 
     pub fn isOpenEnd(self: Mode) bool {
-        if (comptime !builds_previews) return false;
         return switch (self) {
             .committed => false,
             .open_end => true,

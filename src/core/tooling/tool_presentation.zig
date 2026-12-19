@@ -486,7 +486,6 @@ test "a started command's row reads the call's own command, and a call that acts
 }
 
 test "a call that acts on a live session names the session's command, whatever its arguments say of a command" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var executions = managed_execution.Runtime.init(alloc);
     defer executions.deinit();
@@ -3205,7 +3204,6 @@ test "a toolbox open or search reads as what it does, and its approval asks in t
 }
 
 test "captured display target uses retained command without consuming output" {
-    if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var executions = managed_execution.Runtime.init(alloc);
     defer executions.deinit();

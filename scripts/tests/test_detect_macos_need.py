@@ -9,7 +9,7 @@ import unittest
 
 from scripts.tests import workflow_text
 from scripts.tests.job_files import files_job_runs
-from scripts.tests.test_pgso_concurrency import concurrency
+from scripts.tests.workflow_text import concurrency
 from scripts.tests.workflow_text import TRIGGER_HEADER_LINE, space_indent, top_level_block, workflow_files, workflow_jobs
 
 
@@ -320,17 +320,16 @@ class DetectMacosNeedTests(unittest.TestCase):
         output_path.unlink()
         return result.returncode, outputs, result.stdout + result.stderr
 
-    def assert_needed(self, *, sdk_native: bool = False, **env: str) -> str:
+    def assert_needed(self, **env: str) -> str:
         code, outputs, text = self.detect(**env)
         self.assertEqual(0, code, text)
         self.assertEqual("true", outputs.get("needed"), text)
-        self.assertEqual("true" if sdk_native else "false", outputs.get("sdk_native"), text)
         return text
 
     def assert_not_needed(self) -> None:
         code, outputs, text = self.detect()
         self.assertEqual(0, code, text)
-        self.assertEqual({"needed": "false", "sdk_native": "false"}, outputs, text)
+        self.assertEqual({"needed": "false"}, outputs, text)
 
     def test_change_without_platform_behavior_skips_macos(self) -> None:
         self.write("README.md", "fx docs\n")
@@ -377,26 +376,18 @@ class DetectMacosNeedTests(unittest.TestCase):
         self.assertIn("src/mac.zig", text)
         self.assertIn("src/renamed.zig", text)
 
-    def test_build_and_signing_changes_need_macos(self) -> None:
-        for path in ("build.zig", "build.zig.zon", "scripts/sign-and-notarize-macos.sh"):
+    def test_build_changes_need_macos(self) -> None:
+        for path in ("build.zig", "build.zig.zon"):
             with self.subTest(path=path):
                 self.write(path, f"{path}\n")
                 self.commit(path)
                 self.assertIn(path, self.assert_needed())
                 self.base = self.git("rev-parse", "HEAD")
 
-    def test_native_sdk_changes_also_check_the_addon(self) -> None:
-        for path in ("src/napi_core_main.zig", "sdk/node.js", "sdk/tests/test-node-napi.mjs"):
-            with self.subTest(path=path):
-                self.write(path, f"// {path}\n")
-                self.commit(path)
-                self.assertIn(path, self.assert_needed(sdk_native=True))
-                self.base = self.git("rev-parse", "HEAD")
-
     def test_macos_check_inputs_need_macos(self) -> None:
         self.write(".github/workflows/macos.yml", "name: macOS\n")
         self.commit("workflow")
-        self.assert_needed(sdk_native=True)
+        self.assert_needed()
         self.base = self.git("rev-parse", "HEAD")
 
         for path in (
@@ -620,7 +611,7 @@ jobs:
         self.write(".github/workflows/macos.yml", "jobs: {}\n")
         self.change("tests/tla/drivers/mcp_host/lock-trace.ts")
         self.commit("drop the driver")
-        self.assertIn("tests/tla/drivers/mcp_host/lock-trace.ts", self.assert_needed(sdk_native=True))
+        self.assertIn("tests/tla/drivers/mcp_host/lock-trace.ts", self.assert_needed())
 
     def test_file_the_driver_imports_only_on_the_head_is_read_and_named(self) -> None:
         self._macos_only_driver()
@@ -652,8 +643,6 @@ jobs:
 
     def test_requests_force_the_checks(self) -> None:
         self.assertIn("ci:macos label", self.assert_needed(MACOS_REQUESTED="ci:macos label"))
-        self.assert_needed(sdk_native=True, SDK_NATIVE_REQUESTED="true")
-
     def test_unreadable_revision_fails_instead_of_skipping(self) -> None:
         code, outputs, text = self.detect(base="does-not-exist")
 

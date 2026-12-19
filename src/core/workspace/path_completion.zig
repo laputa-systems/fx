@@ -454,7 +454,7 @@ test "path completion lists a folder first so it can be selected" {
 }
 
 test "path completion follows listed symlinks and filters unsafe names" {
-    if (comptime builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

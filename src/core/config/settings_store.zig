@@ -4,7 +4,6 @@ const fmt_rt = @import("../shared/fmt_rt.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
-const host_target = @import("../hosts/target.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
 const provider_order = @import("../shared/provider_order.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -16,7 +15,6 @@ const project_config = @import("../mcp/project_config.zig");
 const model_provider = @import("model_provider.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
 const sort_utils = @import("../shared/sort_utils.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const tool_placement = @import("tool_placement.zig");
 const shortcut_rules = @import("../shortcuts/shortcuts.zig");
 const durable_model = @import("../shared/durable_model.zig");
@@ -116,7 +114,6 @@ pub const UserSettingsPatch = struct {
     ultrafast_mode: ?bool = null,
     slash_menu_categories: ?bool = null,
     collapse_tool_calls: ?bool = null,
-    update_channel: ?update_target.Channel = null,
     prompt_history_enabled: ?bool = null,
     statusline_item: ?StatuslineItemPatch = null,
     session_titles: ?bool = null,
@@ -129,7 +126,6 @@ pub const UserSettingsPatch = struct {
     /// `sandbox_team` and `sandbox_project`, Vercel names the remote runner copies to.
     sandbox_team: ?[]const u8 = null,
     sandbox_project: ?[]const u8 = null,
-    auto_upgrade: ?bool = null,
     rex_resume_rule: ?bool = null,
     max_agent_steps: ?u32 = null,
     max_tool_result_bytes: ?u32 = null,
@@ -185,7 +181,6 @@ pub const UserSettingsPatch = struct {
             self.ultrafast_mode == null and
             self.slash_menu_categories == null and
             self.collapse_tool_calls == null and
-            self.update_channel == null and
             self.prompt_history_enabled == null and
             self.statusline_item == null and
             self.session_titles == null and
@@ -196,7 +191,6 @@ pub const UserSettingsPatch = struct {
             self.theme == null and
             self.sandbox_team == null and
             self.sandbox_project == null and
-            self.auto_upgrade == null and
             self.rex_resume_rule == null and
             self.max_agent_steps == null and
             self.max_tool_result_bytes == null and
@@ -326,14 +320,12 @@ const PatchApplication = struct {
 };
 
 const UserPreferenceField = enum(u4) {
-    model,
     permission_mode,
     effort,
     fast_mode,
     ultrafast_mode,
     slash_menu_categories,
     collapse_tool_calls,
-    update_channel,
     prompt_history_enabled,
     statusline_context,
     statusline_session,
@@ -345,14 +337,12 @@ const UserPreferenceField = enum(u4) {
 
     fn snapshotName(self: UserPreferenceField) []const u8 {
         return switch (self) {
-            .model => "settings.json.preference-migration.model.json",
             .permission_mode => "settings.json.preference-migration.permission_mode.json",
             .effort => "settings.json.preference-migration.effort.json",
             .fast_mode => "settings.json.preference-migration.fast_mode.json",
             .ultrafast_mode => "settings.json.preference-migration.ultrafast_mode.json",
             .slash_menu_categories => "settings.json.preference-migration.slash_menu_categories.json",
             .collapse_tool_calls => "settings.json.preference-migration.collapse_tool_calls.json",
-            .update_channel => "settings.json.preference-migration.update_channel.json",
             .prompt_history_enabled => "settings.json.preference-migration.prompt_history_enabled.json",
             .statusline_context => "settings.json.preference-migration.statusline_context.json",
             .statusline_session => "settings.json.preference-migration.statusline_session.json",
@@ -362,14 +352,12 @@ const UserPreferenceField = enum(u4) {
 };
 
 const user_preference_fields = [_]UserPreferenceField{
-    .model,
     .permission_mode,
     .effort,
     .fast_mode,
     .ultrafast_mode,
     .slash_menu_categories,
     .collapse_tool_calls,
-    .update_channel,
     .prompt_history_enabled,
     .statusline_context,
     .statusline_session,
@@ -1267,7 +1255,6 @@ test "plain preference patches write their keys and report no change when equal"
     var root = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"theme\":\"dark\"}", .{});
     const patch: UserSettingsPatch = .{
         .theme = "dark",
-        .auto_upgrade = false,
         .rex_resume_rule = false,
         .max_agent_steps = 40,
         .max_tool_result_bytes = 4096,
@@ -1279,7 +1266,6 @@ test "plain preference patches write their keys and report no change when equal"
     const first = try applyUserPatchToRoot(arena.allocator(), &root, patch);
     try std.testing.expect(first.changed);
     try std.testing.expect(!root.object.get("cache_warming").?.bool);
-    try std.testing.expectEqual(false, root.object.get("auto_upgrade").?.bool);
     try std.testing.expectEqual(false, root.object.get("rex_resume_rule").?.bool);
     try std.testing.expectEqual(@as(i64, 40), root.object.get("max_agent_steps").?.integer);
     try std.testing.expectEqual(@as(i64, 4096), root.object.get("max_tool_result_bytes").?.integer);
@@ -1324,7 +1310,7 @@ test "plain preference patches reject values the parser would refuse" {
         .{ .max_tool_result_bytes = 10 },
         .{ .auto_compact_percent = 95 },
         .{ .remove = "models" },
-        .{ .remove = "models.codex" },
+        .{ .remove = "models.omlx" },
         .{ .remove = "status_line.contxt" },
         .{ .remove = "fast_mdoe" },
     };
@@ -1401,19 +1387,20 @@ test "provider patch writes one bounded provider model collection" {
     var root = try std.json.parseFromSliceLeaky(
         std.json.Value,
         arena.allocator(),
-        "{\"model\":\"gateway/model\"}",
+        "{\"theme\":\"dark\"}",
         .{},
     );
+    const opencode_go = model_provider.parse("opencode-go").?;
     const application = try applyUserPatchToRoot(arena.allocator(), &root, .{
-        .provider = .codex,
-        .model_preference = .{ .provider = .codex, .model = "gpt-5.4-mini" },
+        .provider = opencode_go,
+        .model_preference = .{ .provider = opencode_go, .model = "glm-5.1" },
     });
     try std.testing.expect(application.changed);
-    try std.testing.expectEqualStrings("gateway/model", root.object.get("model").?.string);
-    try std.testing.expectEqualStrings("codex", root.object.get("provider").?.string);
-    try std.testing.expectEqualStrings("gpt-5.4-mini", root.object.get("models").?.object.get("codex").?.string);
-    try std.testing.expect(!root.object.contains("codex_model"));
-    try std.testing.expectEqual(model_provider.ProviderId.codex, model_provider.parse(root.object.get("provider").?.string).?);
+    try std.testing.expectEqualStrings("dark", root.object.get("theme").?.string);
+    try std.testing.expectEqualStrings("opencode-go", root.object.get("provider").?.string);
+    try std.testing.expectEqualStrings("glm-5.1", root.object.get("models").?.object.get("opencode-go").?.string);
+    try std.testing.expect(!root.object.contains("model"));
+    try std.testing.expect(opencode_go.eql(model_provider.parse(root.object.get("provider").?.string).?));
 }
 
 test "model and fast patch binds the fast preference atomically" {
@@ -1424,11 +1411,11 @@ test "model and fast patch binds the fast preference atomically" {
     var root = try std.json.parseFromSliceLeaky(
         std.json.Value,
         arena.allocator(),
-        "{\"models\":{\"gateway\":\"provider/old\"},\"fast_mode\":true}",
+        "{\"models\":{\"omlx\":\"provider/old\"},\"fast_mode\":true}",
         .{},
     );
     _ = try applyUserPatchToRoot(arena.allocator(), &root, .{
-        .model_preference = .{ .provider = .gateway, .model = "provider/fast-toggle" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "provider/fast-toggle" },
         .fast_mode = true,
     });
     const binding = root.object.get("fast_mode_model_bound");
@@ -1436,7 +1423,7 @@ test "model and fast patch binds the fast preference atomically" {
     try std.testing.expect(binding.?.bool);
 
     _ = try applyUserPatchToRoot(arena.allocator(), &root, .{
-        .model_preference = .{ .provider = .gateway, .model = "provider/default" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "provider/default" },
     });
     try std.testing.expect(!root.object.contains("fast_mode_model_bound"));
 }
@@ -1496,7 +1483,6 @@ fn applyUserPatchToRoot(
     }
     if (patch.slash_menu_categories) |value| application.changed = try putBool(arena, &root.object, "slash_menu_categories", value) or application.changed;
     if (patch.collapse_tool_calls) |value| application.changed = try putBool(arena, &root.object, "collapse_tool_calls", value) or application.changed;
-    if (patch.update_channel) |value| application.changed = try putString(arena, &root.object, "update_channel", value.label()) or application.changed;
     if (patch.session_titles) |value| application.changed = try putBool(arena, &root.object, "session_titles", value) or application.changed;
 
     if (patch.prompt_history_enabled) |enabled| {
@@ -1554,17 +1540,15 @@ fn applyUserPatchToRoot(
     }
 
     // The browser build has no monitor tool, so it writes no such setting.
-    if (comptime !host_target.is_wasm) {
-        if (patch.experimental_monitor) |enabled| {
-            var experimental = if (root.object.getPtr("experimental")) |value| blk: {
-                if (value.* != .object) return error.InvalidSettingsFormat;
-                break :blk value;
-            } else blk: {
-                try root.object.put(arena, "experimental", .{ .object = .empty });
-                break :blk root.object.getPtr("experimental").?;
-            };
-            application.changed = try putBool(arena, &experimental.object, "monitor", enabled) or application.changed;
-        }
+    if (patch.experimental_monitor) |enabled| {
+        var experimental = if (root.object.getPtr("experimental")) |value| blk: {
+            if (value.* != .object) return error.InvalidSettingsFormat;
+            break :blk value;
+        } else blk: {
+            try root.object.put(arena, "experimental", .{ .object = .empty });
+            break :blk root.object.getPtr("experimental").?;
+        };
+        application.changed = try putBool(arena, &experimental.object, "monitor", enabled) or application.changed;
     }
 
     if (patch.statusline_item) |item_patch| {
@@ -1590,7 +1574,6 @@ fn applyUserPatchToRoot(
     if (patch.theme) |value| application.changed = try putString(arena, &root.object, "theme", value) or application.changed;
     if (patch.sandbox_team) |value| application.changed = try putString(arena, &root.object, "sandbox_team", value) or application.changed;
     if (patch.sandbox_project) |value| application.changed = try putString(arena, &root.object, "sandbox_project", value) or application.changed;
-    if (patch.auto_upgrade) |value| application.changed = try putBool(arena, &root.object, "auto_upgrade", value) or application.changed;
     if (patch.rex_resume_rule) |value| application.changed = try putBool(arena, &root.object, "rex_resume_rule", value) or application.changed;
     if (patch.max_agent_steps) |value| application.changed = try putInteger(arena, &root.object, "max_agent_steps", value) or application.changed;
     if (patch.max_tool_result_bytes) |value| application.changed = try putInteger(arena, &root.object, "max_tool_result_bytes", value) or application.changed;
@@ -1716,13 +1699,6 @@ fn cleanupLegacyWorkspacePreferences(
 
         removeLegacyLeaf(
             &entry.value_ptr.object,
-            "model",
-            .model,
-            patch.model_preference != null and patch.model_preference.?.provider == .gateway,
-            application,
-        );
-        removeLegacyLeaf(
-            &entry.value_ptr.object,
             "permission_mode",
             .permission_mode,
             patch.permission_mode != null,
@@ -1767,13 +1743,6 @@ fn cleanupLegacyWorkspacePreferences(
             "collapse_tool_calls",
             .collapse_tool_calls,
             patch.collapse_tool_calls != null,
-            application,
-        );
-        removeLegacyLeaf(
-            &entry.value_ptr.object,
-            "update_channel",
-            .update_channel,
-            patch.update_channel != null,
             application,
         );
         removeLegacyLeaf(
@@ -1835,7 +1804,7 @@ fn cleanupLegacyWorkspacePreferences(
 /// The settings paths a patch writes whose workspace copies go too, beyond the
 /// `/settings` cleanup above. `sound` copies go only for `fx config`: `/sound`
 /// keeps a workspace's sound, and its notice says that value wins there.
-fn configWrittenPaths(patch: UserSettingsPatch) [17]?[]const u8 {
+fn configWrittenPaths(patch: UserSettingsPatch) [16]?[]const u8 {
     const fx_config = patch.from_fx_config;
     return .{
         if (fx_config and patch.notification_turn_end != null) "sound.turn_end" else null,
@@ -1844,7 +1813,6 @@ fn configWrittenPaths(patch: UserSettingsPatch) [17]?[]const u8 {
         if (patch.theme != null) "theme" else null,
         if (patch.sandbox_team != null) "sandbox_team" else null,
         if (patch.sandbox_project != null) "sandbox_project" else null,
-        if (patch.auto_upgrade != null) "auto_upgrade" else null,
         if (patch.rex_resume_rule != null) "rex_resume_rule" else null,
         if (patch.max_agent_steps != null) "max_agent_steps" else null,
         if (patch.max_tool_result_bytes != null) "max_tool_result_bytes" else null,
@@ -2241,17 +2209,6 @@ fn putModelPreference(
     };
     const provider_key = if (preference.provider == .configured) try arena.dupe(u8, preference.provider.label()) else preference.provider.label();
     changed = try putString(arena, models, provider_key, preference.model) or changed;
-    if (comptime fleet_profile.enabled) return changed;
-    const legacy_key = switch (preference.provider) {
-        .gateway => "model",
-        .codex => "codex_model",
-        .grok => "grok_model",
-        .google, .configured => return changed,
-    };
-    if (root.contains(legacy_key)) {
-        _ = root.orderedRemove(legacy_key);
-        changed = true;
-    }
     return changed;
 }
 
@@ -2531,16 +2488,6 @@ fn validateKnownSettingsObject(
             return error.InvalidSettingsFormat;
         }
     }
-    if (comptime !fleet_profile.enabled) {
-        if (object.get("codex_model")) |value| {
-            if (value != .string) return error.InvalidSettingsFormat;
-            try validateModel(value.string);
-        }
-        if (object.get("grok_model")) |value| {
-            if (value != .string) return error.InvalidSettingsFormat;
-            try validateModel(value.string);
-        }
-    }
     if (object.get("models")) |value| {
         if (value != .object) return error.InvalidSettingsFormat;
         var iterator = value.object.iterator();
@@ -2590,14 +2537,9 @@ fn validateKnownSettingsObject(
     if (object.get("provider_order")) |value| {
         if (!provider_order.checkJson(value)) return error.InvalidSettingsFormat;
     }
-    inline for (&.{ "context", "fast_mode", "ultrafast_mode", "auto_upgrade", "rex_resume_rule", "slash_menu_categories", "yolo_acknowledged", "provider_strict" }) |key| {
+    inline for (&.{ "context", "fast_mode", "ultrafast_mode", "rex_resume_rule", "slash_menu_categories", "yolo_acknowledged", "provider_strict" }) |key| {
         if (object.get(key)) |value| {
             if (value != .bool) return error.InvalidSettingsFormat;
-        }
-    }
-    if (object.get("update_channel")) |value| {
-        if (value != .string or update_target.Channel.parse(value.string) == null) {
-            return error.InvalidSettingsFormat;
         }
     }
     if (object.get("effort")) |value| {
@@ -2820,14 +2762,12 @@ test "user patch writes user preferences at top level" {
     defer store.deinit(alloc);
 
     var outcome = try store.applyUserPatch(alloc, .{
-        .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-5.4" },
         .permission_mode = .yolo,
         .yolo_acknowledged = true,
         .effort = types.ReasoningEffort.literal("high"),
         .fast_mode = true,
         .slash_menu_categories = false,
-        .update_channel = .dev,
-        .auto_upgrade = false,
         .prompt_history_enabled = false,
         .statusline_item = .{ .item = .context, .enabled = true },
         .notification_turn_end = true,
@@ -2842,14 +2782,12 @@ test "user patch writes user preferences at top level" {
 
     const bytes = try store.readPrimaryForTest(alloc);
     defer alloc.free(bytes);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"models\":{\"gateway\":\"openai/gpt-5.4\"}") != null);
+    try std.testing.expect(std.mem.find(u8, bytes, "\"models\":{\"omlx\":\"openai/gpt-5.4\"}") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"permission_mode\":\"full-access\"") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"yolo_acknowledged\":true") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"effort\":\"high\"") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"fast_mode\":true") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"slash_menu_categories\":false") != null);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"update_channel\":\"dev\"") != null);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"auto_upgrade\":false") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"prompt_history\":{\"enabled\":false}") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"status_line\":{\"context\":true}") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"sound\":{\"turn_end\":true,\"attention_required\":false}") != null);
@@ -2876,7 +2814,7 @@ test "user patch retires presentation settings without rejecting their values" {
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);
 
-    var outcome = try store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" } });
+    var outcome = try store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-5.4" } });
     defer outcome.deinit(alloc);
     try std.testing.expect(outcome == .committed);
 
@@ -3359,9 +3297,9 @@ test "user patch snapshots and removes legacy workspace copies" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     const original =
-        "{\"model\":\"old/global\",\"future\":7,\"workspaces\":{" ++
-        "\"/workspace/a\":{\"model\":\"workspace/a\",\"permission_mode\":\"ask\",\"input_appearance\":\"lines\",\"sandbox\":\"none\"}," ++
-        "\"/workspace/b\":{\"model\":\"workspace/b\",\"permission_mode\":\"auto\",\"input_appearance\":\"lines\",\"effort\":\"low\"}," ++
+        "{\"models\":{\"omlx\":\"old/global\"},\"future\":7,\"workspaces\":{" ++
+        "\"/workspace/a\":{\"permission_mode\":\"ask\",\"input_appearance\":\"lines\",\"sandbox\":\"none\"}," ++
+        "\"/workspace/b\":{\"permission_mode\":\"auto\",\"input_appearance\":\"lines\",\"effort\":\"low\"}," ++
         "\"legacy-string\":\"preserve-me\"}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", original);
 
@@ -3371,23 +3309,21 @@ test "user patch snapshots and removes legacy workspace copies" {
     defer store.deinit(alloc);
 
     var outcome = try store.applyUserPatch(alloc, .{
-        .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-5.4" },
         .permission_mode = .auto,
     });
     defer outcome.deinit(alloc);
 
     try std.testing.expect(outcome == .committed);
-    try std.testing.expectEqual(@as(usize, 4), outcome.committed.cleanup.fields_removed);
+    try std.testing.expectEqual(@as(usize, 2), outcome.committed.cleanup.fields_removed);
     try std.testing.expectEqual(@as(usize, 2), outcome.committed.cleanup.workspaces_changed);
-    try std.testing.expectEqual(@as(usize, 2), outcome.committed.cleanup.recovery_paths.len);
+    try std.testing.expectEqual(@as(usize, 1), outcome.committed.cleanup.recovery_paths.len);
 
     const bytes = try store.readPrimaryForTest(alloc);
     defer alloc.free(bytes);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"models\":{\"gateway\":\"openai/gpt-5.4\"}") != null);
+    try std.testing.expect(std.mem.find(u8, bytes, "\"models\":{\"omlx\":\"openai/gpt-5.4\"}") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"permission_mode\":\"auto\"") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "input_appearance") == null);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"model\":\"workspace/a\"") == null);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"model\":\"workspace/b\"") == null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"permission_mode\":\"ask\"") == null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"input_appearance\":\"lines\"") == null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"sandbox\":\"none\"") != null);
@@ -3444,40 +3380,6 @@ test "fx config set and unset remove the workspace copy they would lose to" {
     if (parsed.value.object.get("workspaces")) |workspaces| try std.testing.expect(workspaces.object.get("/workspace") == null);
 }
 
-test "update channel patch removes legacy workspace copies" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try writeStoreFixture(
-        tmp.dir,
-        "home/.fx/settings.json",
-        "{\"update_channel\":\"stable\",\"workspaces\":{\"/workspace\":{\"update_channel\":\"dev\",\"sandbox\":\"none\"}}}\n",
-    );
-
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home, .writable);
-    defer store.deinit(alloc);
-
-    var outcome = try store.applyUserPatch(alloc, .{ .update_channel = .dev });
-    defer outcome.deinit(alloc);
-    try std.testing.expect(outcome == .committed);
-    try std.testing.expectEqual(@as(usize, 1), outcome.committed.cleanup.fields_removed);
-    try std.testing.expectEqual(@as(usize, 1), outcome.committed.cleanup.workspaces_changed);
-    try std.testing.expectEqual(@as(usize, 1), outcome.committed.cleanup.recovery_paths.len);
-
-    const bytes = try store.readPrimaryForTest(alloc);
-    defer alloc.free(bytes);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"update_channel\":\"dev\"") != null);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"sandbox\":\"none\"") != null);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
-    defer parsed.deinit();
-    const workspace = parsed.value.object.get("workspaces").?.object.get("/workspace").?.object;
-    try std.testing.expect(workspace.get("update_channel") == null);
-}
-
 test "slash menu category patch removes legacy workspace copies" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -3514,7 +3416,7 @@ test "later migration refreshes the bounded field recovery snapshot" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     const first_original =
-        "{\"workspaces\":{\"/workspace/a\":{\"model\":\"legacy/one\"}}}\n";
+        "{\"workspaces\":{\"/workspace/a\":{\"permission_mode\":\"ask\"}}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", first_original);
 
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
@@ -3522,7 +3424,7 @@ test "later migration refreshes the bounded field recovery snapshot" {
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);
 
-    var first = try store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "user/one" } });
+    var first = try store.applyUserPatch(alloc, .{ .permission_mode = .auto });
     defer first.deinit(alloc);
     const first_path = try alloc.dupe(
         u8,
@@ -3531,9 +3433,9 @@ test "later migration refreshes the bounded field recovery snapshot" {
     defer alloc.free(first_path);
 
     const second_original =
-        "{\"model\":\"user/one\",\"workspaces\":{\"/workspace/b\":{\"model\":\"legacy/two\"}}}\n";
+        "{\"permission_mode\":\"auto\",\"workspaces\":{\"/workspace/b\":{\"permission_mode\":\"ask\"}}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", second_original);
-    var second = try store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "user/two" } });
+    var second = try store.applyUserPatch(alloc, .{ .permission_mode = .auto });
     defer second.deinit(alloc);
 
     try std.testing.expect(std.mem.eql(
@@ -3563,7 +3465,7 @@ test "later migration refreshes the bounded field recovery snapshot" {
     var iterator = backups.iterate();
     var migration_count: usize = 0;
     while (try iterator.next(io_mod.getIo())) |entry| {
-        if (std.mem.startsWith(u8, entry.name, "settings.json.preference-migration.model")) {
+        if (std.mem.startsWith(u8, entry.name, "settings.json.preference-migration.permission_mode")) {
             migration_count += 1;
         }
     }
@@ -3612,8 +3514,8 @@ test "migration snapshot failure leaves primary byte identical" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     const original =
-        "{\"model\":\"old/global\",\"workspaces\":{" ++
-        "\"/workspace/a\":{\"model\":\"workspace/a\",\"sandbox\":\"none\"}}}\n";
+        "{\"permission_mode\":\"ask\",\"workspaces\":{" ++
+        "\"/workspace/a\":{\"permission_mode\":\"ask\",\"sandbox\":\"none\"}}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", original);
 
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
@@ -3624,7 +3526,7 @@ test "migration snapshot failure leaves primary byte identical" {
 
     try std.testing.expectError(
         error.SettingsMigrationSnapshotFailed,
-        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" } }),
+        store.applyUserPatch(alloc, .{ .permission_mode = .auto }),
     );
 
     const bytes = try store.readPrimaryForTest(alloc);
@@ -3708,7 +3610,7 @@ test "oversized migration candidate fails before creating recovery snapshot" {
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
 
     const original_len = max_settings_bytes - 100;
-    const prefix = "{\"workspaces\":{\"/workspace/a\":{\"model\":\"x\",\"future\":true}},\"pad\":\"";
+    const prefix = "{\"workspaces\":{\"/workspace/a\":{\"permission_mode\":\"ask\",\"future\":true}},\"pad\":\"";
     const suffix = "\"}\n";
     const original = try alloc.alloc(u8, original_len);
     defer alloc.free(original);
@@ -3728,7 +3630,7 @@ test "oversized migration candidate fails before creating recovery snapshot" {
 
     try std.testing.expectError(
         error.SettingsTooLarge,
-        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = model } }),
+        store.applyUserPatch(alloc, .{ .permission_mode = .auto, .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = model } }),
     );
     const bytes = try store.readPrimaryForTest(alloc);
     defer alloc.free(bytes);
@@ -3948,7 +3850,7 @@ test "user patch traces metadata without settings content" {
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);
     var outcome = try store.applyUserPatch(alloc, .{
-        .model_preference = .{ .provider = .gateway, .model = "FX_MODEL_SECRET" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "FX_MODEL_SECRET" },
         .fast_mode = true,
     });
     defer outcome.deinit(alloc);
@@ -4016,7 +3918,7 @@ test "multi-value user patch commits model effort and fast mode once" {
     defer store.deinit(alloc);
 
     var outcome = try store.applyUserPatch(alloc, .{
-        .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" },
+        .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = "openai/gpt-5.4" },
         .effort = types.ReasoningEffort.literal("high"),
         .fast_mode = false,
     });
@@ -4101,7 +4003,7 @@ test "oversized candidate leaves prior primary unchanged" {
     @memset(oversized_model, 'm');
     try std.testing.expectError(
         error.InvalidDurableField,
-        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = oversized_model } }),
+        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = model_provider.parse("omlx").?, .model = oversized_model } }),
     );
     const primary = try store.readPrimaryForTest(alloc);
     defer alloc.free(primary);
@@ -4494,7 +4396,7 @@ test "indeterminate migration retains recovery metadata for the caller" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     const original =
-        "{\"workspaces\":{\"/workspace/a\":{\"model\":\"legacy/model\",\"future\":true}}}\n";
+        "{\"workspaces\":{\"/workspace/a\":{\"permission_mode\":\"ask\",\"future\":true}}}\n";
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", original);
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
     defer alloc.free(home);
@@ -4504,7 +4406,7 @@ test "indeterminate migration retains recovery metadata for the caller" {
 
     try std.testing.expectError(
         error.SettingsCommitIndeterminate,
-        store.applyUserPatch(alloc, .{ .model_preference = .{ .provider = .gateway, .model = "user/model" } }),
+        store.applyUserPatch(alloc, .{ .permission_mode = .auto }),
     );
     var cleanup = store.takeFailureCleanup();
     defer cleanup.deinit(alloc);
@@ -5247,7 +5149,7 @@ test "a shortcut set adds one key and keeps every other profile key" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const home = try shortcutFixtureHome(alloc, &tmp, "{\"theme\":\"dark\",\"models\":{\"gateway\":\"openai/gpt-5\"},\"shortcuts\":{\"alt+m\":\"/model\"}}\n");
+    const home = try shortcutFixtureHome(alloc, &tmp, "{\"theme\":\"dark\",\"models\":{\"omlx\":\"openai/gpt-5\"},\"shortcuts\":{\"alt+m\":\"/model\"}}\n");
     defer alloc.free(home);
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);

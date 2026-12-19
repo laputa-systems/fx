@@ -199,14 +199,6 @@ test "an agent whose tool set has no built-in read_file loads no outside rule fi
     TestHost.reset();
     try std.testing.expect(!policy.allows(policy.context, rules_path_for_test));
     try std.testing.expectEqual(@as(usize, 0), TestHost.calls);
-
-    // A host tool named read_file is not fx's read either.
-    var host_read = test_support.test_tools[2];
-    host_read.executor_kind = .host;
-    const host_only = [_]tool_dispatch.Tool{host_read};
-    deps.tool_registry = .{ .tools = &host_only };
-    try std.testing.expect(!policy.allows(policy.context, rules_path_for_test));
-    try std.testing.expectEqual(@as(usize, 0), TestHost.calls);
 }
 
 test "a root agent's outside rule file is judged under the live root mode and the turn's grants" {

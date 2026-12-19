@@ -5,7 +5,6 @@ const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
 const host_contract = @import("../hosts/host.zig");
 const host_target = @import("../hosts/target.zig");
-const build_options = @import("build_options");
 const native_keychain = @import("../hosts/native_keychain.zig");
 const io_mod = @import("../shared/io.zig");
 const leased_lock = @import("../shared/leased_lock.zig");
@@ -183,16 +182,10 @@ fn keychainPresence() native_keychain.Error!host_contract.SecretStorePresence {
     return native_keychain.oauthSessionPresence();
 }
 
-/// libfx never reads or writes fx's saved login: its hosts pass every
-/// credential (`sdk/README.md`). So its native addon leaves the login store
-/// out, as a wasm host's builds leave out the native one.
-const without_login_store = !host_target.is_wasm and build_options.libfx_kernel;
-
 /// Whether this process's key, or else the last key, has a login, or the old
 /// record holds one that a read moves. It reads no secret and binds nothing.
 pub fn presence() host_contract.SecretStorePresence {
     if (comptime host_target.is_wasm) return oldRecordPresence();
-    if (comptime without_login_store) return .missing;
     // An old record file that fx cannot trust, such as one others can read,
     // stays unavailable: a read refuses it rather than moving it.
     const old_file = oldRecordFilePresence();
@@ -242,7 +235,6 @@ fn oldRecordPresence() host_contract.SecretStorePresence {
 /// (`requireWritableLoginStore`).
 pub fn requireSignInStorage() error{CredentialStorageUnavailable}!void {
     if (comptime host_target.is_wasm) return;
-    if (comptime without_login_store) return error.CredentialStorageUnavailable;
     const file_exists = try session_presence.requireWritableProfileFile(auth_file_name, mutation_lock_file_name);
     try requireSignInDestination(storageBackend(), file_exists, keychainBackend());
     try requireWritableLoginStore();
@@ -1332,7 +1324,7 @@ fn dropEmptyOldRecord(alloc: Allocator) void {
 /// plain file of one link. Null when the index reads, is missing, or is one
 /// a sign-in rebuilds (`LoginStore.readIndexForChange`).
 pub fn loginIndexRefusalText(buffer: []u8) ?[]const u8 {
-    if (comptime host_target.is_wasm or without_login_store) return null;
+    if (comptime host_target.is_wasm) return null;
     const home = io_mod.homeDir() orelse return null;
     var store = (LoginStore.open(false) catch return null) orelse return null;
     defer store.close();
@@ -1955,7 +1947,6 @@ fn isLoopbackHttpUrl(url: []const u8, require_origin: bool) bool {
 /// saved into the login store first; null when there is none.
 pub fn load(alloc: Allocator) !?Session {
     if (comptime host_target.is_wasm) return loadFromHost(alloc, js_host_auth.oauth_session_store);
-    if (comptime without_login_store) return null;
     if (io_mod.homeDir() == null) {
         debug_trace.logf("auth", "session load skipped step=home err=HomeNotSet", .{});
         return null;
@@ -2061,7 +2052,6 @@ pub fn saveNewSessionGated(alloc: Allocator, session: Session, gate: save_gate.S
         if (!gate.enter()) return error.Cancelled;
         return mutation.save(alloc, session);
     }
-    if (comptime without_login_store) return error.CredentialStorageUnavailable;
     saveNewLogin(alloc, session, gate) catch |err| return session_presence.storageError(auth_file_name, err);
 }
 
@@ -2083,7 +2073,6 @@ pub fn beginExistingMutation(alloc: Allocator) !?Mutation {
     if (comptime host_target.is_wasm) {
         return @as(?Mutation, HostMutation.init(js_host_auth.oauth_session_store));
     }
-    if (comptime without_login_store) return null;
     return beginKeyMutation(alloc, null) catch |err| return session_presence.storageError(auth_file_name, err);
 }
 
@@ -2092,7 +2081,7 @@ pub fn beginExistingMutation(alloc: Allocator) !?Mutation {
 /// process uses plays no part: the pick changes the login the person picked
 /// from. Null when there is no login store or no login of that key.
 pub fn beginSessionMutation(alloc: Allocator, session: Session) !?Mutation {
-    if (comptime host_target.is_wasm or without_login_store) return beginExistingMutation(alloc);
+    if (comptime host_target.is_wasm) return beginExistingMutation(alloc);
     const key = sessionKey(session) catch return beginExistingMutation(alloc);
     return beginKeyMutation(alloc, key.slice()) catch |err| return session_presence.storageError(auth_file_name, err);
 }
@@ -2419,7 +2408,7 @@ pub const KeptTeam = struct {
 /// lock: `keepTeam` replaces the file in one rename, so a reader sees either
 /// the old file or the new one.
 pub fn loadKeptTeam(alloc: Allocator) ?KeptTeam {
-    if (comptime host_target.is_wasm or without_login_store) return null;
+    if (comptime host_target.is_wasm) return null;
     return readKeptTeam(alloc) catch |err| {
         debug_trace.logf("auth", "kept team ignored reason={s}", .{@errorName(err)});
         return null;
@@ -3486,53 +3475,6 @@ test "OAuth session mutation lock serializes independent handles" {
             .{},
         ),
     );
-}
-
-test "the fx login lock records each wait it makes, and none for a lock it only tries" {
-    sign_in_trace.reset();
-    defer sign_in_trace.reset();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    // A lock fx only tries (wait 0) is no wait: taken or busy, it records nothing.
-    var held = try lockMutationWithOps(.{ .dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true }) }, 0, .{});
-    try std.testing.expectError(
-        error.LockBusy,
-        lockMutationWithOps(.{ .dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true }) }, 0, .{}),
-    );
-    var events: [sign_in_trace.ring_capacity]sign_in_trace.Event = undefined;
-    try std.testing.expectEqual(@as(usize, 0), sign_in_trace.snapshot(&events));
-
-    // A wait that runs out while another holds the lock gives up.
-    try std.testing.expectError(
-        error.LockBusy,
-        lockMutationWithOps(.{ .dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true }) }, 50, .{}),
-    );
-    held.deinit();
-
-    // A free lock is taken; any other lock error is recorded by name.
-    var taken = try lockMutationWithOps(.{ .dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true }) }, 50, .{});
-    taken.deinit();
-    const Denied = struct {
-        fn tryLock(_: ?*anyopaque, _: std.Io.File) anyerror!bool {
-            return error.AccessDenied;
-        }
-    };
-    // The caller sees a storage failure; the record keeps the lock's own error.
-    try std.testing.expectError(
-        error.CredentialStorageUnavailable,
-        lockMutationWithOps(.{ .dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true }) }, 50, .{ .try_lock = Denied.tryLock }),
-    );
-
-    try std.testing.expectEqual(@as(usize, 3), sign_in_trace.snapshot(&events));
-    try std.testing.expect(events[0].failed);
-    try std.testing.expect(std.mem.startsWith(u8, events[0].detail(), "outcome=given_up waited_ms="));
-    try std.testing.expect(std.mem.endsWith(u8, events[0].detail(), " limit_ms=50"));
-    try std.testing.expect(!events[1].failed);
-    try std.testing.expect(std.mem.startsWith(u8, events[1].detail(), "outcome=taken waited_ms="));
-    try std.testing.expect(events[2].failed);
-    try std.testing.expect(std.mem.startsWith(u8, events[2].detail(), "outcome=AccessDenied waited_ms="));
-    for (events[0..3]) |*event| try std.testing.expectEqualStrings("lock_wait", event.name());
 }
 
 test "oauth E2E issuer override accepts loopback HTTP only" {

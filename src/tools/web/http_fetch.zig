@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const io_mod = @import("../../core/shared/io.zig");
 const close_latch = @import("../../core/shared/close_latch.zig");
@@ -545,7 +544,6 @@ fn walkAwayResolve(job: *ResolveJob, err: anyerror) anyerror {
 }
 
 fn dnsTestHold() void {
-    if (comptime build_options.libfx) return;
     const ready_path = io_mod.getenvAbsolutePath("FX_TEST_WEB_FETCH_DNS_READY") orelse return;
     const release_path = io_mod.getenvAbsolutePath("FX_TEST_WEB_FETCH_DNS_RELEASE") orelse return;
     test_markers.pauseUntilRelease(ready_path, "dns_ready", release_path);
@@ -1922,7 +1920,7 @@ fn monotonicMillis() i64 {
 }
 
 test "once a close saved, web_fetch's own connect holds before it connects, and connects only when the hold ends" {
-    if (comptime builtin.single_threaded or builtin.target.os.tag == .wasi) return error.SkipZigTest;
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
     const io = std.testing.io;
     close_latch.resetForTest();
     defer close_latch.resetForTest();

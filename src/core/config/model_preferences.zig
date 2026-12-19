@@ -67,13 +67,16 @@ pub const Preferences = struct {
 test "model preferences are bounded and provider keyed" {
     var preferences: Preferences = .{};
     defer preferences.deinit(std.testing.allocator);
-    try preferences.putCopy(std.testing.allocator, .gateway, "gateway/model");
-    try preferences.putCopy(std.testing.allocator, .codex, "gpt-5.4");
-    try preferences.putCopy(std.testing.allocator, .codex, "gpt-5.6-sol");
-    try preferences.putCopy(std.testing.allocator, model_provider.parse("local").?, "local-model");
-    try std.testing.expectEqualStrings("gateway/model", preferences.get(.gateway).?);
-    try std.testing.expectEqualStrings("gpt-5.6-sol", preferences.get(.codex).?);
-    try std.testing.expectEqualStrings("local-model", preferences.get(model_provider.parse("local").?).?);
-    try std.testing.expect(preferences.get(.grok) == null);
+    const openrouter = model_provider.parse("openrouter").?;
+    const opencode_go = model_provider.parse("opencode-go").?;
+    const omlx = model_provider.parse("omlx").?;
+    try preferences.putCopy(std.testing.allocator, openrouter, "vendor/model");
+    try preferences.putCopy(std.testing.allocator, opencode_go, "glm-5.1");
+    try preferences.putCopy(std.testing.allocator, opencode_go, "kimi-k2.7");
+    try preferences.putCopy(std.testing.allocator, omlx, "local-model");
+    try std.testing.expectEqualStrings("vendor/model", preferences.get(openrouter).?);
+    try std.testing.expectEqualStrings("kimi-k2.7", preferences.get(opencode_go).?);
+    try std.testing.expectEqualStrings("local-model", preferences.get(omlx).?);
+    try std.testing.expect(preferences.get(model_provider.parse("other").?) == null);
     try std.testing.expectEqual(@as(usize, 3), preferences.count());
 }

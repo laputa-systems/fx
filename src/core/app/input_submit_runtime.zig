@@ -1,6 +1,5 @@
 const std = @import("std");
 const agents = @import("../agents/agents.zig");
-const runtime_profile = @import("../hosts/runtime_profile.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const paste_blocks = @import("../input/pasted_blocks.zig");
 const registered_entities = @import("../input/registered_entities.zig");
@@ -15,7 +14,6 @@ const worker_runtime = @import("../agent/worker_runtime.zig");
 const compaction_activity = @import("../output/compaction_activity.zig");
 const input_completion_runtime = @import("input_completion_runtime.zig");
 const input_limit_feedback = @import("input_limit_feedback.zig");
-const app_upgrade_runtime = @import("app_upgrade_runtime.zig");
 const app_session_runtime = @import("app_session_runtime.zig");
 
 const submission_state = @import("../session/submission_state.zig");
@@ -498,13 +496,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 }
                 agent.submission.pending.?.credential_admitted = true;
                 pending = &agent.submission.pending.?;
-            }
-
-            if (comptime @hasDecl(App, "collectPendingTokenPass")) {
-                if (App.collectPendingTokenPass(app, agent) == .pending) {
-                    noteWait(pending, .checking_token_pass);
-                    return;
-                }
             }
 
             if (comptime @hasDecl(App, "collectPendingSkillRefresh")) {
@@ -1034,29 +1025,6 @@ pub fn SubmitRuntime(comptime App: type) type {
         }
 
         pub fn submit(app: *App, max_prompt_history: usize) !void {
-            // A pending upgrade restart never holds a prompt: it goes out at
-            // once, and the restart waits for the next idle moment. Only in
-            // the moment after the held turns were let go for the relaunch
-            // does the text stay in the composer. `/quit` still quits.
-            // A host that never upgrades itself has no restart to wait for.
-            const restart_waits = comptime runtime_profile.allows(App, .auto_upgrade) and @hasField(App, "upgrader") and @hasField(@FieldType(App, "upgrader"), "restart");
-            const restart: app_upgrade_runtime.PromptRestart = if (comptime restart_waits)
-                (if (submitsQuit(app) or composerSendsNothing(app)) .go else app_upgrade_runtime.Runtime(App).restartWhenIdleForPrompt(app))
-            else
-                .go;
-            // The held turns go on only after this submit has queued the
-            // prompt or refused it, so the steering's cancel is set before a
-            // held turn wakes and sees it (`worker_runtime.holdForRestart`).
-            defer if (restart == .go_release_held_turns) {
-                if (comptime @hasDecl(App, "cancelTurnYields")) app.cancelTurnYields();
-            };
-            if (comptime restart_waits) {
-                if (restart == .stay) {
-                    debug_trace.logf("input", "submit held reason=upgrade_restart_releasing input_bytes={d}", .{app.input_runtime.edit_state.input.items.len});
-                    try app_upgrade_runtime.Runtime(App).writeHeldPromptNotice(app);
-                    return;
-                }
-            }
             if (comptime agents.hasAgentField(App, "worker")) {
                 if (comptime @hasDecl(@TypeOf(agents.screenAgentOf(app).worker), "compactionActivitySnapshot")) {
                     const observed = agents.screenAgentOf(app).worker.compactionActivitySnapshot();
@@ -1487,18 +1455,11 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
         }
 
-        /// Whether the composer holds exactly `/quit` (or an alias of it),
-        /// which still runs while fx waits to restart for an upgrade.
-        fn submitsQuit(app: *App) bool {
-            const text = std.mem.trim(u8, app.input_runtime.edit_state.input.items, " \t\r\n");
-            return command_specs.matchesSlashExact(app.slashRegistry(), text, .quit);
-        }
-
         /// Whether Enter sends nothing: the composer's text, its pastes
         /// expanded, is blank. Each image the composer shows is a
         /// placeholder in that text, so an image staged without one does not
-        /// count. `submit` sends nothing then, `composerOnEnter` calls it
-        /// empty, and a waiting upgrade restart stays as it is.
+        /// count. `submit` sends nothing then, and `composerOnEnter` calls it
+        /// empty.
         fn composerSendsNothing(app: *const App) bool {
             return paste_blocks.expandsToBlank(app.input_runtime.edit_state.input.items, app.input_runtime.entities.pasted_blocks.items);
         }
@@ -3046,7 +3007,6 @@ const PendingLifecycleFake = struct {
     } = .{},
     skill_refresh: enum { pending, current, failed } = .current,
     credential: CredentialReadiness = .current,
-    token_pass: enum { pending, current } = .current,
     skill_refresh_checks: usize = 0,
     /// The refreshes a prompt asked for itself, and the one that ran while the
     /// prompt was written, which the next installed prompt takes.
@@ -3136,10 +3096,6 @@ const PendingLifecycleFake = struct {
         // A check that passes chose a credential for the agent's own provider.
         if (self.credential == .current) self.credential_holds = true;
         return self.credential;
-    }
-
-    pub fn collectPendingTokenPass(self: *PendingLifecycleFake, _: anytype) @TypeOf(self.token_pass) {
-        return self.token_pass;
     }
 
     pub fn waitingPromptCredentialHolds(self: *PendingLifecycleFake, _: anytype, view: submission_state.PromptView) bool {
@@ -3862,17 +3818,15 @@ test "a waiting prompt says what it waits for at each step, and each wait starts
     try std.testing.expectEqual(PendingPhase.adopted, app.agent().submission.pending.?.phase);
     try std.testing.expectEqual(installed, app.agent().submission.wait().?);
 
-    const steps = [_]struct { credential: PendingLifecycleFake.CredentialReadiness, token_pass: @TypeOf(app.token_pass), skill_refresh: @TypeOf(app.skill_refresh), expected: wait.Name }{
-        .{ .credential = .{ .pending = .reading_keychain }, .token_pass = .current, .skill_refresh = .current, .expected = .reading_keychain },
-        .{ .credential = .{ .pending = .refreshing_sign_in }, .token_pass = .current, .skill_refresh = .current, .expected = .refreshing_sign_in },
-        .{ .credential = .{ .pending = .switching_provider }, .token_pass = .current, .skill_refresh = .current, .expected = .switching_provider },
-        .{ .credential = .current, .token_pass = .pending, .skill_refresh = .current, .expected = .checking_token_pass },
-        .{ .credential = .current, .token_pass = .current, .skill_refresh = .pending, .expected = .loading_skills },
+    const steps = [_]struct { credential: PendingLifecycleFake.CredentialReadiness, skill_refresh: @TypeOf(app.skill_refresh), expected: wait.Name }{
+        .{ .credential = .{ .pending = .reading_keychain }, .skill_refresh = .current, .expected = .reading_keychain },
+        .{ .credential = .{ .pending = .refreshing_sign_in }, .skill_refresh = .current, .expected = .refreshing_sign_in },
+        .{ .credential = .{ .pending = .switching_provider }, .skill_refresh = .current, .expected = .switching_provider },
+        .{ .credential = .current, .skill_refresh = .pending, .expected = .loading_skills },
     };
     var previous = installed;
     for (steps) |step| {
         app.credential = step.credential;
-        app.token_pass = step.token_pass;
         app.skill_refresh = step.skill_refresh;
         Runtime.collectPendingSubmissionFacts(&app, (&app).agent());
         try std.testing.expectEqual(PendingPhase.adopted, app.agent().submission.pending.?.phase);
@@ -3898,15 +3852,11 @@ test "a hidden prompt names the same waits as one on screen, and keeps its wait 
     var app = try pendingLifecycleFake(std.testing.allocator, 653);
     defer app.deinit();
     Runtime.noteCommittedFrame(&app, (&app).agent());
-    app.token_pass = .pending;
+    app.skill_refresh = .pending;
     Runtime.collectPendingSubmissionFacts(&app, (&app).agent());
     try std.testing.expect(app.agent().submission.pending.?.credential_admitted);
 
     // Off screen, each step it can take names its wait as it does on screen.
-    Runtime.collectHiddenPendingSubmissionFacts(&app, (&app).agent());
-    try std.testing.expectEqual(wait.Name.checking_token_pass, app.agent().submission.wait().?.name);
-    app.token_pass = .current;
-    app.skill_refresh = .pending;
     Runtime.collectHiddenPendingSubmissionFacts(&app, (&app).agent());
     const loading = app.agent().submission.wait().?;
     try std.testing.expectEqual(wait.Name.loading_skills, loading.name);
@@ -4177,25 +4127,6 @@ test "a held prompt's image snapshots go to the worker with it, and are deleted 
     dropped.agent().pending_images.clearRetainingCapacity();
     try std.testing.expectEqual(@as(usize, 2), Runtime.clearPendingSubmissionForSessionTransition(&dropped, (&dropped).agent()));
     try expectPendingSnapshotMissing(dropped_path);
-}
-
-test "a prompt that waited for a sign-in records that it went on" {
-    const Runtime = SubmitRuntime(PendingLifecycleFake);
-    sign_in_trace.reset();
-    defer sign_in_trace.reset();
-    var app = try pendingLifecycleFake(std.testing.allocator, 807);
-    defer app.deinit();
-    Runtime.noteCommittedFrame(&app, (&app).agent());
-    app.agent().submission.pending.?.phase = .awaiting_auth;
-
-    try std.testing.expect(Runtime.resumePendingPromptAfterAuth(&app, (&app).agent(), "auth_completion"));
-    try std.testing.expectEqual(PendingPhase.adopted, app.agent().submission.pending.?.phase);
-    var events: [1]sign_in_trace.Event = undefined;
-    try std.testing.expectEqual(@as(usize, 1), sign_in_trace.snapshot(&events));
-    try std.testing.expectEqualStrings("prompt", events[0].name());
-    try std.testing.expect(!events[0].failed);
-    try std.testing.expectEqualStrings("outcome=resumed screen=main turn_id=807 trigger=auth_completion", events[0].detail());
-    try std.testing.expect(Runtime.cancelPendingSubmission(&app, (&app).agent()));
 }
 
 /// A fake whose prompt has its frame and passed its credential check, and waits for its skill refresh.

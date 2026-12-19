@@ -457,7 +457,7 @@ class BoundaryCheckTests(unittest.TestCase):
     def test_a_place_a_reach_rule_bans_that_is_gone_fails_the_check(self) -> None:
         # The #5542 deep review: a banned file or folder that moved left the
         # rule nothing to guard, and it passed.
-        for name, gone in (("agents", "src/core/terminal"), ("agents", "src/main.zig"), ("session-store", "src/core/session/libfx_journal.zig")):
+        for name, gone in (("agents", "src/core/terminal"), ("agents", "src/main.zig"), ("session-store", "src/core/session/session_persistence.zig")):
             with self.subTest(name, gone=gone):
                 repo = Repo(self)
                 target = repo.path / gone
@@ -1552,7 +1552,7 @@ class SessionStoreTests(unittest.TestCase):
         repo.write(
             {
                 "src/acp/new.zig": (
-                    'const libfx_journal = @import("../core/session/libfx_journal.zig");\n'
+                    'const std = @import("std");\n'
                     "fn any(session: anytype) void {\n"
                     "    switch (session.sink) {\n"
                     "        inline else => |payload| _ = payload,\n"
@@ -1667,22 +1667,19 @@ class SessionStoreTests(unittest.TestCase):
                     'const by_name = @field(server, "has_v2_session_store");\n'
                 ),
                 "src/acp/snapshot.zig": (
-                    'const store = @import("../core/session/js_host_session_store.zig");\n'
+                    'const std = @import("std");\n'
                     "fn kept(session: anytype) bool {\n"
                     "    return session.sink.keeps(.whole_session);\n"
                     "}\n"
                     'const persistence = @import("../core/session/session_persistence.zig");\n'
-                    'const journal_wait = @import("../core/hosts/js_host_journal.zig");\n'
+                    "const journal_wait = 0;\n"
                 ),
                 "src/core/session/session_sink.zig": "fn journalOf(sink: anytype) void {\n    switch (sink) {}\n}\n",
             }
         )
         result = repo.check("session-store")
         self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn(b'src/acp/new.zig:1:@import("../core/session/libfx_journal.zig")', result.stderr)
-        self.assertIn(b'src/acp/snapshot.zig:1:@import("../core/session/js_host_session_store.zig")', result.stderr)
         self.assertIn(b'src/acp/snapshot.zig:5:@import("../core/session/session_persistence.zig")', result.stderr)
-        self.assertIn(b'src/acp/snapshot.zig:6:@import("../core/hosts/js_host_journal.zig")', result.stderr)
         for line in (3, 6, 16, 17, 18, 19, 21, 22, 24, 27, 31, 35, 39, 44, 49, 53, 56, 59, 65, 70, 73, 76, 77, 83, 89, 92, 95, 99, 100):
             self.assertIn(f"src/acp/new.zig:{line}: ".encode(), result.stderr)
         self.assertNotIn(b"src/acp/new.zig:20: ", result.stderr)
@@ -2545,7 +2542,7 @@ class NameFrontDoorTests(unittest.TestCase):
 
 class RulesTests(unittest.TestCase):
     def test_every_check_script_runs_its_rule(self) -> None:
-        scripts = {path.name for path in (ROOT / "scripts").glob("check-*-boundary.sh")} - {"check-libfx-boundary.sh"}
+        scripts = {path.name for path in (ROOT / "scripts").glob("check-*-boundary.sh")}
         self.assertEqual({f"check-{name}-boundary.sh" for name in check_boundaries.RULES}, scripts)
         for name in check_boundaries.RULES:
             with self.subTest(name):

@@ -8,7 +8,6 @@ const input_loop_guard = @import("../shared/input_loop_guard.zig");
 const fmt_rt = @import("../shared/fmt_rt.zig");
 const experiments = @import("../config/experiments.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -17,7 +16,7 @@ const sort_utils = @import("../shared/sort_utils.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const mod_registry = @import("../mods/registry.zig");
 const source = @import("source.zig");
-const mods_mod = if (build_options.libfx) struct {} else @import("../mods/mods.zig");
+const mods_mod = @import("../mods/mods.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -138,9 +137,7 @@ pub fn scan(gpa: Allocator, dirs: Dirs, previous: ?*const Snapshot, cancel: ?*co
     try entries.appendSlice(arena, files.items);
 
     var clashes: std.ArrayList(Clash) = .empty;
-    if (comptime !build_options.libfx) {
-        if (dirs.mods) |mods_dir| try scanner.scanMods(&entries, &clashes, mods_dir);
-    }
+    if (dirs.mods) |mods_dir| try scanner.scanMods(&entries, &clashes, mods_dir);
 
     snapshot.entries = try entries.toOwnedSlice(arena);
     snapshot.clashes = try clashes.toOwnedSlice(arena);
@@ -554,7 +551,6 @@ const ScanTask = struct {
 };
 
 test "the catalog lists off, fx, the shipped themes, the person's files, and mod themes, with why a file does not load" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -638,7 +634,6 @@ test "only a theme that loads is marked current" {
 }
 
 test "a scan reads again only the files that changed, and sees added and removed files" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -671,7 +666,6 @@ test "a scan reads again only the files that changed, and sees added and removed
 }
 
 test "a folder of more theme files than the catalog lists says it left some out" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -713,7 +707,6 @@ test "the menu order puts broken files last and keeps scan order within each gro
 }
 
 test "mod themes follow the person's files, and a name two mods have is listed with why" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -759,7 +752,6 @@ test "mod themes follow the person's files, and a name two mods have is listed w
 }
 
 test "a reserved name in two mods is no clash, and the person's file of that name wins" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -811,7 +803,6 @@ test "the catalog scan is an Io task its owner awaits, not a thread of its own" 
 }
 
 test "the live catalog scans once at the start, and again each time /theme is typed" {
-    if (comptime build_options.libfx) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

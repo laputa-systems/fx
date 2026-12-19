@@ -27,7 +27,6 @@ import warnings
 from unittest import mock
 
 from scripts import check_boundaries, check_unused_imports, child_process, fuzz_nightly, zig_facts
-from scripts.pgso import distributed
 from scripts.tests import process_state
 from scripts.tests.sigterm import default_sigterm
 from scripts.zig_imports import display
@@ -379,14 +378,22 @@ class ChildProcessTests(Scratch):
         fifo = self.fifo()
         script = self.script(
             """
-            import sys
+            import signal, sys
             from scripts import child_process
-            from scripts.pgso.model import PgsoError
-            from scripts.pgso.runner import cancellation_guard
-            with cancellation_guard():
+
+            class Cancelled(Exception):
+                pass
+
+            def cancel(signum, _frame):
+                child_process.pass_on(signum)
+                handlers.restore()
+                raise Cancelled(f"cancelled by {signal.Signals(signum).name}")
+
+            handlers = child_process.Handlers({signal.SIGINT: cancel, signal.SIGTERM: cancel})
+            with handlers:
                 try:
                     child_process.run(["sh", "-c", sys.argv[1], "sh", sys.argv[2]], timeout_s=60)
-                except PgsoError as error:
+                except Cancelled as error:
                     print(error)
             """,
             CHILD,
@@ -396,7 +403,7 @@ class ChildProcessTests(Scratch):
         began = time.monotonic()
         script.send_signal(signal.SIGTERM)
         output, _ = script.communicate(timeout=END_SECONDS)
-        self.assertEqual((0, "pipeline cancelled by SIGTERM\n"), (script.returncode, output))
+        self.assertEqual((0, "cancelled by SIGTERM\n"), (script.returncode, output))
         self.assertTrue(gone(pid), "the child still runs")
         # SIGTERM stopped the child, not the SIGKILL after the grace (FXC-4305).
         self.assertLess(time.monotonic() - began, child_process.STOP_GRACE_SECONDS)
@@ -990,76 +997,6 @@ class SignalTests(Scratch):
                 self.assertEqual(self.originals, {signum: signal.getsignal(signum) for signum in self.originals})
 
 
-def line_within(process: subprocess.Popen, seconds: float) -> str:
-    """The next line `process` writes, or "" when none comes within
-    `seconds`."""
-    ready, _, _ = select.select([process.stdout], [], [], seconds)
-    return process.stdout.readline() if ready else ""
-
-
-class SnapshotTests(Scratch):
-    """pgso's `repository_copy._extract` reads git's output itself. The deep
-    review of #4503 (B2) found that Ctrl-C, even twice, never ended it when
-    git, or a grandchild that holds its stdout, ignored SIGTERM."""
-
-    CODE = """
-        import pathlib, sys
-        from scripts import child_process
-        from scripts.pgso import repository_copy
-        from scripts.pgso.model import PgsoError
-        from scripts.pgso.runner import cancellation_guard
-        child_process.STOP_GRACE_SECONDS = float(sys.argv[2])
-        child_process._step_hook = lambda step: step == "stopping" and print("stopping", flush=True)
-        folder = pathlib.Path(sys.argv[1])
-        try:
-            with cancellation_guard():
-                repository_copy._extract(folder, "HEAD", folder / "tree")
-        except PgsoError as error:
-            print(error)
-        """
-    GITS = {
-        "git ignores SIGTERM": "trap '' TERM; echo $$ > \"$FX_TEST_FIFO\"; exec sleep 30",
-        "a grandchild that holds stdout ignores SIGTERM": "(trap '' TERM; exec sleep 30) & echo $! > \"$FX_TEST_FIFO\"; wait",
-    }
-
-    def test_ctrl_c_ends_the_snapshot_once_the_stop_has_its_grace_and_twice_at_once(self) -> None:
-        for name, body in self.GITS.items():
-            self.fake("git", body)
-            for count, grace in ((1, 1), (2, 30)):
-                with self.subTest(git=name, ctrl_c=count):
-                    fifo = self.fifo(f"{len(self.pids)}")
-                    with mock.patch.dict(os.environ, {"FX_TEST_FIFO": str(fifo)}):
-                        script = self.script(self.CODE, str(self.folder), str(grace))
-                    pid = self.watch(read_pid(fifo))
-                    began = time.monotonic()
-                    script.send_signal(signal.SIGINT)
-                    if count == 2:
-                        self.assertEqual("stopping\n", line_within(script, END_SECONDS), "the first Ctrl-C did not stop git")
-                        script.send_signal(signal.SIGINT)
-                    try:
-                        output, _ = script.communicate(timeout=END_SECONDS)
-                    except subprocess.TimeoutExpired:
-                        self.fail(f"the snapshot still read after {END_SECONDS} s")
-                    self.assertIn("pipeline cancelled by SIGINT", output)
-                    self.assertLess(time.monotonic() - began, (grace if count == 1 else 0) + 3)
-                    self.assertTrue(gone(pid), "git's group still runs")
-
-    def test_a_snapshot_whose_git_never_ends_fails_at_its_limit(self) -> None:
-        self.fake("git", "exec sleep 30")
-        began = time.monotonic()
-        # git starts with SIGTERM's default action and the stop's whole
-        # grace, so a git that ignored SIGTERM, which only the SIGKILL after
-        # the grace ends, fails the time check below.
-        with default_sigterm():
-            script = self.script(self.CODE.replace("try:", "repository_copy.GIT_TIMEOUT_S = 0.5\n        try:"), str(self.folder), str(child_process.STOP_GRACE_SECONDS))
-        try:
-            output, _ = script.communicate(timeout=END_SECONDS)
-        except subprocess.TimeoutExpired:
-            self.fail(f"the snapshot still read after {END_SECONDS} s")
-        self.assertIn("did not end within its time limit", output)
-        self.assertLess(time.monotonic() - began, child_process.STOP_GRACE_SECONDS)
-
-
 class TimeLimitTests(Scratch):
     """A test that stops a child at its limit starts it with SIGTERM's
     default action, and its stop ends before STOP_GRACE_SECONDS. Under
@@ -1112,7 +1049,6 @@ class TimeLimitTests(Scratch):
             self.assertTrue(child.wait(0))
 
     def test_every_time_limit_option_takes_only_some_seconds(self) -> None:
-        # The deep review of #4559 (follow-up 1): pgso's measure and
         # fuzz_nightly's options took NaN and infinity.
         for text in ("0", "-1", "nan", "inf", "x"):
             with self.subTest(text=text), self.assertRaises(argparse.ArgumentTypeError):
@@ -1123,11 +1059,6 @@ class TimeLimitTests(Scratch):
                 with self.subTest(option=option, text=text), contextlib.redirect_stderr(io.StringIO()) as shown, self.assertRaises(SystemExit):
                     fuzz_nightly.main(["run", "--target", "t", "--out", str(self.folder), option, text])
                 self.assertIn("a time limit must be some seconds", shown.getvalue())
-        for text in ("0", "nan", "inf"):
-            arguments = ["measure", "--candidate-dir", "c", "--output-dir", "o", "--kind", "startup", "--name", "n", "--timeout-seconds", text]
-            with self.subTest(measure=text), contextlib.redirect_stderr(io.StringIO()) as shown, self.assertRaises(SystemExit):
-                distributed._parser().parse_args(arguments)
-            self.assertIn("a time limit must be some seconds", shown.getvalue())
 
     def test_check_boundaries_fails_when_git_does_not_end(self) -> None:
         self.fake("git", "exec sleep 20")

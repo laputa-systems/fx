@@ -160,15 +160,13 @@ pub const CredentialSource = enum {
 /// The persisted or diagnostic name of a credential source. Fleet drops the
 /// retired source names from its binary and only names the sources it uses.
 pub fn credentialSourceTag(source: CredentialSource) []const u8 {
-    if (comptime fleet_profile.enabled) {
-        return switch (source) {
-            .stored_key => "stored_key",
-            .configured => "configured",
-            .host_managed => "host_managed",
-            else => "other",
-        };
-    }
-    return fleet_profile.tagName(source);
+    return switch (source) {
+        .ai_gateway_api_key => "ai_gateway_api_key",
+        .stored_key => "stored_key",
+        .configured => "configured",
+        .host_managed => "host_managed",
+        else => "other",
+    };
 }
 
 /// The billing mode a request's credential implies, or null when fx cannot
@@ -264,21 +262,18 @@ pub fn parseCredentialSource(text: []const u8) ?CredentialSource {
 }
 
 pub fn parseRuntimeCredentialSource(text: []const u8) ?CredentialSource {
-    if (comptime fleet_profile.enabled) {
-        if (std.mem.eql(u8, text, "stored_key")) return .stored_key;
-        if (std.mem.eql(u8, text, "configured")) return .configured;
-        if (std.mem.eql(u8, text, "host_managed")) return .host_managed;
-        return null;
-    } else {
-        return fleet_profile.stringToEnum(CredentialSource, text);
-    }
+    if (std.mem.eql(u8, text, "ai_gateway_api_key")) return .ai_gateway_api_key;
+    if (std.mem.eql(u8, text, "stored_key")) return .stored_key;
+    if (std.mem.eql(u8, text, "configured")) return .configured;
+    if (std.mem.eql(u8, text, "host_managed")) return .host_managed;
+    return null;
 }
 
 test "credential source round trips through its persisted name" {
-    for (std.meta.tags(CredentialSource)) |source| {
-        if (source == .host_managed or source == .configured) continue;
+    for ([_]CredentialSource{ .ai_gateway_api_key, .stored_key }) |source| {
         try std.testing.expectEqual(source, parseCredentialSource(fleet_profile.tagName(source)).?);
     }
+    try std.testing.expect(parseCredentialSource(fleet_profile.tagName(CredentialSource.fx_login)) == null);
     try std.testing.expect(parseCredentialSource("keychain") == null);
 }
 
@@ -621,7 +616,7 @@ pub const ModelFailureDiagnostic = struct {
             .network_interrupted => "NetworkInterrupted",
             .connectivity_lost => "ConnectionUnavailable",
             .response_interrupted => "StreamInterrupted",
-            .provider_stream_timeout => if (comptime fleet_profile.enabled) "provider_stream_timeout" else "gateway_stream_timeout",
+            .provider_stream_timeout => "provider_stream_timeout",
             .provider_unavailable => "provider_error",
             .rate_limited => "HTTP 429",
             .authentication => "AuthenticationExpired",
@@ -859,7 +854,7 @@ pub fn knownErrorText(raw: []const u8) ?[]const u8 {
         .{ "CompactionBlockedByHook", "a PreCompact hook stopped the summary this session needs" },
     };
     inline for (pairs) |pair| {
-        if (comptime fleet_profile.enabled and !std.mem.eql(u8, fleet_profile.neutralizeText(pair[0]), pair[0])) continue;
+        if (comptime !std.mem.eql(u8, fleet_profile.neutralizeText(pair[0]), pair[0])) continue;
         if (std.mem.eql(u8, raw, pair[0])) return pair[1];
     }
     // Startup refuses an `FX_*` value fx cannot use.
@@ -1126,7 +1121,7 @@ pub const RouteRecoveryStatus = struct {
             .network_interrupted => "Network interrupted",
             .connectivity_lost => "Connection lost",
             .response_interrupted => "Response ended early",
-            .provider_stream_timeout => if (comptime fleet_profile.enabled) "Stream timed out" else "Gateway stream timed out",
+            .provider_stream_timeout => "Stream timed out",
             .provider_unavailable => "Provider unavailable",
             .rate_limited => "Rate limited",
             .authentication => "Authentication expired",

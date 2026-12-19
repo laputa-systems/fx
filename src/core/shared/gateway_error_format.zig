@@ -668,29 +668,6 @@ fn formatParsedHttpMessage(
     return out.toOwnedSlice();
 }
 
-test "a Token Pass 403 names what to do next" {
-    const alloc = std.testing.allocator;
-    const used_up = try formatHttpErrorMessage(alloc, .forbidden,
-        \\{"error":{"message":"Your Vercel Token Pass credits are used up until your next billing cycle.","type":"no_providers_available"}}
-    );
-    defer alloc.free(used_up);
-    try std.testing.expect(std.mem.startsWith(u8, used_up, "API access denied · HTTP 403 · no_providers_available: Your Vercel Token Pass credits are used up until your next billing cycle. · This API key spends only Token Pass credit"));
-
-    const no_pass = try formatHttpErrorMessage(alloc, .forbidden,
-        \\{"error":{"message":"This model requires an active Vercel Token Pass.","type":"no_providers_available"}}
-    );
-    defer alloc.free(no_pass);
-    try std.testing.expect(std.mem.find(u8, no_pass, "with fx teams or /login") != null);
-    try std.testing.expect(std.mem.find(u8, no_pass, token_pass.dashboard_url) != null);
-
-    // The same text with another status is not a Token Pass denial.
-    const other_status = try formatHttpErrorMessage(alloc, .bad_request,
-        \\{"error":{"message":"Your Vercel Token Pass credits are used up until your next billing cycle.","type":"no_providers_available"}}
-    );
-    defer alloc.free(other_status);
-    try std.testing.expect(std.mem.find(u8, other_status, "spends only Token Pass") == null);
-}
-
 test "formatHttpErrorNotice falls back to the param when the message is empty" {
     const alloc = std.testing.allocator;
     const notice = try formatHttpErrorNotice(alloc, .forbidden,
@@ -976,21 +953,6 @@ test "formatHttpErrorMessage masks a standalone AI Gateway key and Google token 
     try std.testing.expectEqualStrings("HTTP 401: token [redacted] expired", fallback);
 }
 
-test "formatHttpErrorNotice keeps the provider message and puts Token Pass rows after it" {
-    const alloc = std.testing.allocator;
-    const detail =
-        \\{"error":{"message":"This model requires an active Vercel Token Pass.","type":"no_providers_available"}}
-    ;
-    const notice = try formatHttpErrorNotice(alloc, .forbidden, detail);
-    defer notice.deinit(alloc);
-
-    try std.testing.expect(std.mem.startsWith(u8, notice.body, "This model requires an active Vercel Token Pass."));
-    try std.testing.expect(std.mem.find(u8, notice.body, "\n├ \x1b]8;;") != null);
-    try std.testing.expect(std.mem.find(u8, notice.body, "Subscribe to Token Pass") != null);
-    try std.testing.expectEqualStrings("HTTP 403 · no_providers_available", notice.codes);
-    try std.testing.expectEqual(token_pass.DeniedCause.no_active_pass, notice.denied.?);
-}
-
 test "formatHttpErrorNotice names a Token Pass cause only for a 403's JSON message" {
     const alloc = std.testing.allocator;
     const message =
@@ -1020,18 +982,6 @@ test "formatHttpErrorNotice reads a message and name that only the param holds" 
 
     try std.testing.expectEqualStrings("Your team has restricted access to this provider.", notice.body);
     try std.testing.expectEqualStrings("HTTP 403 · RestrictedProvidersError", notice.codes);
-}
-
-test "formatHttpErrorNotice keeps Token Pass rows for a param-only denial" {
-    const alloc = std.testing.allocator;
-    const detail =
-        \\{"error":{"param":{"message":"This model requires an active Vercel Token Pass."}}}
-    ;
-    const notice = try formatHttpErrorNotice(alloc, .forbidden, detail);
-    defer notice.deinit(alloc);
-
-    try std.testing.expect(std.mem.startsWith(u8, notice.body, "This model requires an active Vercel Token Pass."));
-    try std.testing.expect(std.mem.find(u8, notice.body, "Subscribe to Token Pass") != null);
 }
 
 test "formatHttpErrorNotice masks a secret the provider cut short" {

@@ -533,7 +533,6 @@ pub fn frameMayGoOut(shell: anytype, metrics: *Metrics) !bool {
 /// order, but one it refuses whole leaves the transcript to recover, which
 /// paints the live view before the rows above it.
 pub fn terminalHasRoom(shell: anytype) bool {
-    if (comptime builtin.target.os.tag == .wasi) return true;
     var fds = [_]std.posix.pollfd{.{ .fd = shell.stdout_file.handle, .events = std.posix.POLL.OUT, .revents = 0 }};
     const ready = std.posix.poll(&fds, 0) catch return true;
     if (ready > 0) return true;
@@ -630,7 +629,6 @@ pub fn oweFrameTail(shell: anytype, alloc: Allocator, bytes: []const u8) bool {
 /// counts as ready, so the next write ends fx as a hang-up does.
 pub fn terminalTakesBytes(shell: anytype) bool {
     if (!shell.terminal_owed.would_block) return true;
-    if (comptime builtin.target.os.tag == .wasi) return true;
     var fds = [_]std.posix.pollfd{.{ .fd = shell.stdout_file.handle, .events = std.posix.POLL.OUT, .revents = 0 }};
     const ready = std.posix.poll(&fds, 0) catch return true;
     if (ready == 0) return false;

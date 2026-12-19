@@ -27,38 +27,20 @@ pub const replies = struct {
     pub const main = textEvents("The database tests passed.");
 };
 
-/// The protocols a custom connection speaks (`configured_provider.Protocol`).
-pub const CustomProtocol = enum { chat, responses, messages };
-
-/// Replies in each protocol a custom connection speaks, as event streams:
-/// a text reply and a call of one tool.
+/// Replies of the omlx connection's chat completions stream, as event
+/// streams: a text reply and a call of one tool.
 pub const custom_replies = struct {
     pub const status_json = "{\"intent\":\"status\",\"reply\":\"It's still running.\"}";
 
-    pub fn text(comptime protocol: CustomProtocol, comptime body: []const u8) []const u8 {
+    pub fn text(comptime body: []const u8) []const u8 {
         const quoted = comptime test_server.jsonString(body);
-        return comptime switch (protocol) {
-            .chat => chatChunk("{\"role\":\"assistant\",\"content\":" ++ quoted ++ "}", "null") ++ chatEnd("stop"),
-            .responses => textEvents(body),
-            .messages => messagesStart() ++
-                messagesEvent("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}") ++
-                messagesEvent("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" ++ quoted ++ "}}") ++
-                messagesEnd("end_turn"),
-        };
+        return comptime chatChunk("{\"role\":\"assistant\",\"content\":" ++ quoted ++ "}", "null") ++ chatEnd("stop");
     }
 
     /// A call of tool `name` with the JSON object `arguments`.
-    pub fn call(comptime protocol: CustomProtocol, comptime name: []const u8, comptime arguments: []const u8) []const u8 {
+    pub fn call(comptime name: []const u8, comptime arguments: []const u8) []const u8 {
         const quoted = comptime test_server.jsonString(arguments);
-        return comptime switch (protocol) {
-            .chat => chatChunk("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"" ++ name ++ "\",\"arguments\":" ++ quoted ++ "}}]}", "null") ++ chatEnd("tool_calls"),
-            .responses => responsesItem("added", name, quoted) ++ responsesItem("done", name, quoted) ++
-                "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":120,\"output_tokens\":18}}}\n\n",
-            .messages => messagesStart() ++
-                messagesEvent("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"" ++ name ++ "\",\"input\":{}}}") ++
-                messagesEvent("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" ++ quoted ++ "}}") ++
-                messagesEnd("tool_use"),
-        };
+        return comptime chatChunk("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"" ++ name ++ "\",\"arguments\":" ++ quoted ++ "}}]}", "null") ++ chatEnd("tool_calls");
     }
 
     fn chatChunk(comptime delta: []const u8, comptime finish: []const u8) []const u8 {
@@ -69,24 +51,6 @@ pub const custom_replies = struct {
         return chatChunk("{}", "\"" ++ finish ++ "\"") ++
             "data: {\"id\":\"chat-1\",\"object\":\"chat.completion.chunk\",\"model\":\"served\",\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":18,\"total_tokens\":138}}\n\n" ++
             "data: [DONE]\n\n";
-    }
-
-    fn responsesItem(comptime phase: []const u8, comptime name: []const u8, comptime quoted: []const u8) []const u8 {
-        return "data: {\"type\":\"response.output_item." ++ phase ++ "\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"" ++ name ++ "\",\"arguments\":" ++ quoted ++ "}}\n\n";
-    }
-
-    fn messagesEvent(comptime kind: []const u8, comptime data: []const u8) []const u8 {
-        return "event: " ++ kind ++ "\ndata: " ++ data ++ "\n\n";
-    }
-
-    fn messagesStart() []const u8 {
-        return messagesEvent("message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"served\",\"content\":[],\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}}");
-    }
-
-    fn messagesEnd(comptime stop_reason: []const u8) []const u8 {
-        return messagesEvent("content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}") ++
-            messagesEvent("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"" ++ stop_reason ++ "\"},\"usage\":{\"output_tokens\":18}}") ++
-            messagesEvent("message_stop", "{\"type\":\"message_stop\"}");
     }
 };
 

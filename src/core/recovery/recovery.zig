@@ -980,8 +980,8 @@ fn causeName(state: *const State) ?[]const u8 {
         .offline => "Offline",
         .dropped => "Connection lost",
         .unreadable => "Unreadable reply",
-        .server => comptime fleet_profile.neutralizeText("Gateway error"),
-        .refused => comptime fleet_profile.neutralizeText("Gateway refused the login"),
+        .server => "Provider error",
+        .refused => "Provider refused the login",
         .rate_limited => "Rate limited",
         .too_long => "Conversation too long",
         .content_filter => content_filter_name,
@@ -1028,7 +1028,7 @@ fn retryingStatus(state: *const State) Status {
             content_filter_resends,
         }),
         .after_failure => if (state.cause == .server and state.flags.no_fast)
-            textOf(comptime fleet_profile.neutralizeText("Gateway error · retrying without Fast (try {d})"), .{state.attempt})
+            textOf("Provider error · retrying without Fast (try {d})", .{state.attempt})
         else
             textOf("{s} · retrying (try {d})", .{ reasonText(state), state.attempt }),
     };
@@ -1368,7 +1368,7 @@ test "a failure's own words name it in the wait and the resend, and a failure wi
     try testing.expectEqualStrings("Connection lost · retrying (try 3)", dropped_retry.plan.status.?.text.slice());
 
     const server = fail(&state, .server, dropped_retry.at_ms + 500);
-    try testing.expect(startsWith(server.status.?.text.slice(), "Gateway error · retrying in "));
+    try testing.expect(startsWith(server.status.?.text.slice(), "Provider error · retrying in "));
 }
 
 test "words longer than the status line takes leave the kind's name" {
@@ -1494,8 +1494,8 @@ test "a cause is named by fx's words, else its kind's, and a kind the status lin
         .{ .kind = .offline, .name = "Offline" },
         .{ .kind = .dropped, .name = "Connection lost" },
         .{ .kind = .unreadable, .name = "Unreadable reply" },
-        .{ .kind = .server, .name = "Gateway error" },
-        .{ .kind = .refused, .name = "Gateway refused the login" },
+        .{ .kind = .server, .name = "Provider error" },
+        .{ .kind = .refused, .name = "Provider refused the login" },
         .{ .kind = .rate_limited, .name = "Rate limited" },
         .{ .kind = .too_long, .name = "Conversation too long" },
         .{ .kind = .content_filter, .name = "Blocked by the content filter" },
@@ -1521,10 +1521,10 @@ test "the cause of the module's own resend is the status row's, and a send it do
     _ = startNew(&state, 0, false);
     try testing.expectEqual(@as(?[]const u8, null), automaticRetryCause(&state));
     _ = step(&state, .{ .failed = .{ .kind = .server, .retry_after_ms = 4_000 } }, 1_000);
-    try testing.expectEqualStrings("Gateway error", automaticRetryCause(&state).?);
+    try testing.expectEqualStrings("Provider error", automaticRetryCause(&state).?);
     const retry = tickUntilSend(&state, 1_000);
-    try testing.expectEqualStrings("Gateway error · retrying (try 2)", retry.plan.status.?.text.slice());
-    try testing.expectEqualStrings("Gateway error", automaticRetryCause(&state).?);
+    try testing.expectEqualStrings("Provider error · retrying (try 2)", retry.plan.status.?.text.slice());
+    try testing.expectEqualStrings("Provider error", automaticRetryCause(&state).?);
     _ = fail(&state, .dropped, retry.at_ms + 500);
     try testing.expectEqualStrings("Connection lost", automaticRetryCause(&state).?);
     // fx's own words, as the status row shows them.
@@ -1690,9 +1690,9 @@ test "three gateway errors drop Fast only when Fast is on" {
         try testing.expectEqual(fast, last.send.?.no_fast);
         const text = last.status.?.text.slice();
         if (fast) {
-            try testing.expect(startsWith(text, "Gateway error · retrying without Fast (try 4)"));
+            try testing.expect(startsWith(text, "Provider error · retrying without Fast (try 4)"));
         } else {
-            try testing.expect(startsWith(text, "Gateway error · retrying (try 4)"));
+            try testing.expect(startsWith(text, "Provider error · retrying (try 4)"));
         }
     }
 }
@@ -2007,28 +2007,6 @@ test "the sign-in fx opened closing resends once and keeps the sign-in status" {
     _ = startNew(&waiting, 0, false);
     _ = fail(&waiting, .server, 1_000);
     try testing.expectEqual(Plan{}, step(&waiting, .sign_in_closed, 1_500));
-}
-
-test "a refused login waits and resends like a gateway error, and keeps Fast" {
-    var state: State = .{};
-    _ = startNew(&state, 0, true);
-    var now_ms: u64 = 0;
-    for (0..4) |i| {
-        now_ms += 1_000;
-        const plan = fail(&state, .refused, now_ms);
-        try testing.expect(plan.send == null);
-        try testing.expectEqual(Status.Kind.waiting, plan.status.?.kind);
-        try testing.expect(startsWith(plan.status.?.text.slice(), "Gateway refused the login · retrying in "));
-        if (i == 0) try testing.expect(state.wait_until_ms - now_ms >= 800 and state.wait_until_ms - now_ms <= 1_000);
-        const retry = tickUntilSend(&state, now_ms);
-        try testing.expect(!retry.plan.send.?.no_fast);
-        try testing.expect(startsWith(retry.plan.status.?.text.slice(), "Gateway refused the login · retrying (try "));
-        now_ms = retry.at_ms;
-    }
-    try testing.expect(!state.flags.no_fast);
-    // The record keeps the cause, so a relaunch names it too.
-    const saved = decode(encode(&state, now_ms)).?;
-    try testing.expectEqual(Failure.Kind.refused, saved.cause.?);
 }
 
 test "a resumed wait for a sign-in counts its time from the relaunch" {

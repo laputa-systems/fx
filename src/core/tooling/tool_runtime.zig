@@ -5,8 +5,6 @@ const observation = @import("../agent/runtime/observation.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const skill_contract = @import("../skills/skill_contract.zig");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
-const builtin_tools_built = build_options.builtin_tools;
 const agent_stream_provider = @import("../agent/stream_provider.zig");
 const oauth_transport = @import("../auth/oauth_transport.zig");
 const host_mod = @import("../hosts/host.zig");
@@ -91,12 +89,6 @@ const test_builtin_gateway = if (builtin.is_test)
     @import("../../builtins/gateway.zig")
 else
     struct {};
-const test_browser_workspace_tools = if (builtin.is_test)
-    @import("../../builtins/browser_workspace_tools.zig")
-else
-    struct {};
-const js_host_workspace = @import("../hosts/js_host_workspace.zig");
-
 const Allocator = std.mem.Allocator;
 const ToolCall = types.ToolCall;
 const ChatMessage = types.ChatMessage;
@@ -210,7 +202,6 @@ pub const Context = struct {
     gateway_models_path: []const u8 = "/v1/models",
     agent_step_limit: usize,
     tool_registry: tool_dispatch.Registry = .{},
-    host_tool_provider: ?tool_dispatch.HostToolProvider = null,
     subagent_host: ?*subagent_tool_host.Runtime = null,
     subagent_caller_id: ?[]const u8 = null,
     /// The user turn this context serves: the turn id a surface creates at its
@@ -297,8 +288,6 @@ pub const Context = struct {
     web_search_backend: ?tool_dispatch.WebSearchBackend = null,
     web_search_progress: ?tool_dispatch.WebSearchProgressSink = null,
     web_fetch_progress: ?tool_dispatch.WebFetchProgressSink = null,
-    workspace_executor: ?js_host_workspace.Executor = null,
-    host_sandbox_default: tool_admission.HostSandboxDefault = .none,
     /// The sandbox policy for shell commands. Null when sandbox execution is off.
     sandbox_policy: ?*const sandbox_policy.Policy = null,
     model_capability_resolver: ?model_capabilities.Resolver = null,
@@ -372,12 +361,11 @@ pub const Context = struct {
             .mcp_runtime = mcpRuntimeCapabilities(self),
             .context_limits = self.context_limits,
             .auto_classifier = self.admissionAutoClassifier(),
-            .terminal_review_context = if (builtin_tools_built) self.terminalReviewContext() else null,
+            .terminal_review_context = self.terminalReviewContext(),
             .review_result_store = .{
                 .capability = self.session_child_capability,
                 .result_dir = self.tool_result_dir,
             },
-            .host_sandbox_default = self.host_sandbox_default,
             .sandbox_policy = self.sandbox_policy,
         };
         if (self.permission_state_override != null) {
@@ -582,15 +570,7 @@ pub fn executeToolCallAuthorized(
         spec.take_file_mutation_input_fn != null
     else
         false;
-    const result = (if (comptime builtin.target.os.tag == .wasi)
-        executeWorkspaceToolCallInner(
-            execution_ctx,
-            request.result_allocator,
-            request.call,
-            request.authority,
-            request.classification_complete,
-        )
-    else if (builtin_tools_built and uses_file_mutation_contract)
+    const result = (if (uses_file_mutation_contract)
         file_mutation_execution.execute(.{
             .call_allocator = request.call_allocator,
             .result_allocator = request.result_allocator,
@@ -646,7 +626,7 @@ pub fn executeToolCallAuthorized(
         // Only a command that ran leaves a command result, which makes the call
         // `command_failed`; a call refused before its command started, and one
         // that succeeded, are not resolved again.
-        .reads_startup_files = builtin_tools_built and outcome == .command_failed and
+        .reads_startup_files = outcome == .command_failed and
             callReadsStartupFiles(execution_ctx, tool_dispatch.presentation_scratch_allocator, request.call),
     });
     if (request.command_replay_capture) |continued| {
@@ -798,34 +778,6 @@ test "executed file mutation failures classify as tool failures, not rejections"
     );
 }
 
-pub fn executeHostToolCallAuthorized(
-    ctx: Context,
-    request: tool_contracts.ToolExecutionRequest,
-) !ToolExecutionResult {
-    const spec = ctx.tool_registry.lookup(request.call.name) orelse
-        return error.InvalidToolArguments;
-    if (spec.executor_kind != .host) return error.InvalidToolArguments;
-
-    var execution_ctx = ctx;
-    execution_ctx.observer = request.observer orelse ctx.observer;
-    if (request.permission_mode) |permission_mode| {
-        execution_ctx.permission_mode = permission_mode;
-    }
-    execution_ctx.agent_settings = request.agent_settings;
-    var dispatch_ctx = typedDispatchContextForCall(
-        execution_ctx,
-        request.result_allocator,
-        request.call,
-    );
-    dispatch_ctx.execution_authority = request.authority;
-    const dispatched = try tool_dispatch.dispatchAuthorizedToolCall(
-        dispatch_ctx,
-        execution_ctx.tool_registry,
-        request.call,
-    );
-    return toolExecutionResultFromDispatch(dispatched, .{});
-}
-
 fn containsName(values: []const []const u8, needle: []const u8) bool {
     for (values) |value| {
         if (std.mem.eql(u8, value, needle)) return true;
@@ -891,56 +843,6 @@ fn executeToolCallInner(
             );
         },
     };
-}
-
-fn executeWorkspaceToolCallInner(
-    ctx: Context,
-    arena: Allocator,
-    call: ToolCall,
-    authority: command_admission.ToolExecutionAuthority,
-    classification_complete: bool,
-) !ToolExecutionResult {
-    if (!classification_complete) {
-        if (try checkToolAvailability(ctx, arena, call)) |reason| {
-            return semanticFailure(reason);
-        }
-    }
-    const spec = registeredToolSpec(ctx, call.name) orelse
-        return semanticFailureTexts(try tool_dispatch.unsupportedToolOutputTexts(arena, ctx.tool_registry, .{ .dynamic = ctx.advertised_dynamic_tool_names }, call.name));
-    if (ctx.tool_registry.tools.len != 1 or
-        !std.mem.eql(u8, spec.name, "shell") or
-        spec.executor_kind != .run_command or
-        spec.runtime_provider != .run_command)
-    {
-        return semanticFailureTexts(try tool_dispatch.unsupportedToolOutputTexts(arena, ctx.tool_registry, .{ .dynamic = ctx.advertised_dynamic_tool_names }, call.name));
-    }
-
-    var command_backend = RunCommandBackendState{ .runtime = ctx };
-    var dispatch_metadata: DispatchMetadata = .{};
-    var dispatch_ctx = typedDispatchContextForCall(ctx, arena, call);
-    dispatch_metadata.attach(&dispatch_ctx);
-    dispatch_ctx.execution_authority = authority;
-    dispatch_ctx.captured_command_host = spec.captured_command_host;
-    dispatch_ctx.run_command_backend = .{
-        .ctx = &command_backend,
-        .execute_fn = executeRunCommandBackend,
-    };
-    const dispatched = try tool_dispatch.dispatchAuthorizedToolCall(
-        dispatch_ctx,
-        ctx.tool_registry,
-        call,
-    );
-    if (command_backend.execution_error) |err| {
-        dispatched.deinit(arena);
-        return err;
-    }
-    var execution = command_backend.completion orelse
-        toolExecutionResultFromDispatch(dispatched, dispatch_metadata);
-    execution.model_output = dispatched.body;
-    if (execution.display_output == null) {
-        execution.display_output = dispatched.display_output orelse dispatch_metadata.display_output;
-    }
-    return execution;
 }
 
 fn resolveToolDispatchPrelude(
@@ -1068,7 +970,7 @@ fn executeRegisteredTool(
         else
             null;
     }
-    if (builtin_tools_built) dispatch_ctx.toolbox_run = toolbox_run.capability();
+    dispatch_ctx.toolbox_run = toolbox_run.capability();
     const runtime_provider = if (registry.lookup(call.name)) |tool|
         tool.runtime_provider
     else
@@ -1076,7 +978,7 @@ fn executeRegisteredTool(
     if (registry.lookup(call.name)) |tool| {
         dispatch_ctx.captured_command_host = tool.captured_command_host;
     }
-    if (builtin_tools_built) switch (runtime_provider) {
+    switch (runtime_provider) {
         .none => {},
         .run_command => dispatch_ctx.run_command_backend = .{
             .ctx = &command_backend,
@@ -1090,7 +992,7 @@ fn executeRegisteredTool(
             .context = &subagent_provider,
             .execute_fn = executeSubagentProvider,
         },
-    };
+    }
     dispatch_ctx.mcp_execution_error_sink = &mcp_execution_error;
     attachContextNoticeSink(&dispatch_ctx, &context_notice_sink);
     const dispatched = try tool_dispatch.dispatchAuthorizedToolCall(
@@ -1441,13 +1343,12 @@ fn searchToolboxBuiltins(raw: *anyopaque, arena: Allocator, query: *const lexica
 
 /// Why `toolbox {run}` didn't run `tool`. The agent loop runs every tool a
 /// run can carry as its own direct call of it, so what reaches here is
-/// toolbox itself, a host's own tool, or one fx can't find or can't use now.
+/// toolbox itself, a dynamic tool, or one fx can't find or can't use now.
 fn explainToolboxRunTexts(raw: *anyopaque, arena: Allocator, tool: []const u8) anyerror!model_context_encoding.ModelAndDisplay {
     const state: *ToolboxRunState = @ptrCast(@alignCast(raw));
     const ctx = state.runtime;
     if (toolbox.isCall(tool)) return .{ .model = try arena.dupe(u8, "toolbox can't run toolbox.") };
-    if (ctx.tool_registry.lookup(tool)) |spec| {
-        if (!toolbox.runs(spec.*)) return model_context_encoding.formatModelAndDisplay(arena, "{f} is one of this host's tools; call it directly.", .{model_context_encoding.scalar(tool)});
+    if (ctx.tool_registry.lookup(tool) != null) {
         return model_context_encoding.formatModelAndDisplay(arena, "{f} didn't run: toolbox runs a tool only as part of the agent's turn.", .{model_context_encoding.scalar(tool)});
     }
     if (!types.isMcpToolName(tool) and containsName(ctx.advertised_dynamic_tool_names, tool)) {
@@ -2610,7 +2511,6 @@ fn typedDispatchContext(ctx: Context, arena: Allocator) tool_dispatch.DispatchCo
         .gateway_routing = ctx.gatewayRouting(),
         .web_search_progress = ctx.web_search_progress,
         .web_fetch_progress = ctx.web_fetch_progress,
-        .host_tool_provider = ctx.host_tool_provider,
         .mcp_ctx = ctx.mcp_ctx,
         .mcp_call_tool = ctx.mcp_call_tool,
         .mcp_search_tools = ctx.mcp_search_tools,
@@ -2657,7 +2557,7 @@ pub fn release_agent_terminal_lease(ctx: Context, session_id: []const u8) !void 
 /// Who answers ask_user_question's questions in `ctx`: the person in the
 /// terminal's box, the host's own asker, or no one.
 fn questionAskerFor(ctx: Context) ?tool_dispatch.QuestionAsker {
-    if (builtin_tools_built and ctx.interactive) return .{ .ctx = ctx.worker, .ask = requestQuestionBatchWithWorker };
+    if (ctx.interactive) return .{ .ctx = ctx.worker, .ask = requestQuestionBatchWithWorker };
     return ctx.question_asker;
 }
 
@@ -3034,20 +2934,6 @@ fn toolRunCommand(
         if (ctx.command_replay_capture) |capture| capture.policy() else null,
     );
 
-    if (comptime builtin.target.os.tag == .wasi or builtin.is_test) {
-        if (ctx.workspace_executor) |executor| {
-            return executeWorkspaceRunCommand(
-                arena,
-                request,
-                command_ctx,
-                authority,
-                executor,
-                timeout.timeout_ms,
-            );
-        }
-    }
-    if (comptime builtin.target.os.tag == .wasi) return error.WorkspaceUnavailable;
-
     try execution_router.validateConfigContext(.{
         .max_command_output_bytes = ctx.max_command_output_bytes,
     }, command_ctx);
@@ -3247,81 +3133,6 @@ fn toolRunCommand(
         .{
             .model_output = result.output,
             .command_result_json = if (result.command_result) |command_result| try command_result.toJson(arena) else null,
-        },
-    );
-}
-
-fn executeWorkspaceRunCommand(
-    arena: Allocator,
-    request: tool_dispatch.RunCommandRequest,
-    command_ctx: command_admission.CommandContext,
-    authority: command_admission.CommandExecutionAuthority,
-    executor: js_host_workspace.Executor,
-    configured_timeout_ms: ?usize,
-) !ToolExecutionResult {
-    if (std.meta.activeTag(request.environment) != .workspace_clean) return error.InvalidWorkspaceInput;
-    var route = try execution_router.prepareAuthorizedRoute(
-        arena,
-        command_ctx,
-        authority,
-    );
-    defer route.deinit(arena);
-
-    const timeout_ms: u32 = @intCast(@min(
-        @max(configured_timeout_ms orelse js_host_workspace.max_timeout_ms, js_host_workspace.min_timeout_ms),
-        js_host_workspace.max_timeout_ms,
-    ));
-    const started_ms = io_mod.milliTimestamp();
-    const result = executor.execute(
-        arena,
-        request.command,
-        request.resolved_cwd,
-        timeout_ms,
-    ) catch |err| {
-        if (err == error.WorkspaceDeadline) {
-            return command_result_mapping.Command.timeoutFailure(
-                arena,
-                request.command,
-                request.resolved_cwd,
-                timeout_ms,
-                started_ms,
-            );
-        }
-        return err;
-    };
-    var replay_transferred = false;
-    if (try command_result_mapping.Command.cancelledFailure(arena, result)) |cancelled| {
-        return finishCommandToolResult(
-            arena,
-            null,
-            false,
-            &replay_transferred,
-            result,
-            cancelled,
-        );
-    }
-    if (try command_result_mapping.Command.nonZeroFailure(arena, result)) |failure| {
-        return finishCommandToolResult(
-            arena,
-            null,
-            false,
-            &replay_transferred,
-            result,
-            failure,
-        );
-    }
-    return finishCommandToolResult(
-        arena,
-        null,
-        false,
-        &replay_transferred,
-        result,
-        .{
-            .model_output = result.output,
-            .command_result_json = if (result.command_result) |command_result|
-                try command_result.toJson(arena)
-            else
-                null,
         },
     );
 }
@@ -4083,7 +3894,6 @@ const TestRuntime = struct {
     ephemeral_command_replay: ?*command_replay_store.EphemeralStore = null,
     command_timeout_ms: ?usize = null,
     interactive: bool = true,
-    host_tool_provider: ?tool_dispatch.HostToolProvider = null,
     mcp_ctx: ?*anyopaque = null,
     mcp_has_tool: ?tool_mcp_runtime.HasToolFn = null,
     mcp_validate_tool: ?tool_mcp_runtime.ValidateToolFn = null,
@@ -4102,8 +3912,6 @@ const TestRuntime = struct {
     web_fetch_artifact_store: ?*web_fetch_artifacts.Store = null,
     web_fetch_artifact_error: ?anyerror = null,
     web_fetch_progress: ?tool_dispatch.WebFetchProgressSink = null,
-    workspace_executor: ?js_host_workspace.Executor = null,
-    host_sandbox_default: tool_admission.HostSandboxDefault = .none,
 
     fn deinit(self: *TestRuntime, alloc: Allocator) void {
         self.worker.deinit(alloc);
@@ -4158,7 +3966,6 @@ const TestRuntime = struct {
             .ephemeral_command_replay = self.ephemeral_command_replay,
             .command_timeout_ms = self.command_timeout_ms,
             .tracker = self.tracker,
-            .host_tool_provider = self.host_tool_provider,
             .mcp_ctx = self.mcp_ctx,
             .mcp_has_tool = self.mcp_has_tool,
             .mcp_validate_tool = self.mcp_validate_tool,
@@ -4178,8 +3985,6 @@ const TestRuntime = struct {
             .web_search_backend = self.web_search_backend,
             .web_search_progress = self.web_search_progress,
             .web_fetch_progress = self.web_fetch_progress,
-            .workspace_executor = self.workspace_executor,
-            .host_sandbox_default = self.host_sandbox_default,
             .interactive = self.interactive,
         };
     }
@@ -4423,25 +4228,6 @@ fn unexpectedTestReview(
     _: permission_auto_classifier.ReviewRequest,
 ) anyerror!permission_auto_classifier.ParseOutcome {
     return error.TestUnexpectedReview;
-}
-
-test "a safety review never gets a sign-in its provider does not take" {
-    var rt = TestRuntime{};
-    defer rt.deinit(std.testing.allocator);
-    var ctx = rt.context();
-    ctx.permission_reviewer_provider = .{ .review_fn = unexpectedTestReview };
-    ctx.credential_source = .chatgpt_subscription;
-
-    // A ChatGPT token never goes to AI Gateway's reviewer.
-    ctx.provider = .gateway;
-    try std.testing.expect(ctx.admissionInput().auto_classifier.provider.?.review_fn != unexpectedTestReview);
-    // That review is unavailable, so it never approves (R4.2).
-    const refused = try ctx.admissionInput().auto_classifier.review(std.testing.allocator, undefined);
-    try std.testing.expectEqual(permission_auto_classifier.ParseOutcome{ .invalid = .provider_context_missing }, refused);
-
-    // Codex's reviewer takes it.
-    ctx.provider = .codex;
-    try std.testing.expect(ctx.admissionInput().auto_classifier.provider.?.review_fn == unexpectedTestReview);
 }
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
@@ -4754,73 +4540,10 @@ test "a call of a tool fx does not know names it as visible text in the result t
     };
     for (cases) |case| {
         const call: ToolCall = .{ .id = "odd-tool", .name = case.name, .arguments_json = "{}" };
-        // The same text through the way a native call is run and the way a
-        // wasi host runs a workspace call.
         const executed = try executeToolCall(rt.context(), arena, call);
         try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, executed.status);
         try std.testing.expectEqualStrings(case.shown, executed.model_output);
-        const workspace = try executeWorkspaceToolCallInner(rt.context(), arena, call, .ordinary, true);
-        try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, workspace.status);
-        try std.testing.expectEqualStrings(case.shown, workspace.model_output);
     }
-}
-
-test "a workspace call of a tool that is not the one shell tool answers as an unsupported tool" {
-    var rt = TestRuntime{};
-    defer rt.deinit(std.testing.allocator);
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    // `read_file` is registered, but a workspace call runs only a registry
-    // of the shell tool alone.
-    const result = try executeWorkspaceToolCallInner(rt.context(), arena, .{
-        .id = "other-tool",
-        .name = "read_file",
-        .arguments_json = "{}",
-    }, .ordinary, true);
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, result.status);
-    try std.testing.expectEqualStrings("Unsupported tool: read_file", result.model_output);
-}
-
-test "a workspace call of unsupported bash hints the visible shell tool unless bash is registered or no shell exists" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var workspace_rt = TestRuntime{ .tool_registry = test_browser_workspace_tools.registry };
-    defer workspace_rt.deinit(std.testing.allocator);
-    const hinted = try executeWorkspaceToolCallInner(workspace_rt.context(), arena, .{
-        .id = "bash-ws",
-        .name = "bash",
-        .arguments_json = "{}",
-    }, .ordinary, true);
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, hinted.status);
-    try std.testing.expectEqualStrings("Unsupported tool: bash. Use shell instead.", hinted.model_output);
-
-    var no_shell_rt = TestRuntime{ .tool_registry = .{ .tools = &.{test_builtin_tools.read_file} } };
-    defer no_shell_rt.deinit(std.testing.allocator);
-    const no_shell = try executeWorkspaceToolCallInner(no_shell_rt.context(), arena, .{
-        .id = "bash-no-shell",
-        .name = "bash",
-        .arguments_json = "{}",
-    }, .ordinary, true);
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, no_shell.status);
-    try std.testing.expectEqualStrings("Unsupported tool: bash", no_shell.model_output);
-
-    var bash_tool = test_builtin_tools.read_file;
-    bash_tool.name = "bash";
-    bash_tool.model_schema.name = "bash";
-    const with_bash_tools = [_]tool_dispatch.Tool{ test_builtin_tools.shell, bash_tool };
-    var with_bash_rt = TestRuntime{ .tool_registry = .{ .tools = &with_bash_tools } };
-    defer with_bash_rt.deinit(std.testing.allocator);
-    const registered_bash = try executeWorkspaceToolCallInner(with_bash_rt.context(), arena, .{
-        .id = "bash-registered",
-        .name = "bash",
-        .arguments_json = "{}",
-    }, .ordinary, true);
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, registered_bash.status);
-    try std.testing.expectEqualStrings("Unsupported tool: bash", registered_bash.model_output);
 }
 
 test "context-off dispatch hints shell for unknown bash and reports unknown foo while keeping unselected MCP in toolbox" {
@@ -5338,19 +5061,6 @@ test "validateToolCallTexts rejects malformed registered input without claiming 
         .name = "dynamic_tool",
         .arguments_json = "{}",
     })).result);
-}
-
-test "validateToolCallTexts preserves the registered captured command host" {
-    var rt = TestRuntime{ .tool_registry = test_browser_workspace_tools.registry };
-    defer rt.deinit(std.testing.allocator);
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-
-    try std.testing.expect(((try validateToolCallTexts(rt.context(), arena_state.allocator(), .{
-        .id = "workspace-terminal",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"printf ok\"}",
-    })).result) == .valid);
 }
 
 test "validateToolCallTexts rejects selected MCP arguments through runtime capability" {
@@ -7077,7 +6787,7 @@ test "command replay policy is decided once from typed execution context" {
 }
 
 test "terminal exec request timeout reaches execution without an ambient timeout" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     const alloc = std.testing.allocator;
     var rt = TestRuntime{};
@@ -7100,7 +6810,7 @@ test "terminal exec request timeout reaches execution without an ambient timeout
 }
 
 test "saved noninteractive terminal exec captures replay by capability" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -7253,7 +6963,7 @@ test "typedDispatchContext copies the remote setup values: the flag, the session
 }
 
 test "no-save terminal exec publishes one readable ephemeral replay" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     const runtime_execution_memory = @import("../agent/runtime/execution_memory.zig");
     const read_tool_result = @import("../../tools/session/read_tool_result.zig");
@@ -7347,7 +7057,7 @@ test "no-save terminal exec publishes one readable ephemeral replay" {
 }
 
 test "required replay spill failure returns recoverable capture failure" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     const alloc = std.testing.allocator;
     var store = command_replay_store.EphemeralStore.initForTesting(
@@ -7378,7 +7088,7 @@ test "required replay spill failure returns recoverable capture failure" {
 }
 
 test "run_command timeout returns model-visible failure" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -7668,7 +7378,7 @@ test "required replay finalizer overrides every recoverable command result" {
 }
 
 test "run_command post-spawn cancellation returns structured evidence in every mode" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -7791,7 +7501,7 @@ test "run_command post-spawn cancellation returns structured evidence in every m
 }
 
 test "run_command success exposes structured foreground metadata" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     var rt = TestRuntime{
         .permission_mode = .auto,
@@ -7821,148 +7531,8 @@ test "run_command success exposes structured foreground metadata" {
     try std.testing.expect(std.mem.find(u8, structured, "hello") == null);
 }
 
-fn fakeWorkspaceNonzero(
-    alloc: Allocator,
-    command: []const u8,
-    cwd: []const u8,
-    timeout_ms: u32,
-) js_host_workspace.ExecuteError!command_contract.RunCommandResult {
-    if (timeout_ms != js_host_workspace.max_timeout_ms) return error.InvalidWorkspaceResult;
-    return command_contract.formatCommandResult(alloc, .{
-        .command = command,
-        .cwd = cwd,
-        .status = .{ .exit_code = 7 },
-        .stdout_display = "partial",
-        .stderr_display = "failed",
-        .stdout_bytes = 7,
-        .stderr_bytes = 6,
-        .duration_ms = 12,
-    });
-}
-
-fn fakeWorkspaceTruncated(
-    alloc: Allocator,
-    command: []const u8,
-    cwd: []const u8,
-    _: u32,
-) js_host_workspace.ExecuteError!command_contract.RunCommandResult {
-    var result = try command_contract.formatCommandResult(alloc, .{
-        .command = command,
-        .cwd = cwd,
-        .status = .{ .exit_code = 0 },
-        .stdout_display = "preview",
-        .stderr_display = "",
-        .stdout_bytes = 70_000,
-        .stderr_bytes = 0,
-        .duration_ms = 4,
-    });
-    var metadata = result.command_result.?;
-    metadata.truncated = true;
-    result.command_result = metadata;
-    return result;
-}
-
-fn fakeWorkspaceCancelled(
-    _: Allocator,
-    command: []const u8,
-    cwd: []const u8,
-    _: u32,
-) js_host_workspace.ExecuteError!command_contract.RunCommandResult {
-    return .{
-        .output = "",
-        .cancelled = true,
-        .command_result = .{
-            .command = command,
-            .cwd = cwd,
-            .duration_ms = 3,
-        },
-    };
-}
-
-fn fakeWorkspaceDeadline(
-    _: Allocator,
-    _: []const u8,
-    _: []const u8,
-    timeout_ms: u32,
-) js_host_workspace.ExecuteError!command_contract.RunCommandResult {
-    if (timeout_ms != js_host_workspace.max_timeout_ms) return error.InvalidWorkspaceResult;
-    return error.WorkspaceDeadline;
-}
-
-test "browser run_command uses only the admitted host executor for nonzero and truncated results" {
-    var rt = TestRuntime{
-        .workspace_root = "/virtual/workspace",
-        .tool_registry = test_browser_workspace_tools.registry,
-        .workspace_executor = .{ .execute_fn = fakeWorkspaceNonzero },
-    };
-    defer rt.deinit(std.testing.allocator);
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const failed = try executeTestRunCommand(rt.context(), arena, .{
-        .id = "browser-failed",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"exit 7\"}",
-    });
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, failed.status);
-    try expectToolErrorDetailInt(failed.model_output, "exit_code", 7);
-    const failed_json = failed.command_result_json orelse return error.TestExpectedEqual;
-    try expectCommandResultField(failed_json, "cwd", "/virtual/workspace");
-    try expectCommandResultNull(failed_json, "signal");
-    try expectCommandResultNull(failed_json, "output_file");
-
-    rt.workspace_executor = .{ .execute_fn = fakeWorkspaceTruncated };
-    const truncated = try executeTestRunCommand(rt.context(), arena, .{
-        .id = "browser-truncated",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"generate output\"}",
-    });
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.success, truncated.status);
-    const truncated_json = truncated.command_result_json orelse return error.TestExpectedEqual;
-    try expectCommandResultBool(truncated_json, "truncated", true);
-    try expectCommandResultInt(truncated_json, "stdout_bytes", 70_000);
-    try expectCommandResultNull(truncated_json, "output_file");
-}
-
-test "browser run_command maps host cancellation and deadline without signal or fallback" {
-    var rt = TestRuntime{
-        .workspace_root = "/virtual/workspace",
-        .tool_registry = test_browser_workspace_tools.registry,
-        .workspace_executor = .{ .execute_fn = fakeWorkspaceCancelled },
-    };
-    defer rt.deinit(std.testing.allocator);
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const cancelled = try executeTestRunCommand(rt.context(), arena, .{
-        .id = "browser-cancelled",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"long command\"}",
-    });
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, cancelled.status);
-    try std.testing.expect(cancelled.cancelled);
-    const cancelled_json = cancelled.command_result_json orelse return error.TestExpectedEqual;
-    try expectCommandResultNull(cancelled_json, "signal");
-    try expectCommandResultBool(cancelled_json, "timed_out", false);
-
-    rt.workspace_executor = .{ .execute_fn = fakeWorkspaceDeadline };
-    const timed_out = try executeTestRunCommand(rt.context(), arena, .{
-        .id = "browser-timeout",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"long command\"}",
-    });
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, timed_out.status);
-    try expectContains(timed_out.model_output, "timeout=true\n");
-    try expectContains(timed_out.model_output, "timeout_ms=30000\n");
-    const timeout_json = timed_out.command_result_json orelse return error.TestExpectedEqual;
-    try expectCommandResultBool(timeout_json, "timed_out", true);
-    try expectCommandResultNull(timeout_json, "signal");
-}
-
 test "run_command preserves result when presentation callback fails" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     const FailOutput = struct {
         calls: usize = 0,
@@ -7999,7 +7569,7 @@ test "run_command preserves result when presentation callback fails" {
 }
 
 test "run_command returns model output and structured metadata" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     var rt = TestRuntime{
         .permission_mode = .auto,
@@ -8030,7 +7600,7 @@ test "run_command returns model output and structured metadata" {
 }
 
 test "run_command nonzero exit returns structured masked failure" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     var rt = TestRuntime{
         .permission_mode = .auto,
@@ -8069,7 +7639,7 @@ test "run_command nonzero exit returns structured masked failure" {
 }
 
 test "run_command huge output exposes truncation and artifact paths without stdout body" {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
+    if (builtin.target.os.tag == .windows) return;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -8711,109 +8281,45 @@ test "an MCP call that finishes after a cancel is not a cancelled command" {
     try std.testing.expectEqual(false, result.cancelled);
 }
 
-test "a host tool that answers as the user cancels keeps its result" {
-    const host_tool_runtime = @import("host_tool_runtime.zig");
-    const CancelDuringCall = struct {
-        fn call(
-            raw: *anyopaque,
-            alloc: Allocator,
-            _: []const u8,
-            _: []const u8,
-            _: []const u8,
-            _: usize,
-            _: ?*std.atomic.Value(bool),
-        ) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-            const flag: *std.atomic.Value(bool) = @ptrCast(@alignCast(raw));
-            flag.store(true, .seq_cst);
-            return .{ .success = try alloc.dupe(u8, "host ok") };
-        }
-    };
-    const alloc = std.testing.allocator;
-    const parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        \\[{"name":"lookup","description":"Look up a value","inputSchema":{"type":"object"}}]
-    ,
-        .{},
-    );
-    defer parsed.deinit();
-    var host_tools = try host_tool_runtime.Runtime.init(alloc, parsed.value);
-    defer host_tools.deinit();
-    const host_tool = host_tools.toolSet().registry.lookup("lookup") orelse return error.TestExpectedEqual;
-    try std.testing.expectEqual(types.ToolActivityKind.command, host_tool.activity_kind);
-
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var rt = TestRuntime{
-        .tool_registry = host_tools.toolSet().registry,
-        .host_tool_provider = .{ .context = @ptrCast(&cancel_flag), .call_fn = CancelDuringCall.call },
-        .cancel_flag = &cancel_flag,
-        .permission_mode = .yolo,
-        .interactive = false,
-    };
-    defer rt.deinit(alloc);
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try executeToolCall(rt.context(), arena_state.allocator(), .{
-        .id = "host",
-        .name = "lookup",
-        .arguments_json = "{}",
-    });
-    try std.testing.expectEqualStrings("host ok", result.model_output);
-    try std.testing.expectEqual(false, result.cancelled);
-}
-
 test "a tool call reads the turn's settings its request brings, not the context's" {
-    const host_tool_runtime = @import("host_tool_runtime.zig");
-    const RecordLimit = struct {
-        fn call(
-            raw: *anyopaque,
-            alloc: Allocator,
-            _: []const u8,
-            _: []const u8,
-            _: []const u8,
-            max_result_bytes: usize,
-            _: ?*std.atomic.Value(bool),
-        ) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-            const seen: *usize = @ptrCast(@alignCast(raw));
-            seen.* = max_result_bytes;
-            return .{ .success = try alloc.dupe(u8, "host ok") };
-        }
-    };
     const alloc = std.testing.allocator;
-    const parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        \\[{"name":"lookup","description":"Look up a value","inputSchema":{"type":"object"}}]
-    ,
-        .{},
-    );
-    defer parsed.deinit();
-    var host_tools = try host_tool_runtime.Runtime.init(alloc, parsed.value);
-    defer host_tools.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestFile(tmp.dir, "workspace/sample.txt", "one\ntwo\nthree\n");
+    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
+    defer alloc.free(root);
 
-    var seen: usize = 0;
-    var rt = TestRuntime{
-        .tool_registry = host_tools.toolSet().registry,
-        .host_tool_provider = .{ .context = @ptrCast(&seen), .call_fn = RecordLimit.call },
-        .permission_mode = .yolo,
-        .interactive = false,
-    };
+    var rt = TestRuntime{ .workspace_root = root };
     defer rt.deinit(alloc);
     const ctx = rt.context();
     try std.testing.expectEqual(@as(usize, 64 * 1024), ctx.agent_settings.max_tool_result_bytes);
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
-    const result = try executeToolCallAuthorized(ctx, .{
+    const call: ToolCall = .{
+        .id = "read",
+        .name = "read_file",
+        .arguments_json = "{\"path\":\"sample.txt\",\"start_line\":1,\"line_count\":2,\"for_edit\":true}",
+    };
+    const wide = try executeToolCallAuthorized(ctx, .{
         .call_allocator = arena_state.allocator(),
         .result_allocator = arena_state.allocator(),
-        .call = .{ .id = "host", .name = "lookup", .arguments_json = "{}" },
+        .call = call,
         .authority = .ordinary,
         .session_grants = &.{},
         .advertised_dynamic_tool_names = &.{},
-        .agent_settings = .{ .max_tool_result_bytes = 2048 },
+        .agent_settings = ctx.agent_settings,
     });
-    try std.testing.expectEqualStrings("host ok", result.model_output);
-    try std.testing.expectEqual(@as(usize, 2048), seen);
+    try std.testing.expect(std.mem.find(u8, wide.model_output, "<edit_range>") != null);
+    const narrow = try executeToolCallAuthorized(ctx, .{
+        .call_allocator = arena_state.allocator(),
+        .result_allocator = arena_state.allocator(),
+        .call = call,
+        .authority = .ordinary,
+        .session_grants = &.{},
+        .advertised_dynamic_tool_names = &.{},
+        .agent_settings = .{ .max_tool_result_bytes = 80 },
+    });
+    try std.testing.expect(std.mem.find(u8, narrow.model_output, "<edit_range>") == null);
 }
 
 test "a cancel that lands during a call still cancels a command, and keeps an MCP call" {
