@@ -73,7 +73,6 @@ test {
     _ = @import("core/agent/runtime/runtime_context.zig");
     _ = @import("core/agent/runtime/sent_rules.zig");
     _ = @import("core/agent/runtime/session_callbacks.zig");
-    _ = @import("core/agent/runtime/task_snapshot_sources.zig");
     _ = @import("core/agent/runtime/telemetry.zig");
     _ = @import("core/agent/runtime/tests/assistant_tail_flow.zig");
     _ = @import("core/agent/runtime/tests/finalization_flow.zig");
@@ -222,7 +221,6 @@ test {
     _ = @import("core/config/env_secrets.zig");
     _ = @import("core/config/env_settings.zig");
     _ = @import("core/config/experiments.zig");
-    _ = @import("core/config/fast_talker.zig");
     _ = @import("core/config/fleet_profile.zig");
     _ = @import("core/config/model_capabilities.zig");
     _ = @import("core/config/model_preferences.zig");
@@ -351,7 +349,6 @@ test {
     _ = @import("core/intercom/availability.zig");
     _ = @import("core/intercom/contact.zig");
     _ = @import("core/intercom/contacts.zig");
-    _ = @import("core/live_steering/live_steering.zig");
     _ = @import("core/mcp/access_policy.zig");
     _ = @import("core/mcp/catalog_state.zig");
     _ = @import("core/mcp/config_stamp.zig");
@@ -645,11 +642,6 @@ test {
     _ = @import("core/subagent/tool_host.zig");
     _ = @import("core/subagent/tool_provider.zig");
     _ = @import("core/subagent/usage_ledger.zig");
-    _ = @import("core/talker/reply.zig");
-    _ = @import("core/talker/request.zig");
-    _ = @import("core/talker/route.zig");
-    _ = @import("core/talker/talker.zig");
-    _ = @import("core/task_snapshot/task_snapshot.zig");
     _ = @import("core/team_readiness/team_readiness.zig");
     _ = @import("core/terminal/action_executor.zig");
     _ = @import("core/terminal/client.zig");
@@ -767,7 +759,6 @@ test {
     _ = @import("gateway/request_deadlines.zig");
     _ = @import("gateway/responses_permission_reviewer.zig");
     _ = @import("gateway/responses_protocol.zig");
-    _ = @import("gateway/responses_test_server.zig");
     _ = @import("gateway/sse.zig");
     _ = @import("gateway/tool_call_ids.zig");
     _ = @import("gateway/vercel_failure_diagnostics.zig");

@@ -60,14 +60,12 @@ jobs:
             scripts/check-hooks-boundary.sh \
             scripts/check-image-fit-boundary.sh \
             scripts/check-indexer-boundary.sh \
-            scripts/check-live-steering-boundary.sh \
             scripts/check-mods-store-boundary.sh \
             scripts/check-recovery-boundary.sh \
             scripts/check-request-door-boundary.sh \
             scripts/check-session-log-writer-boundary.sh \
             scripts/check-session-store-boundary.sh \
             scripts/check-session-usage-boundary.sh \
-            scripts/check-task-snapshot-boundary.sh \
             scripts/check-team-readiness-boundary.sh \
             scripts/check-thread-start-boundary.sh \
             scripts/check-tmux-door-boundary.sh \

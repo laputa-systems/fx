@@ -140,10 +140,6 @@ pub const cli_model_catalog_provider = gateway_provider.CliModelCatalogProvider{
     .fetch_fn = fetchCliModelCatalog,
 };
 
-pub const credits_provider = gateway_provider.CreditsProvider{
-    .fetch_fn = fetchCredits,
-};
-
 pub const api_key_validator = api_key_validator_contract.Provider{
     .validate_fn = validateApiKey,
 };
@@ -174,9 +170,16 @@ pub const provider_bundle = provider_set.Bundle{
     .cli_model_catalog = cli_model_catalog_provider,
     .model_catalog = model_catalog_provider,
     .permission_reviewer = permission_reviewer.provider,
-    .credits = credits_provider,
     .fx_search = default_web_search_provider,
 };
+
+test "the native Gateway bundle serves inference without publishing a credits lookup" {
+    try std.testing.expect(provider_bundle.agent_stream != null);
+    try std.testing.expect(provider_bundle.cli_model_catalog != null);
+    try std.testing.expect(provider_bundle.model_catalog != null);
+    try std.testing.expect(provider_bundle.permission_reviewer != null);
+    try std.testing.expect(provider_bundle.credits == null);
+}
 
 pub const provider = gateway_provider.Provider{
     .oauth_transport = oauth_transport_provider,
