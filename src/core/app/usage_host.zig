@@ -11,12 +11,9 @@ const catalog_fetch_failure = @import("../../gateway/catalog_fetch_failure.zig")
 const auth_runtime = @import("../auth/auth_runtime.zig");
 const credentials = @import("../auth/credentials.zig");
 const gateway_endpoint = @import("../gateway_endpoint/gateway_endpoint.zig");
-const oauth_transport = @import("../auth/oauth_transport.zig");
-const model_provider = @import("../config/model_provider.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
-const stored_login_testing = @import("../auth/stored_login_testing.zig");
 const raw_answer_testing = @import("../../gateway/raw_answer_testing.zig");
 const types = @import("../shared/types.zig");
 

@@ -26685,25 +26685,54 @@ fn enterPendingDecodedTestSignIn(app: *RoutingFakeApp, alloc: std.mem.Allocator)
     try enterPendingTestSignIn(app, alloc, true);
 }
 
-/// A device sign-in that waits for its token. With `accepts_manual_code`, the
-/// person may also paste the code, as a Codex or Google sign-in takes it.
-fn enterPendingTestSignIn(app: *RoutingFakeApp, alloc: std.mem.Allocator, accepts_manual_code: bool) !void {
-    const login_flow = @import("../auth/login_flow.zig");
-    const prepared: login_flow.PreparedLogin = .{
+fn makePreparedTestLogin(alloc: std.mem.Allocator) !@import("../auth/login_flow.zig").PreparedLogin {
+    const issuer = try alloc.dupe(u8, "https://issuer.test");
+    errdefer alloc.free(issuer);
+    const authorization_endpoint = try alloc.dupe(u8, "https://issuer.test/authorize");
+    errdefer alloc.free(authorization_endpoint);
+    const token_endpoint = try alloc.dupe(u8, "https://issuer.test/token");
+    errdefer alloc.free(token_endpoint);
+    const device_code = try alloc.dupe(u8, "device-code");
+    errdefer alloc.free(device_code);
+    const user_code = try alloc.dupe(u8, "");
+    errdefer alloc.free(user_code);
+    const verification_uri = try alloc.dupe(u8, "https://issuer.test/authorize");
+    errdefer alloc.free(verification_uri);
+    const client_id = try alloc.dupe(u8, "client-id");
+    return .{
         .metadata = .{
-            .issuer = try alloc.dupe(u8, "https://issuer.test"),
-            .device_authorization_endpoint = try alloc.dupe(u8, "https://issuer.test/authorize"),
-            .token_endpoint = try alloc.dupe(u8, "https://issuer.test/token"),
+            .issuer = issuer,
+            .device_authorization_endpoint = authorization_endpoint,
+            .token_endpoint = token_endpoint,
         },
         .device = .{
-            .device_code = try alloc.dupe(u8, "device-code"),
-            .user_code = try alloc.dupe(u8, ""),
-            .verification_uri = try alloc.dupe(u8, "https://issuer.test/authorize"),
+            .device_code = device_code,
+            .user_code = user_code,
+            .verification_uri = verification_uri,
             .expires_in = 300,
             .interval = 1,
         },
-        .client_id = try alloc.dupe(u8, "client-id"),
+        .client_id = client_id,
     };
+}
+
+fn checkPreparedTestLoginAllocations(alloc: std.mem.Allocator) !void {
+    var prepared = try makePreparedTestLogin(alloc);
+    prepared.deinit(alloc);
+}
+
+test "app_input_runtime frees pending sign-in setup after allocation failure" {
+    try std.testing.checkAllAllocationFailures(
+        @import("../shared/testing_allocator.zig").no_resize,
+        checkPreparedTestLoginAllocations,
+        .{},
+    );
+}
+
+/// A device sign-in that waits for its token. With `accepts_manual_code`, the
+/// person may also paste the code, as a Codex or Google sign-in takes it.
+fn enterPendingTestSignIn(app: *RoutingFakeApp, alloc: std.mem.Allocator, accepts_manual_code: bool) !void {
+    const prepared = try makePreparedTestLogin(alloc);
     try std.testing.expect(try app.auth.sign_in_flow.startPrepared(alloc, prepared, .{
         .poll = .{ .poll_device_token = pendingManualCodeDecodedTestPoll },
         .submit_manual_code = if (accepts_manual_code) acceptManualCodeDecodedTest else null,
