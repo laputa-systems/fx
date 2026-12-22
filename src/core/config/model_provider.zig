@@ -107,6 +107,7 @@ pub const ProviderId = union(enum) {
     /// A name from a flag or settings that has no definition is unknown; a
     /// saved session's bound name whose definition is gone was removed.
     pub fn bind(self: ProviderId, registry: configured_provider.Registry) (error{ UnknownConfiguredProvider, ConfiguredProviderChanged, ConfiguredProviderRemoved } || fleet_profile.AdmissionError)!ProviderId {
+        if (!fleet_profile.permitsProvider(self.label())) return error.FleetProviderUnavailable;
         if (self == .gateway) return self;
         if (self != .configured) {
             return error.FleetProviderUnavailable;

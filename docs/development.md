@@ -37,3 +37,9 @@ Known failures at revision `d09ab5f8d` (owned Zig 0.17.1 / CPython 3.15.1 / Bun 
 - Blocked retained gates: TLA+ models and drivers need a pinned JRE and offline `tla2tools.jar` v1.7.4 (sha256 `936a2620...`, not in Buildlib); MCP conformance needs pinned Node/npm and the isolated conformance package; session compatibility needs a pinned historical release binary (no external release download); real-path corpus and full E2E shards need pinned tmux/zsh/fish; Shellcheck needs a source-directive-compatible pinned tool (Buildlib `shuck` 0.2.8 exits 1 with `SC1091` on `scripts/check-public-surface.sh`); TSan nightly needs a scheduled/opt-in runner budget; live evals and live ACP need credentials.
 
 Use a scratch home/worktree and loopback fixtures. Live checks must be bounded, explicitly authorized and limited to the approved provider route. The upstream release, CDN, SDK/npm and vendor publishing workflows are not active on this fork. Their source definitions are preserved in Git history at the recorded upstream base. No automated release or upgrade path should be enabled until F4.
+
+### Restrict a consumer to one inference provider
+
+Set `FX_REQUIRED_PROVIDER=omlx` in the launcher environment for a local-only profile. Use `FX_PROVIDER=omlx` to select the default as well. The restriction takes an exact connection ID. An empty value permits no provider. Unset it for the normal fleet policy. A settings file or mod that also defines another connection is rejected as a whole. Keep unrelated connections in a separate profile.
+
+The restriction covers inference inside this process. It does not isolate shell commands, MCP servers or other programs. Apply the consumer's process sandbox separately.

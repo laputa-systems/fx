@@ -1737,6 +1737,10 @@ fn runNonInteractiveWithDeps(
                 try writeStderr(deps, "fx provider: expected a configured connection name\n");
                 return usage_failure;
             };
+            if (!fleet_profile.permitsProvider(target.label())) {
+                try writeStderr(deps, "fx provider: selection conflicts with FX_REQUIRED_PROVIDER\n");
+                return usage_failure;
+            }
             if (target != .gateway and !fleet_profile.approvedConfiguredId(target.label())) {
                 try writeStderr(deps, "fx provider: only gateway and the configured opencode-go, openrouter, and omlx connections are available\n");
                 return usage_failure;

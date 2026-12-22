@@ -84,6 +84,7 @@ pub const Choice = struct {
 pub fn choose(in: Inputs) config_runtime.ModelSelectionError!Choice {
     const run_provider: ?ProviderId = if (in.run_provider) |value| value.id else null;
     const provider = run_provider orelse if (in.saved) |pair| pair.provider else in.initialize_provider;
+    if (!@import("../core/config/fleet_profile.zig").permitsProvider(provider.label())) return error.FleetProviderUnavailable;
     if (provider != .configured and provider != .gateway) return error.FleetProviderUnavailable;
     const model = try chooseModel(in, provider, run_provider);
     if (in.saved != null) return .{ .provider = provider, .model = model, .seed_model = null, .flag_provider_model = null };

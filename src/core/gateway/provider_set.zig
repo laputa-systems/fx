@@ -72,6 +72,7 @@ pub const Set = struct {
     configured_context: ?*anyopaque = null,
 
     pub fn select(self: Set, provider: model_provider.ProviderId) Bundle {
+        if (!fleet_profile.permitsProvider(provider.label())) return .{};
         if (provider == .gateway) return named(self.gateway, "gateway");
         if (provider != .configured) return .{};
         const factory = self.configured_fn orelse return .{};

@@ -4006,6 +4006,7 @@ test "production response head wait accepts slow headers and still expires" {
 }
 
 fn resolveE2eGatewayUrl(env_name: []const u8, default_url: []const u8) ![]const u8 {
+    if (!fleet_profile.permitsProvider("gateway")) return error.FleetProviderUnavailable;
     const selected = try selectE2eGatewayUrl(io_mod.getenv(env_name), default_url);
     if (gateway_endpoint.requestFile() != null and !std.mem.eql(u8, selected, default_url)) return error.EndpointAddressConflict;
     return selected;

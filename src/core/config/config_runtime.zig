@@ -602,6 +602,7 @@ pub fn settingsModelFor(
     provider: model_provider.ProviderId,
     run_model: ?[]const u8,
 ) ModelSelectionError![]const u8 {
+    if (!fleet_profile.permitsProvider(provider.label())) return error.FleetProviderUnavailable;
     return switch (provider) {
         .gateway => models.get(provider) orelse run_model orelse default_model,
         .configured => models.get(provider) orelse run_model orelse error.ConfiguredModelNotSelected,
@@ -640,6 +641,8 @@ pub fn connectionAuthHome(alloc: Allocator, definition: ?*const configured_provi
 
 /// User-facing guidance for a `ModelSelectionError`, or null for any other error.
 pub fn modelNotSelectedMessage(err: anyerror) ?[]const u8 {
+    if (err == error.FleetProviderUnavailable and io_mod.getenv("FX_REQUIRED_PROVIDER") != null)
+        return "select the provider required by FX_REQUIRED_PROVIDER";
     const for_this_run = "or set a model for this run with --model or FX_MODEL";
     return switch (err) {
         error.ConfiguredModelNotSelected, error.CodexModelNotSelected, error.SecondaryModelNotSelected => profile_paths.displayText("no model is selected for this connection; save one under \"models\" in ~/.fx/settings.json, " ++ for_this_run),
@@ -7433,6 +7436,24 @@ test "a mods folder fx can't read says why in words, not by its error's name" {
     try std.testing.expectEqualStrings("mods folder could not be read: a part of the path is not a folder.", diagnostics.items[0].message.?);
 }
 
+
+test "fleet consumer requires one provider across overrides and saved routes" {
+    const home = try TestHome.install(std.testing.allocator, null);
+    defer home.deinit();
+    const local = model_provider.parse("omlx").?;
+    const remote = model_provider.parse("opencode-go").?;
+    const settings = Settings{ .provider = local };
+    _ = try selectProviderModel("default", &settings, .gateway, null);
+    try home.map.put("FX_REQUIRED_PROVIDER", "omlx");
+    _ = try selectProviderModel("default", &settings, local, "local-model");
+    for ([_]model_provider.ProviderId{ remote, .gateway }) |provider| {
+        try std.testing.expectError(error.FleetProviderUnavailable, selectProviderModel("default", &settings, provider, "model"));
+        try std.testing.expectError(error.FleetProviderUnavailable, provider.bind(.{}));
+    }
+    try std.testing.expectError(error.FleetConnectionNotApproved, fleet_profile.approvedConnection("opencode-go", "openai-chat-completions", "https://opencode.ai/inference/go/openai/v1"));
+    try home.map.put("FX_REQUIRED_PROVIDER", "");
+    try std.testing.expectError(error.FleetProviderUnavailable, selectProviderModel("default", &settings, local, "model"));
+}
 
 test "fleet profile refuses an unset or retired provider and admits gateway and a configured connection" {
     const alloc = std.testing.allocator;

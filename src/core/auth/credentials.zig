@@ -8,6 +8,7 @@ const host = @import("../hosts/host.zig");
 const io_mod = @import("../shared/io.zig");
 const native_keychain = @import("../hosts/native_keychain.zig");
 const model_provider = @import("../config/model_provider.zig");
+const fleet_profile = @import("../config/fleet_profile.zig");
 const oauth = @import("oauth.zig");
 const oauth_session = @import("oauth_session.zig");
 const oauth_transport = @import("oauth_transport.zig");
@@ -446,6 +447,7 @@ fn resolveGateway(alloc: std.mem.Allocator) !Resolution {
 }
 
 fn loadGatewayKey(alloc: std.mem.Allocator) !?Credential {
+    if (!fleet_profile.permitsProvider("gateway")) return error.FleetProviderUnavailable;
     if (gateway_endpoint.isSet()) {
         const key = (try gateway_endpoint.loadKey(alloc)) orelse return error.EndpointInvalid;
         return .{ .token = key, .source = gateway_endpoint_source };
@@ -552,6 +554,7 @@ pub fn savedCredentialMayExist(
     provider: model_provider.ProviderId,
     _: ?Source,
 ) bool {
+    if (!fleet_profile.permitsProvider(provider.label())) return false;
     return switch (provider) {
         .configured => true,
         .gateway => gateway_endpoint.isSet() or nonEmptyEnvValue("AI_GATEWAY_API_KEY") != null,

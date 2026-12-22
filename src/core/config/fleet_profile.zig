@@ -43,7 +43,13 @@ pub const AdmissionError = error{
     FleetProviderUnavailable,
 } || ConnectionError;
 
+pub fn permitsProvider(id: []const u8) bool {
+    const required = @import("../shared/io.zig").getenv("FX_REQUIRED_PROVIDER") orelse return true;
+    return required.len != 0 and std.mem.eql(u8, required, id);
+}
+
 pub fn approvedConnection(id: []const u8, protocol: []const u8, base_url: []const u8) ConnectionError!void {
+    if (!permitsProvider(id)) return error.FleetConnectionNotApproved;
     for (approved_connections) |connection| {
         if (!std.mem.eql(u8, id, connection.id)) continue;
         if (!std.mem.eql(u8, protocol, connection.protocol)) return error.FleetProtocolNotApproved;
