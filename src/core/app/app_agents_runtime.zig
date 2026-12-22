@@ -31,7 +31,6 @@ const input_interrupt_runtime = @import("input_interrupt_runtime.zig");
 const app_worker_runtime = @import("app_worker_runtime.zig");
 const input_submit_runtime = @import("input_submit_runtime.zig");
 const app_process_runtime = @import("app_process_runtime.zig");
-const runtime_profile = @import("../hosts/runtime_profile.zig");
 const provider_runtime = @import("provider_runtime.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const profiles = @import("../profiles/profiles.zig");

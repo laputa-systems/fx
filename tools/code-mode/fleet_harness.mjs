@@ -35,7 +35,7 @@ export function verifyFleetFxBinary(binary) {
   const ran = spawnSync(path, ["--version"], { encoding: "utf8", timeout: 5000 });
   if (ran.status !== 0) throw new Error("FX binary " + path + " did not report a version: " + (ran.stdout || ran.stderr).trim());
   const version = ran.stdout.trim();
-  if (version !== "0.0.20") throw new Error("FX binary " + path + " reported version " + version + ", expected 0.0.20");
+  if (version !== "0.0.21") throw new Error("FX binary " + path + " reported version " + version + ", expected 0.0.21");
   return { binary: path, sha256: digest, bytes: bytes.length, version, provider: "omlx", providerUrl: fleetProviderUrl };
 }
 

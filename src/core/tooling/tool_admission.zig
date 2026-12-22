@@ -444,7 +444,7 @@ pub const PreparedFileMutationCall = struct {
 /// without retaining decoded tool inputs or filesystem proof allocations.
 pub const FileMutationActionIdentity = struct {
     kind: file_mutation_contract.Kind,
-    edit_target_kind: enum { none, old_string, edit_range } = .none,
+    edit_range_hash: ?types.ContentHash = null,
     target_hash: types.ContentHash,
     first_argument_hash: types.ContentHash,
     second_argument_hash: types.ContentHash,
@@ -467,16 +467,8 @@ pub const FileMutationActionIdentity = struct {
                 );
             },
             .edit => |edit| {
-                switch (edit.target) {
-                    .old_string => |old_string| {
-                        identity.edit_target_kind = .old_string;
-                        identity.first_argument_hash = hashIdentityField(old_string);
-                    },
-                    .edit_range => |range| {
-                        identity.edit_target_kind = .edit_range;
-                        identity.first_argument_hash = hashIdentityField(range);
-                    },
-                }
+                identity.first_argument_hash = hashIdentityField(edit.old_string);
+                if (edit.edit_range) |range| identity.edit_range_hash = hashIdentityField(range);
                 identity.second_argument_hash = hashIdentityField(edit.new_string);
             },
         }
@@ -2715,7 +2707,7 @@ pub fn revalidateLiveActionPermissionOutcome(
                 local_grants,
             );
             if (strict_outcome.human_approval.kind != .none or
-                strict_outcome.denial_reason == .user_denied or
+                isPromptDenial(strict_outcome.denial_reason) or
                 strict_outcome.decision == .permission_required)
             {
                 debug_trace.logf(
@@ -2729,7 +2721,7 @@ pub fn revalidateLiveActionPermissionOutcome(
     }
     if (human_approval.kind != .none and
         (outcome.human_approval.kind != .none or
-            outcome.denial_reason == .user_denied or
+            isPromptDenial(outcome.denial_reason) or
             outcome.decision == .permission_required))
     {
         const missing_file_grants = authority == .file_mutation and
@@ -3057,7 +3049,7 @@ fn requestFileMutationPermissionOutcomeFromAdmission(
                 .human_approval = humanApprovalProvenance(response.decision, shell_epoch),
             };
             if (response.decision == .deny) {
-                outcome.denial_reason = .user_denied;
+                outcome.denial_reason = response.denial_reason orelse .user_denied;
             }
             outcome.feedback = try copyPermissionFeedback(arena, &response);
             break :blk outcome;
@@ -3303,9 +3295,16 @@ fn permissionOutcomeForResponse(
         source,
     );
     outcome.human_approval = humanApprovalProvenance(response.decision, shell_epoch);
-    if (response.decision == .deny) outcome.denial_reason = .user_denied;
+    if (response.decision == .deny) outcome.denial_reason = response.denial_reason orelse .user_denied;
     outcome.feedback = try copyPermissionFeedback(arena, response);
     return outcome;
+}
+
+fn isPromptDenial(reason: ?types.ToolPermissionDenialReason) bool {
+    return switch (reason orelse return false) {
+        .user_denied, .parent_denied, .parent_unanswered => true,
+        else => false,
+    };
 }
 
 fn humanApprovalProvenance(
@@ -6133,6 +6132,24 @@ test "prepared file mutation admission decodes and resolves exactly once without
     try std.testing.expectEqual(@as(usize, 1), file_mutation_decode_count);
     try std.testing.expectEqual(@as(usize, 1), file_mutation_resolution_count);
     try std.testing.expectEqual(@as(usize, 0), file_mutation.targetResolutionCheckCountForTest());
+}
+
+test "edit_range and old_string both bind the external edit identity" {
+    const path = "/outside/file";
+    var input: file_mutation_contract.FileMutationInput = .{ .edit = .{
+        .path = @constCast(path),
+        .old_string = @constCast("old"),
+        .new_string = @constCast("new"),
+    } };
+    const exact = FileMutationActionIdentity.init(path, input);
+    input.edit.edit_range = @constCast("first");
+    const guarded = FileMutationActionIdentity.init(path, input);
+    try std.testing.expect(!exact.eql(guarded));
+    input.edit.edit_range = @constCast("second");
+    try std.testing.expect(!guarded.eql(FileMutationActionIdentity.init(path, input)));
+    input.edit.edit_range = @constCast("first");
+    input.edit.old_string = @constCast("different");
+    try std.testing.expect(!guarded.eql(FileMutationActionIdentity.init(path, input)));
 }
 
 test "external file action identity is canonical across call IDs and distinguishes changed content" {

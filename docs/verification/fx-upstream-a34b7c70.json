@@ -49,9 +49,9 @@
     {
       "pr": 6511,
       "merge": "9c4dfbf2c3f497c9582c51f78377f9292c497834",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Retained ask resize/scrollback: current lacks splitAtNewSize and committed-prefix removal. Verify byte ordering, blocked writer, queued mid-paste approval and resize with or without Working.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(tui): split a pending question at the new width on resize\".",
       "title": "vercel-labs/fazxes/split-ask-at-resize",
       "members": [
         "9c4dfbf2c3f497c9582c51f78377f9292c497834",
@@ -189,9 +189,9 @@
     {
       "pr": 6956,
       "merge": "a828932183c9a44547239222cda5ff121918c3c1",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Actual f7684038 slice still needed: matched and orphan tool loops write feedback inside the command batch. Compare live/resume completed rows before feedback with two benign commands; keep permission decisions immutable. Stable painted-group release remains tied to #7020.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(tui): keep feedback outside a live command group\".",
       "title": "vercel-labs/fazxes/group-live-tool-rows",
       "members": [
         "a828932183c9a44547239222cda5ff121918c3c1",
@@ -218,9 +218,9 @@
     {
       "pr": 6960,
       "merge": "000a9cf791bbc628ed6a5c0eb0d2b5a818e30525",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "protocol",
-      "reason": "User-visible exact edit contract changes across schema, admission and execution. Current edit permits old_string or range-only; qualify existing callers and unchanged file permissions first.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"feat(tools): check a range edit against the text the agent read\".",
       "title": "vercel-labs/fazxes/guard-range-edits",
       "members": [
         "000a9cf791bbc628ed6a5c0eb0d2b5a818e30525",
@@ -261,9 +261,9 @@
     {
       "pr": 6963,
       "merge": "87a3e778c837efed0fa1c6227c96c577f4afbb0e",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Existing repeat merge does not prove there is no phantom pre-arguments row. Include with #7020 and validate early/late repeated call.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(tui): keep one row for a command whose arguments arrive late\".",
       "title": "vercel-labs/fazxes/keep-command-rows",
       "members": [
         "87a3e778c837efed0fa1c6227c96c577f4afbb0e",
@@ -369,9 +369,9 @@
     {
       "pr": 6964,
       "merge": "cdb5cc166b77f9030162b9dfe16e87661d73a4d7",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "gateway",
-      "reason": "Coherent supported_parameters tri-state and wire-only history conversion for explicit native Gateway. Keep canonical tool/image history and approvals; absent metadata preserves current support.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(gateway): send no tools to models that support none\".",
       "title": "vercel-labs/fazxes/send-no-tools-to-toolless-models",
       "members": [
         "cdb5cc166b77f9030162b9dfe16e87661d73a4d7",
@@ -385,9 +385,9 @@
     {
       "pr": 6975,
       "merge": "5c85a6d5420b8d559872e37b6ac36d434cf3f66a",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "protocol",
-      "reason": "Display-only old monitor origin label can reuse current parsed monitor-vs-child input and preserve separate rows. No scheduler, approval or stored format changes.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(tui): name monitor updates by their monitor\".",
       "title": "vercel-labs/fazxes/name-monitor-updates",
       "members": [
         "5c85a6d5420b8d559872e37b6ac36d434cf3f66a",
@@ -421,9 +421,9 @@
     {
       "pr": 6972,
       "merge": "24cd6834852214591bf91482fc15a060dbf4b3c7",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "gateway",
-      "reason": "Older reducer reserves provisional IDs, but omits reservation when wire source equals the accepted live ID. Extract the live-owner/prior-ID preservation only with a benign repeated-ID fixture; five donor tests absent by name.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(gateway): keep streamed tool ids unique within a reply\".",
       "title": "vercel-labs/fazxes/reserve-streamed-tool-ids",
       "members": [
         "24cd6834852214591bf91482fc15a060dbf4b3c7",
@@ -476,9 +476,9 @@
     {
       "pr": 6974,
       "merge": "23683b0c56c3705a2a8e009b3256503d1c6e3ab5",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Runtime ToolLifecycleId has turn/call, while step order is a separate fact. Scope in-memory lifecycle by step before display stack; preserve persisted IDs and same-step collision handling.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(agent): scope repeated tool calls to their step\".",
       "title": "vercel-labs/fazxes/scope-repeated-tool-lifecycles",
       "members": [
         "23683b0c56c3705a2a8e009b3256503d1c6e3ab5",
@@ -492,9 +492,9 @@
     {
       "pr": 6977,
       "merge": "9455fcfbf0692fcc151ceb0d535b20c614c3b97a",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Current counts skill opens without typed skill name. Adopt display-only named row facts with #7020 and test collapsed/expanded/replayed grouping and literal control handling.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"feat(tui): group and name skill reads\".",
       "title": "vercel-labs/fazxes/group-skill-reads",
       "members": [
         "9455fcfbf0692fcc151ceb0d535b20c614c3b97a",
@@ -640,9 +640,9 @@
     {
       "pr": 6993,
       "merge": "57b3d46c9544868607badae9210271bedb9d038f",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Isolated fork follow-on preserves owned draft over overlays and quit after pending-open, retaining v1 bytes and failure distinction. Before merge run exact UI masked-entry/early quit/retry controls; storage-only evidence is not full qualification.",
+      "reason": "Already on main since 5ceeb467d; the borrowed key-entry test uses the retained composer guard instead of the removed Google picker.",
       "title": "vercel-labs/fazxes/keep-unsent-drafts",
       "members": [
         "57b3d46c9544868607badae9210271bedb9d038f",
@@ -797,9 +797,9 @@
     {
       "pr": 7014,
       "merge": "f161596e26da18949042a616701b983939beaca6",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "gateway",
-      "reason": "Defensive redaction: classify decoded secret-field names as well as held/known value forms before trace/session output. Preserve ordinary numeric counters; no provider-message echo path.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(errors): mask secret-named fields in provider errors\". The test of the saved failure record is dropped because the fork keeps no failure_detail.",
       "title": "vercel-labs/fazxes/mask-secret-named-error-fields",
       "members": [
         "f161596e26da18949042a616701b983939beaca6",
@@ -914,9 +914,9 @@
     {
       "pr": 7020,
       "merge": "a9fa947357896b5471b628a397d8a65bca055610",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "After #6974 extract typed display facts and monotonic replay/paint only. Cover late call args, repeated/queued, failed/denied retry, named skill and resize/once-only scrollback. Three binary fuzz seed bodies not inspected.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(tui): place tool rows by recorded facts\".",
       "title": "vercel-labs/fazxes/place-tool-rows-by-facts",
       "members": [
         "a9fa947357896b5471b628a397d8a65bca055610",
@@ -1124,9 +1124,9 @@
     {
       "pr": 7042,
       "merge": "ae05a7abdddb9c0621aa9044044ad37754ec3f73",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Port final table-only incomplete token suffix/entity hold, not global cancellation suppression. Compare committed/open table frame across widths and preserve plain cancellation punctuation.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(tui): keep a table frame steady while it streams\".",
       "title": "vercel-labs/fazxes/keep-table-frame-while-streaming",
       "members": [
         "ae05a7abdddb9c0621aa9044044ad37754ec3f73",
@@ -1161,9 +1161,9 @@
     {
       "pr": 7043,
       "merge": "c14224183953358845240b8acb2ce37a2e97780b",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Completion sees final cover only; latch transient ordinary overlays for active/queued copy. Copy should land but text remain during a transient cover; uninterrupted cut still deletes.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(tui): keep cut text when an overlay closes before the copy\".",
       "title": "vercel-labs/fazxes/keep-cut-text-after-covers-close",
       "members": [
         "c14224183953358845240b8acb2ce37a2e97780b",
@@ -1173,9 +1173,9 @@
     {
       "pr": 7030,
       "merge": "4aa73138dbe271f5908a5b98ef52edbb64c2fbae",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "protocol",
-      "reason": "Present explicit parent denied versus no answer as typed non-execution outcomes, retaining the same approval decision and backwards record decoding. Do not import an authority change.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(subagent): tell a denied approval from an unanswered one\".",
       "title": "vercel-labs/fazxes/parent-approval-denial-reasons",
       "members": [
         "4aa73138dbe271f5908a5b98ef52edbb64c2fbae",
@@ -1198,9 +1198,9 @@
     {
       "pr": 7038,
       "merge": "c2c38e44249d8e0a1e4caeaf6ddbef6fb0d8ecf1",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "tui",
-      "reason": "Fast badge only: available catalog must override stale native capability binding; pending explicit binding useful while unlisted. Keep model routes, actual Fast settings and credentials untouched.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(tui): correct the Fast mark on a resumed chat\".",
       "title": "vercel-labs/fazxes/fix-resumed-fast-mark",
       "members": [
         "c2c38e44249d8e0a1e4caeaf6ddbef6fb0d8ecf1",
@@ -1294,9 +1294,9 @@
     {
       "pr": 6987,
       "merge": "cd32510631f83466a57ced1abd2803417f301c98",
-      "disposition": "deferred",
+      "disposition": "carried",
       "area": "protocol",
-      "reason": "Retained awaitMailOrQuiet already handles all-noted approvals, but explicit waitForMail does not. For fake session use current parent ownership, distinguish all noted from note pending/real queued mail, and leave ordinary approve/deny/resume unchanged.",
+      "reason": "Carried on feat/carry-v0.0.21 as \"fix(subagent): stop waiting on approvals the parent already noted\".",
       "title": "vercel-labs/fazxes/unblock-subagent-wait-on-own-approvals",
       "members": [
         "cd32510631f83466a57ced1abd2803417f301c98",
@@ -1470,8 +1470,8 @@
     },
     "dispositions": {
       "irrelevant": 31,
-      "deferred": 63,
-      "carried": 3,
+      "carried": 20,
+      "deferred": 46,
       "superseded": 2
     },
     "limits": [

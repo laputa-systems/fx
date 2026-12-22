@@ -13,7 +13,6 @@
 //! setting out: their host supplies the Gateway credential.
 
 const std = @import("std");
-const fleet_profile = @import("../config/fleet_profile.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const gateway_base_url = @import("../shared/gateway_base_url.zig");

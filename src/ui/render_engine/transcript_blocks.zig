@@ -88,12 +88,14 @@ pub const ToolDetailRecord = struct {
     /// beside earlier non-provisional calls. Live memory only (R3.5).
     step_order: ?types.ToolStepOrder = null,
     /// True once an interactive question prompt opened for this provisional
-    /// `ask_user_question` call, so its `● Pending question` row hides instead
+    /// `ask_user_question` call, so its `● Writing a question` row hides instead
     /// of sitting above the open prompt or leaving `● Asked` / duplicate
     /// `▪ Cancelled` behind. Live memory only (R3.5).
     superseded_by_question_prompt: bool = false,
     /// The first call of a child row already painted in the compact transcript.
     compact_row_shown: bool = false,
+    /// First entry of the finished group this call belongs to in native scrollback.
+    compact_sealed_group: ?u32 = null,
     fallback_disposition: ?ToolFallbackDisposition = null,
     lifecycle_id: ?types.ToolLifecycleId = null,
     presentation_group_id: ?types.ToolPresentationGroupId = null,
@@ -102,6 +104,10 @@ pub const ToolDetailRecord = struct {
     /// (src/core/subagent/reports.zig, Row), not a call main made. Its call
     /// has no id, so only this mark tells the two apart.
     subagent_report: bool = false,
+    /// Whether that report row shows a monitor's message, not a subagent's
+    /// (src/core/subagent/reports.zig, Row.from_monitor). Set only with
+    /// `subagent_report`.
+    from_monitor: bool = false,
     /// Whether the call, a shell check, found its session's command ended,
     /// which its status (`Observed`) does not say when the command passed
     /// (`checkFoundCommandEnded` in src/core/agent/runtime/tool_presentation.zig).
@@ -140,6 +146,11 @@ pub const ToolDetailRecord = struct {
     cancelled_summary: ?[]u8 = null,
     stopped_question: bool = false,
     toolbox_entry: ?types.ToolboxEntryKind = null,
+    /// What a streaming call's arguments name so far, as core sent it with
+    /// the call (`ToolLifecycleEvent.provisional.target`). The compact rows
+    /// place a call that is still streaming by it. Null for a call core has
+    /// named nothing for, and for a restored row.
+    live_target: ?[]u8 = null,
     invalid_field_count: u16 = 0,
 
     pub fn isCapturedCommand(self: ToolDetailRecord) bool {
@@ -168,6 +179,7 @@ pub const ToolDetailRecord = struct {
         if (self.failure_reason) |value| alloc.free(value);
         if (self.command_session_id) |value| alloc.free(value);
         if (self.cancelled_summary) |value| alloc.free(value);
+        if (self.live_target) |value| alloc.free(value);
         self.* = undefined;
     }
 };
@@ -11500,6 +11512,45 @@ test "a streaming table never changes back to a wider layout" {
             widest = layout;
         }
     };
+}
+
+test "a streaming table keeps its layout while its open row ends in an unfinished link or entity" {
+    const alloc = std.testing.allocator;
+    const head = "| Area | File | Function | Notes | Link |\n|---|---|---|---|---|\n| render | transcript_blocks.zig | renderTableForTranscript | draws the boxed grid when every word fits | ";
+    const sources = [_][]const u8{ head ++ "[docs](https://example.com/docs) |\n", head ++ "R&amp;D |\n" };
+    const min_cols: u16 = 20;
+    const max_cols: u16 = 160;
+    for (sources) |source| {
+        var processor = assistant_presentation.MarkdownProcessor{};
+        defer processor.deinit(alloc);
+        var committed: std.ArrayList(assistant_presentation.Event) = .empty;
+        defer assistant_presentation.deinitEvents(alloc, &committed);
+        var collector = StreamedTables{ .alloc = alloc, .events = &committed };
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(alloc);
+        var widest: [max_cols - min_cols + 1]u8 = @splat(0);
+        for (0..source.len) |index| {
+            try processor.pushWithCompletions(alloc, source[index .. index + 1], &text, collector.completions());
+            text.clearRetainingCapacity();
+            var tail: std.ArrayList(assistant_presentation.Event) = .empty;
+            defer assistant_presentation.deinitEvents(alloc, &tail);
+            _ = try processor.renderProvisionalWithPolicy(alloc, &tail, .live);
+            const shown = lastTableEvent(tail.items) orelse lastTableEvent(committed.items) orelse continue;
+            const columns = try alloc.alloc(table_layout.Column, shown.column_count);
+            defer alloc.free(columns);
+            const widths = try alloc.alloc(usize, shown.column_count);
+            defer alloc.free(widths);
+            try measureTableColumns(shown, columns, null);
+            for (&widest, min_cols..) |*widest_layout, cols| {
+                const layout: u8 = @backingInt(table_layout.choose(columns, cols, widths));
+                if (layout < widest_layout.*) {
+                    std.debug.print("cols={d}: layout {d} came back after {d} at \"{s}\"\n", .{ cols, layout, widest_layout.*, source[0 .. index + 1] });
+                    return error.LayoutCameBack;
+                }
+                widest_layout.* = layout;
+            }
+        }
+    }
 }
 
 test "renderEntriesToBytes keeps semantic code as its own assistant entry" {
