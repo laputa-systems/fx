@@ -22,8 +22,30 @@ env:
   UNIT_SHARD_COUNT: 3
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-26.04-arm
+    permissions: {}
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/path_filter.py
+      - name: test workflow scripts
+        run: python3 .github/scripts/workflow_scripts_test.py
   checks:
     name: Unit inventory, lint, and script checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -91,6 +113,8 @@ jobs:
 
   zig_mode:
     name: Build & Test (ReleaseSafe, ${{ matrix.arch }} unit ${{ matrix.label }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -160,6 +184,8 @@ jobs:
 
   build:
     name: Build fx (ReleaseSafe, ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -203,6 +229,8 @@ jobs:
 
   e2e:
     name: E2E (deterministic ACP, MCP, session, permissions)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -234,3 +262,25 @@ jobs:
             file-tool-permissions.test.ts \
             tui-external-editor.test.ts \
             tui-usage-footer.test.ts
+
+  all:
+    name: all
+    if: always()
+    needs:
+      - changes
+      - checks
+      - zig_mode
+      - build
+      - e2e
+    runs-on: ubuntu-26.04-arm
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: check results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/check_needs.py
