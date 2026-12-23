@@ -20,9 +20,6 @@ test.skipIf(!tmuxAvailable())("cold, warm and unreported cache usage render inde
   let tui: TmuxSession | null = null;
   try {
     Object.assign(f.settings, {
-      provider: "omlx",
-      providers: { omlx: f.settings.providers.local },
-      models: { omlx: "local-model" },
       session_titles: false,
     });
     f.save();
