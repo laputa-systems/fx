@@ -47,7 +47,7 @@ export function stallsAfterFirstChunk(model: string): Response {
 type Reply = Response | Promise<Response>;
 
 /// The approved https connections, each by its host and the path before `/v1`.
-const REMOTE_PREFIXES: Record<string, string> = { "opencode.ai": "/inference/go/openai", "openrouter.ai": "/api" };
+const REMOTE_PREFIXES = new Map([["opencode.ai", "/inference/go/openai"], ["openrouter.ai", "/api"]]);
 
 let remotePki: { ca: string; cert: string; key: string } | undefined;
 
@@ -55,7 +55,7 @@ function remoteCertificate() {
   if (remotePki) return remotePki;
   const dir = mkdtempSync(join(tmpdir(), "fx-remote-ca-"));
   try {
-    const { caPath, cert, key } = makePrivateCa(dir, Object.keys(REMOTE_PREFIXES).map(host => `DNS:${host}`).join(","));
+    const { caPath, cert, key } = makePrivateCa(dir, [...REMOTE_PREFIXES.keys()].map(host => `DNS:${host}`).join(","));
     remotePki = { ca: readFileSync(caPath, "utf8"), cert, key };
     return remotePki;
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -79,7 +79,7 @@ function startRemoteTunnel(target: number) {
       if (end < 0) return;
       client.off("data", onHead);
       const host = /^CONNECT ([^ :]+):443 /.exec(received.toString("latin1"))?.[1];
-      if (host === undefined || !(host in REMOTE_PREFIXES)) {
+      if (host === undefined || !REMOTE_PREFIXES.has(host)) {
         client.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
       }
@@ -147,7 +147,7 @@ export function createConfiguredProviderFixture(respond?: (body: any) => Reply, 
     writeFileSync(caPath, pki.ca);
     const activeRemoteServer = Bun.serve({
       hostname: "127.0.0.1", port: 0, idleTimeout: 0, tls: { cert: pki.cert, key: pki.key },
-      fetch: (request) => untilStopped(pending, handle(request, REMOTE_PREFIXES[new URL(request.url).hostname]), "fixture closed"),
+      fetch: (request) => untilStopped(pending, handle(request, REMOTE_PREFIXES.get(new URL(request.url).hostname)), "fixture closed"),
     });
     remoteServer = activeRemoteServer;
     const activeTunnel = startRemoteTunnel(activeRemoteServer.port!);
