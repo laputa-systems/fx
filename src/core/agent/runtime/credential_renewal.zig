@@ -6,7 +6,6 @@
 const std = @import("std");
 const types = @import("../../shared/types.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
-const io_mod = @import("../../shared/io.zig");
 const secret = @import("../../auth/secret.zig");
 const credentials = @import("../../auth/credentials.zig");
 const runtime_deps = @import("deps.zig");

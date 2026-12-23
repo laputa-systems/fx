@@ -1164,7 +1164,6 @@ test "model provider identity stays aligned with the catalog slugs" {
 
 const core_input_runtime = @import("../input/runtime.zig");
 const login_flow = @import("../auth/login_flow.zig");
-const input_completion_runtime = @import("input_completion_runtime.zig");
 const ColumnTestApp = struct {
     alloc: std.mem.Allocator,
     input_runtime: core_input_runtime.Runtime = .{},

@@ -248,6 +248,7 @@ export async function runPaths(options: PathsOptions): Promise<PathsRun> {
         HOME: home,
         TMPDIR: process.env.TMPDIR ?? "/tmp",
         AI_GATEWAY_API_KEY: "fake-mcp-rules-key",
+        FX_PROVIDER: "gateway",
         FX_AUTO_UPGRADE: "0",
         FX_SOUND: "0",
         FX_DISABLE_KEYCHAIN: "1",

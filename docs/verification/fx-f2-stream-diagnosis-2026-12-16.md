@@ -117,6 +117,9 @@ acceptance. Consumer note: a client matching the old `-32603` code for
 `ConflictingIdentity` should match `-32002` and/or `data.code == "conflicting_identity"`
 when adopting this fork; the message string is preserved.
 
+Correction, 2026-12-23: the code is now `-32003`, because ACP v1 defines `-32002` as
+"Resource not found". Match `-32003` or `data.code`; the results below predate the change.
+
 Loopback ACP fixture (changed response model on chunk 2) before and after:
 
 | Binary | Conflicting stream `session/prompt` response | Clean stream response |

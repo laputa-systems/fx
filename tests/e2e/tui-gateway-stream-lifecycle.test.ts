@@ -60,6 +60,8 @@ import {
   turnSettled,
   shellQuote,
   rethrowUnlessNothingFound,
+  RUNNING_ROW,
+  toolRowLines,
 } from "./tmux-helpers";
 import { childLines, childWork, parseCompleteJsonlLines, rootSessionIds, savedSessionIds, savedText, sessionDir, storeRoot } from "./saved-sessions";
 import { expectPermissionModeContext } from "./permission-mode-context";
@@ -3387,6 +3389,84 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
     expect(readFileSync(stderrPath, "utf8")).toBe("");
   }, TIMEOUT * 2);
 
+  test("resumed fast session shows the fast mark when the settings moved to another model", async () => {
+    const SESSION_MODEL = "provider/session-model";
+    const SETTINGS_MODEL = "provider/settings-model";
+    root = realpathSync(mkdtempSync(join(tmpdir(), "fx-tui-resume-fast-mark-")));
+    const home = join(root, "home");
+    const workspacePath = join(root, "workspace");
+    const stderrPath = join(root, "stderr.log");
+    const settingsPath = join(home, ".fx", "settings.json");
+    mkdirSync(join(home, ".fx"), { recursive: true });
+    mkdirSync(workspacePath, { recursive: true });
+    const workspace = realpathSync(workspacePath);
+    const writeSettings = (model: string) =>
+      writeFileSync(settingsPath, JSON.stringify({ model, fast_mode: true, fast_mode_model_bound: true }) + "\n");
+
+    const queuedGateway = startFakeGateway([
+      fakeGatewayFinalText("FIRST_LEG_OK"),
+      fakeGatewayFinalText("RESUMED_LEG_OK"),
+    ], {
+      models: [SESSION_MODEL, SETTINGS_MODEL].map((id) => ({
+        id,
+        type: "language",
+        tags: ["tool-use"],
+        fast_options: [{ type: "toggle" }],
+      })),
+    });
+    gateway = queuedGateway;
+    const launch = (cmd: string) =>
+      TmuxSession.create({
+        cmd,
+        cwd: workspace,
+        width: 72,
+        height: 24,
+        minimumHistoryLines: 200,
+        stderrPath,
+        env: {
+          HOME: home,
+          AI_GATEWAY_API_KEY: "fake-resume-fast-mark-key",
+          VERCEL_OIDC_TOKEN: undefined,
+          FX_AUTO_UPGRADE: "0",
+          FX_PERMISSION_MODE: "auto",
+          FX_GATEWAY_BASE_URL: queuedGateway.baseUrl,
+          FX_GATEWAY_CHAT_URL: queuedGateway.chatUrl,
+          FX_TEST_GATEWAY_CHAT_URL: queuedGateway.chatUrl,
+          FX_TEST_GATEWAY_MODELS_URL: `${queuedGateway.baseUrl}/coding-agent/v1/models`,
+          FX_MODEL: undefined,
+        },
+      });
+
+    writeSettings(SESSION_MODEL);
+    session = await launch(shellQuote(FX_BIN));
+    await session.waitForText("session-model · ⚡︎", TIMEOUT);
+    await session.sendText("Start the session.");
+    await session.waitForText("FIRST_LEG_OK", TIMEOUT);
+    await session.waitForStableComposer(TIMEOUT);
+    await session.sendText("/quit");
+    expect(await session.waitForSessionEnd(TIMEOUT)).toBe(true);
+    await session.kill();
+
+    // The session keeps its own model and fast mode; the settings now name another model, so the
+    // resumed selection no longer matches the one fast mode was bound to.
+    writeSettings(SETTINGS_MODEL);
+    session = await launch(`${shellQuote(FX_BIN)} --resume last`);
+    await session.waitForText("session-model · ⚡︎", TIMEOUT);
+
+    await session.sendText("Continue the session.");
+    await session.waitForText("RESUMED_LEG_OK", TIMEOUT);
+    await session.waitForStableComposer(TIMEOUT);
+    expect(queuedGateway.requests).toHaveLength(2);
+    expect(queuedGateway.requests[1]!.headers.get("ai-language-model-id")).toBe(SESSION_MODEL);
+    expect(JSON.parse(queuedGateway.requests[1]!.body)).toMatchObject({
+      providerOptions: { gateway: { speed: "fast" } },
+    });
+
+    await session.sendText("/quit");
+    expect(await session.waitForSessionEnd(TIMEOUT)).toBe(true);
+    expect(readFileSync(stderrPath, "utf8")).toBe("");
+  }, TIMEOUT * 2);
+
   test(
     "clear response language mismatch never reaches TUI scrollback",
     async () => {
@@ -4508,17 +4588,27 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       held: '{"path":"a.md"',
       rest: "}",
       input: { path: "a.md" },
-      whileHeld: "● Pending read a.md",
+      whileHeld: "● Preparing to read a.md",
       done: "● Read a.md",
     },
     {
-      name: "a streaming search shows a pending row before its pattern arrives",
+      name: "a streaming search shows no row until its pattern arrives",
       tool: "grep_files",
       held: '{"pat',
       rest: 'tern":"alpha"}',
       input: { pattern: "alpha" },
-      whileHeld: "● Pending search",
+      whileHeld: null,
       done: "● Searched alpha",
+    },
+    {
+      // Whole arguments name the call, though no catalog holds the name.
+      name: "a streaming toolbox open of a name fx doesn't hold shows its row once its arguments are whole",
+      tool: "toolbox",
+      held: '{"open":"nope-skill"}',
+      rest: "",
+      input: { open: "nope-skill" },
+      whileHeld: "● Preparing to open nope-skill",
+      done: "● Couldn't",
     },
   ]) {
     test(
@@ -4572,6 +4662,8 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         const bare = /^(●|├|└) [A-Z][a-z]+$/;
         const held: string[][] = [];
         if (scenario.whileHeld) await session!.waitForText(scenario.whileHeld, TIMEOUT);
+        // A call whose target has not arrived has no row at all.
+        else expect(toolRows(await session!.waitForSteadyPane((pane) => RUNNING_ROW.test(pane), TIMEOUT))).toEqual([]);
         for (let frame = 0; frame < 20; frame += 1) {
           const seen = heartbeats;
           await waitForCondition(() => heartbeats > seen, "a heartbeat of the held named-row call");
@@ -4640,7 +4732,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       // The control's pending row names the file once its path is complete.
       await session!.sendText("Read the notes again.");
       await waitForCondition(() => control.started, "the held control read");
-      await session!.waitForText("● Pending read notes.txt", TIMEOUT);
+      await session!.waitForText("● Preparing to read notes.txt", TIMEOUT);
       control.release?.();
       await session!.waitForReplyAndTurnEnd(controlSentinel, TIMEOUT);
       await session!.waitForStableComposer(TIMEOUT);
@@ -4700,7 +4792,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       // call without claiming execution before finish.
       const streaming = await waitForScrollback(
         session!,
-        (value) => value.includes("● Pending match *.md"),
+        (value) => value.includes("● Preparing to match *.md"),
         "the toolbox row reading as its pending tool while its arguments stream in",
       );
       expect(streaming).not.toContain("Running glob_files");
@@ -4779,13 +4871,11 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       writeFileSync(join(root!, "workspace", "notes.txt"), "toolbox run notes\n");
 
       await session!.sendText("Fetch the page, search the web, and read the notes.");
-      // Only the run's tool is in, so the pending row names the builtin tool
-      // without claiming execution before finish.
-      const unnamed = await waitForScrollback(
-        session!,
-        (value) => value.includes("● Pending fetch"),
-        "the pending fetch row while the run names only its tool",
-      );
+      // Only the run's tool is in, not its page, so the run has no row yet
+      // and claims nothing before finish.
+      const unnamed = await session!.waitForSteadyPane((pane) => RUNNING_ROW.test(pane), TIMEOUT);
+      expect(toolRowLines(unnamed)).toEqual([]);
+      expect(unnamed).not.toContain("Preparing to fetch");
       expect(unnamed).not.toContain("Running web_fetch");
       expect(unnamed).not.toContain("Fetching");
       // Its url is in and the rest of its arguments are not, so the pending
@@ -4793,7 +4883,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       sendTarget?.();
       const named = await waitForScrollback(
         session!,
-        (value) => value.includes("● Pending fetch page · 127.0.0.1"),
+        (value) => value.includes("● Preparing to fetch page · 127.0.0.1"),
         "the toolbox run's pending row naming web_fetch's page while its arguments stream in",
       );
       expect(named).not.toContain("Running web_fetch");
@@ -4858,7 +4948,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
   );
 
   test(
-    "a subagent call keeps its pending row as its arguments and result arrive",
+    "a subagent call updates its existing row as its arguments and result arrive",
     async () => {
       const finalSentinel = "FX_SUBAGENT_PENDING_ROW_COMPLETE";
       const encoder = new TextEncoder();
@@ -4866,9 +4956,10 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       let heartbeats = 0;
       let sendRest: (() => void) | undefined;
       let sendFinish: (() => void) | undefined;
+      const startSecond = Promise.withResolvers<void>();
       const { stderrPath } = await launchRouteRecoveryTui("fx-tui-subagent-pending-row-", [
         () => fakeGatewayToolCall("status_first", "subagent", { action: "status" }),
-        () =>
+        () => startSecond.promise.then(() =>
           new Response(
             new ReadableStream<Uint8Array>({
               start(controller) {
@@ -4902,27 +4993,37 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
               },
             }),
             { headers: { "content-type": "text/event-stream" } },
-          ),
+          )),
         () => fakeGatewayFinalText(finalSentinel),
       ]);
       const treeRows = (pane: string) =>
         pane.split("\n").map((line) => line.trim()).filter((line) => /^(●|├|└) /.test(line));
       await session!.sendText("Check the subagents twice.");
-      // The second call stays visible alongside the first until it finishes.
+      // While its arguments are partial the second call has no row and the
+      // group does not count it. Once they are whole it updates the existing
+      // row, then folds with the first once it finishes, matching resume.
       const frames: string[][] = [];
       await waitForScrollback(session!, (value) => value.includes("Checked subagents"), "the first status row");
+      startSecond.resolve();
+      await waitForCondition(() => heartbeats > 0, "the held second status call");
+      const unnamed = await session!.waitForSteadyPane((pane) => treeRows(pane).length > 0, TIMEOUT);
+      expect(treeRows(unnamed)).toEqual(["● Checked subagents"]);
       for (let i = 0; i < 15; i += 1) {
         const seen = heartbeats;
         await waitForCondition(() => heartbeats > seen, "a heartbeat of the held subagent arguments");
         frames.push(treeRows(await session!.capturePane()));
       }
+      const beforeRest = frames.length;
       sendRest?.();
+      await waitForScrollback(session!, (value) => value.includes("Preparing a subagent request · 1 completed"), "the subagent row once its arguments are whole");
+      const firstPending = frames.length;
       // The arguments are complete but the call has not run yet.
       for (let i = 0; i < 15; i += 1) {
         const seen = heartbeats;
         await waitForCondition(() => heartbeats > seen, "a heartbeat of the held subagent call after its tool call");
         frames.push(treeRows(await session!.capturePane()));
       }
+      const beforeFinish = frames.length;
       sendFinish?.();
       for (let i = 0; i < 200; i += 1) {
         const pane = await session!.capturePane();
@@ -4931,11 +5032,18 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         await new Promise((resolve) => setTimeout(resolve, 30));
       }
       for (const frame of frames) expect(frame.some((row) => row.includes("Managing"))).toBe(false);
-      expect(frames.some((frame) => frame.some((row) => row === "└ Pending subagent"))).toBe(true);
+      for (const frame of frames.slice(0, beforeRest)) expect(frame).toEqual(["● Checked subagents"]);
+      for (const frame of frames.slice(firstPending, beforeFinish)) {
+        expect(frame).toEqual(["● Preparing a subagent request · 1 completed"]);
+        expect(frame.some((row) => row.includes("Checking"))).toBe(false);
+      }
       const last = frames[frames.length - 1];
-      const firstPending = frames.findIndex((frame) => frame.includes("└ Pending subagent"));
-      for (const frame of frames.slice(firstPending)) expect(frame).toHaveLength(3);
-      expect(last.slice(1)).toEqual(["├ Checked subagents", "└ Checked subagents"]);
+      expect(last).toEqual(["● Checked subagents"]);
+      await session!.sendKeys("C-o");
+      const full = await session!.waitForAllText(["esc close · pgup/pgdn scroll", finalSentinel], TIMEOUT);
+      expect(countOccurrences(full, "● checked subagents")).toBe(2);
+      await session!.sendKeys("C-o");
+      await session!.waitForComposer(TIMEOUT);
       expect(readFileSync(stderrPath, "utf8")).toBe("");
     },
     TIMEOUT * 2,
@@ -5989,7 +6097,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
 
       await session!.sendText("Read both fixture files across recovery.");
       try {
-        await session!.waitForText("└ Pending read after.txt", TIMEOUT);
+        await session!.waitForText("Preparing to read after.txt · 1 completed", TIMEOUT);
         expect(queuedGateway.requests).toHaveLength(12);
         secondRead.sendRaw(sseData({ type: "finish", finishReason: { unified: "tool-calls", raw: "tool-calls" } }) + sseData("[DONE]"));
       } finally {
@@ -5999,9 +6107,16 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       const scrollback = await session!.captureFullScrollback();
 
       expect(queuedGateway.requests).toHaveLength(13);
-      expect(scrollback).toContain("● Read files\n├ Read before.txt\n└ Read after.txt");
+      expect(scrollback).toContain("● Read before.txt, after.txt");
+      expect(scrollback).not.toContain("Preparing to read");
       expect(scrollback).not.toContain("Pending read");
       expect(scrollback).toContain(finalText);
+      await session!.sendKeys("C-o");
+      await session!.waitForAllText(["esc close · pgup/pgdn scroll", "● Read after.txt", "recovered on try 11"], TIMEOUT);
+      await session!.sendKeys("PageUp");
+      await session!.waitForAllText(["esc close · pgup/pgdn scroll", "● Read before.txt", "retrying (try 2)"], TIMEOUT);
+      await session!.sendKeys("C-o");
+      await session!.waitForComposer(TIMEOUT);
       expect(readFileSync(stderrPath, "utf8")).toBe("");
     },
     TIMEOUT * 2,
@@ -10252,7 +10367,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       await session.waitForComposer(TIMEOUT);
       await session.sendText("Read both fixtures.");
       try {
-        await session.waitForText("└ Pending read two.txt", TIMEOUT);
+        await session.waitForText("Preparing to read one.txt, two.txt", TIMEOUT);
         readBatch.sendRaw(sseData({
           type: "finish",
           finishReason: { unified: "tool-calls", raw: "tool-calls" },
@@ -10270,9 +10385,16 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         expect(line_index).toBeGreaterThan(previous_index);
         previous_index = line_index;
       }
-      // Both painted reads keep their live rows; resume folds them into one.
-      expect(scrollback).toContain("● Read files\n├ Read one.txt\n└ Read two.txt");
+      // Live and resumed share the same compact read row; Ctrl+O keeps each call.
+      expect(scrollback).toContain("● Read one.txt, two.txt");
+      expect(scrollback).not.toContain("Preparing to read");
       expect(scrollback).not.toContain("Pending read");
+      await session.sendKeys("C-o");
+      const full = await session.waitForAllText(["esc close · pgup/pgdn scroll", "● Read one.txt", "● Read two.txt"], TIMEOUT);
+      expect(full).toContain("● Read one.txt");
+      expect(full).toContain("● Read two.txt");
+      await session.sendKeys("C-o");
+      await session.waitForComposer(TIMEOUT);
       expect(readFileSync(stderrPath, "utf8")).toBe("");
 
       await session.sendText("/quit");
@@ -10397,7 +10519,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
   );
 
   test(
-    "reads of more of two saved files keep their live rows and share a compact row on resume",
+    "reads of more of two saved files share one compact row live and on resume",
     async () => {
       root = realpathSync(mkdtempSync(join(tmpdir(), "fx-read-more-rows-")));
       const home = join(root, "home");
@@ -10471,7 +10593,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       await session.waitForComposer(TIMEOUT);
       await session.sendText("Read both reference files, then read more of each.");
       try {
-        await session.waitForText("└ Pending read of more output from rules.md", TIMEOUT);
+        await session.waitForText("Preparing to read more output from SKILL.md, rules.md", TIMEOUT);
         moreBatch.sendRaw(sseData({ type: "finish", finishReason: { unified: "tool-calls", raw: "tool-calls" } }) + sseData("[DONE]"));
       } finally {
         moreBatch.close();
@@ -10479,21 +10601,26 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       await session.waitForReplyAndTurnEnd(finalText, TIMEOUT);
       const lines = (await session.captureFullScrollback()).split("\n").map((line) => line.trim());
 
-      // Each painted read keeps its live row by file name; neither repeats the
-      // full path nor says the group searched.
-      expect(lines.filter((line) => /^[●├└] Read more output from /.test(line))).toEqual([
-        "├ Read more output from SKILL.md",
-        "└ Read more output from rules.md",
-      ]);
+      // Live shares the same compact row as resume by file name; neither
+      // repeats the full path nor says the group searched.
+      expect(lines.some((line) => /^[●├└] Read more output from SKILL\.md, rules\.md$/.test(line))).toBe(true);
       expect(lines.filter((line) => line.includes("Read more output from /"))).toEqual([]);
       expect(lines.filter((line) => /^● .*[Ss]earched/.test(line))).toEqual([]);
+      // The full paths can wrap or truncate. Check each result by its content.
+      await session.resizeWindow(160, 95);
+      await session.sendKeys("C-o");
+      const full = await session.waitForAllText(["esc close · pgup/pgdn scroll", "SKILL_LINE_00093", "RULES_LINE_00093"], TIMEOUT);
+      expect(countOccurrences(full, "● Read more output from ")).toBe(2);
+      expect(countOccurrences(full, 'start_byte="4096"')).toBe(2);
+      await session.sendKeys("C-o");
+      await session.waitForComposer(TIMEOUT);
       expect(readFileSync(stderrPath, "utf8")).toBe("");
 
       await session.sendText("/quit");
       expect(await session.waitForSessionEnd(TIMEOUT)).toBe(true);
       session = null;
 
-      // On resume no live rows have been painted, so both files share one row.
+      // Resume uses the same row as the live view.
       const resumedStderr = join(root, "resumed-stderr.log");
       session = await TmuxSession.create({
         cmd: `${shellQuote(FX_BIN)} --resume last`,
@@ -10515,7 +10642,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
   );
 
   test(
-    "searches of one saved file keep their live rows and share a compact row on resume",
+    "searches of one saved file share one compact row live and on resume",
     async () => {
       root = realpathSync(mkdtempSync(join(tmpdir(), "fx-saved-search-rows-")));
       const home = join(root, "home");
@@ -10600,34 +10727,26 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       session = await TmuxSession.create({ cwd: workspace, width: 140, height: 35, stderrPath, env });
       const toolRows = (pane: string) =>
         pane.split("\n").map((line) => line.trim()).filter((line) => /^[●├└] /.test(line));
-      const pendingRows = [
-        '├ Pending search of reference-notes.md output for "alpha"',
-        '├ Pending search of reference-notes.md output for "beta"',
-        '└ Pending search of reference-notes.md output for "gamma"',
-      ];
+      const pendingRow = '● Preparing to search reference-notes.md output for "alpha", "beta", "gamma"';
       const done = '● Searched reference-notes.md output for "alpha", "beta", "gamma"';
 
       await session.waitForComposer(TIMEOUT);
       await session.sendText("Read the notes, then search them.");
-      await session.waitForText(pendingRows[2], TIMEOUT);
-      // While the calls wait before finish, each pending call keeps its own
-      // row naming the file and its query: never the handle, and never claiming
+      await session.waitForText(pendingRow, TIMEOUT);
+      // While the calls wait before finish, the preparing group names the
+      // file and its queries in one row: never the handle, and never claiming
       // execution before finish.
       for (let frame = 0; frame < 30; frame += 1) {
         const rows = toolRows(await session.capturePane());
         expect(rows.filter((row) => row.includes("result-"))).toEqual([]);
         expect(rows.filter((row) => /Searching|Reading/.test(row))).toEqual([]);
-        for (const pendingRow of pendingRows) expect(rows).toContain(pendingRow);
+        expect(rows.filter((row) => row.includes("output for "))).toEqual([pendingRow]);
       }
       sendRest?.();
       await session.waitForReplyAndTurnEnd(finalText, TIMEOUT);
       const live = toolRows(await session.captureFullScrollback());
-      expect(live.filter((row) => row.includes("output for "))).toEqual([
-        '├ Searched reference-notes.md output for "alpha"',
-        '├ Searched reference-notes.md output for "beta"',
-        '└ Searched reference-notes.md output for "gamma"',
-      ]);
-      expect(live.filter((row) => row.includes("/reference-notes.md") || row.includes("result-") || row.includes("Searching") || row.includes("Pending"))).toEqual([]);
+      expect(live.filter((row) => row.includes("output for "))).toEqual([done]);
+      expect(live.filter((row) => row.includes("/reference-notes.md") || row.includes("result-") || row.includes("Searching") || row.includes("Preparing") || row.includes("Pending"))).toEqual([]);
 
       // Ctrl+O keeps core's row for each search, by the file's path.
       await session.sendKeys("C-o");
@@ -10973,7 +11092,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
 
       await session.waitForComposer(TIMEOUT);
       await session.sendText("Read the notes, then search them.");
-      await session.waitForText('Pending search of reference-notes.md output for "beta"', TIMEOUT);
+      await session.waitForText('Preparing to search reference-notes.md output for "alpha", "beta"', TIMEOUT);
       await session.sendInterruptEscapePair(TIMEOUT);
       await session.waitForText(cancelled[1], TIMEOUT);
       await session.waitForStableComposer(TIMEOUT);
@@ -12453,7 +12572,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       await session.waitForComposer(TIMEOUT);
       await session.sendText("Run the prepared command summary fixture.");
       try {
-        await session.waitForText("● 3 pending tool calls", TIMEOUT);
+        await session.waitForText("● Writing 3 commands", TIMEOUT);
         batch.sendRaw(sseData({ type: "finish", finishReason: { unified: "tool-calls", raw: "tool-calls" } }) + sseData("[DONE]"));
       } finally {
         batch.close();
@@ -12461,8 +12580,8 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       await session.waitForReplyAndTurnEnd(finalText, TIMEOUT);
 
       const compact = await session.captureFullScrollback();
-      // Each painted command keeps its row. Only resume groups all three.
-      const liveRows = `● Ran commands ✓\n├ Ran printf\n├ Ran pwd\n└ Ran ${thirdCommand}`;
+      // Live and resumed group all three commands into one compact row.
+      const liveRows = "● Ran pwd, printf · 3 calls ✓";
       expect(compact).toContain(liveRows);
       expect(withoutWorkspaceStatusline(compact)).not.toContain(workspace);
       expect(compact).not.toContain(`Ran ${firstCommand}`);

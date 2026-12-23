@@ -48,6 +48,10 @@ pub const ResolvedProviderOptions = struct {
     /// empty. Set for a model that writes them
     /// (`vercel_model_policy.writesProgressUpdates`).
     progress_updates: bool = false,
+    /// The model refuses tools (`Capabilities.refuses_tools`), and so also
+    /// tool calls and tool results in its history: the Gateway request
+    /// writes them as text.
+    tool_history_as_text: bool = false,
 };
 
 /// A session's AI Gateway provider routing: the `provider_order` and
@@ -169,6 +173,7 @@ pub const GatewayMetadata = struct {
     supports_fast_mode: bool = false,
     supports_ultrafast_mode: bool = false,
     supports_tool_use: bool = false,
+    refuses_tools: bool = false,
     supports_vision: bool = false,
     supports_file_input: bool = false,
     supports_web_search: bool = false,
@@ -191,6 +196,10 @@ pub const Capabilities = struct {
     catalog_loading: bool = false,
     intrinsic_fast: bool = false,
     supports_tool_use: bool = false,
+    /// True when the catalog lists the parameters the model accepts and
+    /// `tools` is not one of them: a request that offers tools fails, so the
+    /// model gets none and replies in text.
+    refuses_tools: bool = false,
     supports_vision: bool = false,
     supports_file_input: bool = false,
     image_input_support: ImageInputSupport = .unknown,
@@ -238,6 +247,7 @@ pub fn mergeCapabilities(capabilities_value: Capabilities, gateway_metadata: ?Ga
         capabilities.supports_fast_mode = metadata.supports_fast_mode;
         capabilities.supports_ultrafast_mode = metadata.supports_ultrafast_mode;
         capabilities.supports_tool_use = metadata.supports_tool_use;
+        capabilities.refuses_tools = metadata.refuses_tools;
         capabilities.supports_vision = metadata.supports_vision;
         capabilities.supports_file_input = metadata.supports_file_input;
         capabilities.image_input_support = image_route.supportFromCatalog(.{ .listed = .{
@@ -643,6 +653,7 @@ pub fn resolveProviderOptionsForCapabilities(
     const runs_at = effectiveEffort(capabilities, effort);
     if (!runs_at.isDefault()) resolved.reasoning = runs_at;
     resolved.fast = fast_mode and capabilities.supports_fast_mode;
+    resolved.tool_history_as_text = capabilities.refuses_tools;
     return resolved;
 }
 
@@ -892,6 +903,53 @@ pub fn fastAvailability(capabilities: Capabilities, provider: model_provider.Pro
     if (capabilities.supports_fast_mode) return .available;
     if (!catalogDecidesFast(provider) or capabilities.catalog_listed) return .missing;
     return if (capabilities.catalog_loading) .loading else .unconfirmed;
+}
+
+/// Whether the fast mark shows for the active model. Once the catalog answers, it shows exactly when requests run
+/// fast, as `resolveProviderOptionsForCapabilities` decides, and a model that is fast by itself always shows it.
+/// While the catalog still loads, `fast_mode_model_bound` (fast mode was chosen with this model) stands in for the
+/// model's support so a bound choice does not flicker at startup, although a request sent before the catalog answers
+/// does not ask for fast yet.
+pub fn fastMarkShown(
+    capabilities: Capabilities,
+    provider: model_provider.ProviderId,
+    fast_mode: bool,
+    fast_mode_model_bound: bool,
+) bool {
+    if (capabilities.intrinsic_fast) return true;
+    if (!fast_mode) return false;
+    return switch (fastAvailability(capabilities, provider)) {
+        .available => true,
+        .loading => fast_mode_model_bound,
+        .missing, .unconfirmed => false,
+    };
+}
+
+test "fast mark follows the catalog's answer, and the model binding only while the catalog loads" {
+    const listed_fast = Capabilities{ .supports_fast_mode = true, .catalog_listed = true };
+    const listed_slow = Capabilities{ .catalog_listed = true };
+    const loading = Capabilities{ .catalog_loading = true };
+    const unlisted = Capabilities{};
+    const intrinsic = Capabilities{ .intrinsic_fast = true, .catalog_listed = true };
+    const cases = [_]struct {
+        capabilities: Capabilities,
+        provider: model_provider.ProviderId = .gateway,
+        fast_mode: bool,
+        bound: bool,
+        expected: bool,
+    }{
+        .{ .capabilities = listed_fast, .fast_mode = true, .bound = false, .expected = true },
+        .{ .capabilities = listed_fast, .fast_mode = false, .bound = true, .expected = false },
+        .{ .capabilities = listed_slow, .fast_mode = true, .bound = true, .expected = false },
+        .{ .capabilities = loading, .fast_mode = true, .bound = true, .expected = true },
+        .{ .capabilities = loading, .fast_mode = true, .bound = false, .expected = false },
+        .{ .capabilities = unlisted, .fast_mode = true, .bound = true, .expected = false },
+        .{ .capabilities = loading, .provider = .google, .fast_mode = true, .bound = true, .expected = false },
+        .{ .capabilities = intrinsic, .fast_mode = false, .bound = false, .expected = true },
+    };
+    for (cases) |case| {
+        try std.testing.expectEqual(case.expected, fastMarkShown(case.capabilities, case.provider, case.fast_mode, case.bound));
+    }
 }
 
 fn catalogDecidesFast(provider: model_provider.ProviderId) bool {

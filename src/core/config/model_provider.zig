@@ -75,6 +75,11 @@ pub const ProviderId = union(enum) {
         };
     }
 
+    /// Names the provider kind for diagnostics without printing a connection ID.
+    pub fn diagnosticTag(self: ProviderId) []const u8 {
+        return fleet_profile.tagName(self);
+    }
+
     pub fn jsonParse(alloc: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !ProviderId {
         const value = try std.json.innerParse(std.json.Value, alloc, source, options);
         return parse_saved(value) catch return error.UnexpectedToken;
@@ -132,6 +137,15 @@ pub const ProviderId = union(enum) {
         return std.mem.eql(u8, &first, &second);
     }
 };
+
+test "a provider diagnostic names the kind without printing the connection id" {
+    try std.testing.expectEqualStrings("gateway", @as(ProviderId, .gateway).diagnosticTag());
+    try std.testing.expectEqualStrings("configured", parse("omlx").?.diagnosticTag());
+    try std.testing.expectEqualStrings("configured", parse("openrouter").?.diagnosticTag());
+    try std.testing.expectEqualStrings("codex", @as(ProviderId, .codex).diagnosticTag());
+    try std.testing.expectEqualStrings("secondary", @as(ProviderId, .grok).diagnosticTag());
+    try std.testing.expectEqualStrings("google", @as(ProviderId, .google).diagnosticTag());
+}
 
 /// Name-only key for provider-keyed stores whose lookups never inspect
 /// binding identity. Narrower than ProviderId so bounded maps copy less.

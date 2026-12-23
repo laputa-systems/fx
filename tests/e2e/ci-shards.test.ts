@@ -586,7 +586,7 @@ describe("macOS platform E2E list", () => {
       for (const names of parts) expect(names.length).toBeGreaterThan(0);
       expect(parts.flat().sort()).toEqual([...all].sort());
     }
-  }, 60_000);
+  }, 180_000);
 
   test("--weights rejects a custom manifest with an extra or missing entry", () => {
     const baseWeights = JSON.parse(

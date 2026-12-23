@@ -4723,6 +4723,7 @@ pub fn Runtime(comptime App: type) type {
             agent.session_persistence.pending_cancelled_command = .{
                 .lifecycle_id = .{
                     .turn_id = id.turn_id,
+                    .step_id = id.step_id,
                     .call_id = call_id,
                 },
             };
@@ -6179,7 +6180,7 @@ pub fn Runtime(comptime App: type) type {
                     if (try subagent_reports.row(self.projection.alloc, user)) |shown| {
                         defer shown.deinit(self.projection.alloc);
                         const entry_id = try self.projection.appendToolStatus(shown.outcome, shown.status);
-                        try self.projection.attachSubagentReportDetail(entry_id, subagent_reports.Row.call, shown.result(self.projection.created_at_ms));
+                        try self.projection.attachSubagentReportDetail(entry_id, subagent_reports.Row.call, shown.result(self.projection.created_at_ms), shown.from_monitor);
                         return;
                     }
                     _ = try self.projection.appendUserTurn(user);
@@ -7215,7 +7216,6 @@ pub fn Runtime(comptime App: type) type {
                     if (findPersistedToolResult(step.tool_results, call.id)) |result| {
                         try writeCompletedToolResult(app, agent, sink, call, result, labels);
                         try writeBridgeCallRows(app, sink, execution.bridge_calls, call.id);
-                        try writePermissionFeedback(sink, result.permission_feedback);
                     } else {
                         var shown_arena = std.heap.ArenaAllocator.init(app.alloc);
                         defer shown_arena.deinit();
@@ -7227,8 +7227,12 @@ pub fn Runtime(comptime App: type) type {
                 for (step.tool_results) |result| {
                     if (!hasPersistedToolCall(step.tool_calls, result.tool_call_id)) {
                         try writeUnpairedToolResult(app, sink, result);
-                        try writePermissionFeedback(sink, result.permission_feedback);
                     }
+                }
+                // A feedback card ends the group. Keep it after the whole step,
+                // in the same order as the live turn and the resumed messages.
+                for (step.tool_results) |result| {
+                    try writePermissionFeedback(sink, result.permission_feedback);
                 }
             }
             while (steering_index < execution.steering.len) : (steering_index += 1) {
@@ -10919,6 +10923,44 @@ test "a resumed cancelled MCP call names the server and tool its session recorde
     try std.testing.expectEqual(@as(usize, 1), named);
 }
 
+test "a resumed monitor's messages read as monitor updates, as they do live" {
+    const alloc = std.testing.allocator;
+    var app = try TestApp.init(alloc, "/workspace");
+    defer app.deinit();
+    // The saved turns are all resume has: each a monitor's event, as the
+    // monitor framed it, with no reply between them.
+    const first = agent_frame.monitor_header ++ "{\"agent\":\"PR 6971 CI\",\"child_id\":\"mon-1\",\"source\":\"monitor\",\"message\":\"check 1: pending\"}\n";
+    const second = agent_frame.legacy_monitor_header ++ "{\"agent\":\"PR 6971 CI\",\"child_id\":\"mon-1\",\"source\":\"monitor\",\"message\":\"check 2: passed\"}\n";
+    const history = [_]types.HistoryTurn{
+        .{ .assistant = .{ .user = .{ .text = @constCast(first), .author = .child }, .assistant = @constCast("") } },
+        .{ .assistant = .{ .user = .{ .text = @constCast(second), .author = .child }, .assistant = @constCast("") } },
+    };
+    var source_runtime: transcript_runtime.TranscriptRuntime = .{};
+    defer source_runtime.deinit(alloc);
+    var projection = try resume_projection.ResumeProjection.initEmpty(alloc, &source_runtime, 0, 1);
+    defer projection.deinit();
+    var has_prior_turns = false;
+    try Runtime(TestApp).appendHistoryToDetachedProjection(&app, app.agent(), &projection, &history, &has_prior_turns);
+
+    const details = projection.runtime.notebook.tool_details.items;
+    try std.testing.expectEqual(@as(usize, 2), details.len);
+    for (details) |detail| {
+        try std.testing.expect(detail.subagent_report);
+        try std.testing.expect(detail.from_monitor);
+    }
+    var group = try tool_group_projection.buildStyled(alloc, projection.runtime.notebook.entries.items, details, 120, .{}, .{});
+    defer group.deinit(alloc);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(alloc);
+    for (group.entry_actions.items) |action| switch (action) {
+        .override => |override| try text.appendSlice(alloc, override.bytes),
+        else => {},
+    };
+    errdefer std.debug.print("rows:\n{s}\n", .{text.items});
+    try std.testing.expect(std.mem.find(u8, text.items, "Got monitor updates") != null);
+    try std.testing.expect(std.mem.find(u8, text.items, "subagent") == null);
+}
+
 test "a resumed fx mcp call row joins its shell call's group with no arguments or result (D99)" {
     const alloc = std.testing.allocator;
     var app = try TestApp.init(alloc, "/workspace");
@@ -11666,6 +11708,8 @@ test "execution replay preserves permission denial reasons" {
 
     const reasons = [_]types.ToolPermissionDenialReason{
         .user_denied,
+        .parent_denied,
+        .parent_unanswered,
         .auto_denied,
         .policy_denied,
         .permission_required,
@@ -11675,6 +11719,8 @@ test "execution replay preserves permission denial reasons" {
     };
     const call_ids = [_][]const u8{
         "call_user_denied",
+        "call_parent_denied",
+        "call_parent_unanswered",
         "call_auto_denied",
         "call_policy_denied",
         "call_permission_required",
@@ -11696,7 +11742,7 @@ test "execution replay preserves permission denial reasons" {
                 null,
                 null,
             ),
-            .user_denied, .auto_denied, .policy_denied, .permission_required => try tool_result_errors.toolPermissionDeniedJson(
+            .user_denied, .parent_denied, .parent_unanswered, .auto_denied, .policy_denied, .permission_required => try tool_result_errors.toolPermissionDeniedJson(
                 alloc,
                 "run_command",
                 reason,
@@ -11726,17 +11772,19 @@ test "execution replay preserves permission denial reasons" {
 
     try std.testing.expectEqualSlices(
         types.ToolOutcomeKind,
-        &.{ .denied, .denied, .denied, .denied, .denied, .denied, .denied },
+        &.{ .denied, .denied, .denied, .denied, .denied, .denied, .denied, .denied, .denied },
         app.completed_tool_outcomes.items,
     );
-    try std.testing.expectEqual(@as(usize, 7), app.completed_tool_statuses.items.len);
+    try std.testing.expectEqual(@as(usize, 9), app.completed_tool_statuses.items.len);
     try std.testing.expectEqualStrings("● Denied run_command\n", app.completed_tool_statuses.items[0]);
-    try std.testing.expectEqualStrings("● Denied by auto agent run_command\n", app.completed_tool_statuses.items[1]);
-    try std.testing.expectEqualStrings("● Denied run_command\n", app.completed_tool_statuses.items[2]);
-    try std.testing.expectEqualStrings("● Permission required run_command\n", app.completed_tool_statuses.items[3]);
-    try std.testing.expectEqualStrings("● Safety caution run_command\n", app.completed_tool_statuses.items[4]);
-    try std.testing.expectEqualStrings("● Review evidence incomplete run_command\n", app.completed_tool_statuses.items[5]);
-    try std.testing.expectEqualStrings("● Review unavailable run_command\n", app.completed_tool_statuses.items[6]);
+    try std.testing.expectEqualStrings("● Denied by parent run_command\n", app.completed_tool_statuses.items[1]);
+    try std.testing.expectEqualStrings("● Parent did not answer run_command\n", app.completed_tool_statuses.items[2]);
+    try std.testing.expectEqualStrings("● Denied by auto agent run_command\n", app.completed_tool_statuses.items[3]);
+    try std.testing.expectEqualStrings("● Denied run_command\n", app.completed_tool_statuses.items[4]);
+    try std.testing.expectEqualStrings("● Permission required run_command\n", app.completed_tool_statuses.items[5]);
+    try std.testing.expectEqualStrings("● Safety caution run_command\n", app.completed_tool_statuses.items[6]);
+    try std.testing.expectEqualStrings("● Review evidence incomplete run_command\n", app.completed_tool_statuses.items[7]);
+    try std.testing.expectEqualStrings("● Review unavailable run_command\n", app.completed_tool_statuses.items[8]);
     try std.testing.expectEqual(@as(usize, 0), app.transcript.items.len);
 }
 

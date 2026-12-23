@@ -2045,9 +2045,9 @@ fn runWithParsedOptions(
             }
             return 1;
         }
-        if (err == error.InvalidProfileConfiguration) {
+        if (err == error.ProfileFileRejected) {
             if (options.json_output or options.stream_events) {
-                try writeErrorResultOutput(alloc, deps, options.stream_events, @errorName(err), 1);
+                try writeErrorResultOutput(alloc, deps, options.stream_events, @errorName(error.InvalidProfileConfiguration), 1);
             }
             return 1;
         }
@@ -2299,7 +2299,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
             if (failure) |message| try line.writer.writeAll(message) else try line.writer.writeAll(@errorName(err));
             try line.writer.writeByte('\n');
             try options.deps.write_stderr(options.deps.stderr_ctx, line.written());
-            return error.InvalidProfileConfiguration;
+            return error.ProfileFileRejected;
         };
     }
     const profile = &profile_held.profile;

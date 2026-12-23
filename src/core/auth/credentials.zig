@@ -1,5 +1,4 @@
 const std = @import("std");
-const text_utils = @import("../shared/text_utils.zig");
 const builtin = @import("builtin");
 const gemini_api_key = @import("gemini_api_key.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -12,7 +11,6 @@ const oauth = @import("oauth.zig");
 const oauth_session = @import("oauth_session.zig");
 const oauth_transport = @import("oauth_transport.zig");
 const login_plan = @import("plan.zig");
-const profile_paths = @import("../shared/profile_paths.zig");
 const secret = @import("secret.zig");
 const sign_in_trace = @import("sign_in_trace.zig");
 const types = @import("../shared/types.zig");
@@ -792,6 +790,7 @@ pub fn sourceLabel(source: Source) []const u8 {
         .configured => "configured provider",
         .host_managed => "host-managed credential",
         .stored_key => "stored key",
+        .ai_gateway_api_key => if (gateway_endpoint.isSet()) gateway_endpoint.source_label else "AI_GATEWAY_API_KEY",
         else => "credential",
     };
 }

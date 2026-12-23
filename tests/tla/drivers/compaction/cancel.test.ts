@@ -187,7 +187,7 @@ function startProvider(provider: Provider, root: string, reply: (body: string) =
     };
   }
   const fixture = chat.createConfiguredProviderFixture((body: unknown) => reply(JSON.stringify(body)));
-  fixture.settings.providers.local.model_metadata["local-model"].context_window = 200_000;
+  fixture.settings.providers.omlx.model_metadata["local-model"].context_window = 200_000;
   fixture.save();
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(fixture.env)) if (typeof value === "string") env[key] = value;

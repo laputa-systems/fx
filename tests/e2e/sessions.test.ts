@@ -83,6 +83,7 @@ function env(fixture: Fixture, gateway: { baseUrl: string; chatUrl: string }) {
     FX_GATEWAY_CHAT_URL: gateway.chatUrl,
     FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
     FX_MODEL: FAKE_GATEWAY_MODEL,
+    FX_PROVIDER: "gateway",
     FX_AUTO_UPGRADE: "0",
   };
 }
@@ -5057,8 +5058,11 @@ test("ACP killed in the middle of a prompt loads with that turn interrupted", as
 test("ACP saves a model change with the session and loads it back", async () => {
   const fixture = createFixture("fx-v2-acp-prefs-");
   const gateway = replyToLatest([["Pick a model.", "ACP_MODEL"]]);
-  // A process-wide model would win over the saved one on load, as on v1.
-  const noModel = { FX_MODEL: undefined };
+  // A process-wide provider or model would win over the saved one on load, as
+  // on v1, so the settings file picks AI Gateway.
+  mkdirSync(join(fixture.home, ".fx"), { recursive: true });
+  writeFileSync(join(fixture.home, ".fx", "settings.json"), JSON.stringify({ provider: "gateway" }));
+  const noModel = { FX_MODEL: undefined, FX_PROVIDER: undefined };
   let client: AcpRpc | undefined;
   try {
     client = await AcpRpc.start(fixture, gateway, noModel);
@@ -5433,24 +5437,23 @@ function infoTitles(updates: any[]) {
   return updates.filter((u) => u.update?.sessionUpdate === "session_info_update").map((u) => u.update.title);
 }
 
-test("ACP keeps a generated title, and list and load show it after a restart", async () => {
+test("ACP keeps the title from the first prompt, and list and load show it after a restart", async () => {
   const fixture = createFixture("fx-v2-acp-title-");
-  const gateway = startDynamicFakeGateway(() => fakeGatewayFinalText("ACP_TITLED_ANSWER"), {
-    titleResponses: [fakeGatewayFinalText("ACP Generated Title")],
-  });
+  const title = "Name this conversation for me.";
+  const gateway = startDynamicFakeGateway(() => fakeGatewayFinalText("ACP_TITLED_ANSWER"));
   let client: AcpRpc | undefined;
   try {
     client = await AcpRpc.start(fixture, gateway);
     const id = (await client.ok("session/new", { cwd: fixture.workspace, mcpServers: [] })).sessionId;
-    await client.ok("session/prompt", { sessionId: id, ...acpPrompt("Name this conversation for me.") });
-    expect(infoTitles(client.updates)).toContain("ACP Generated Title");
+    await client.ok("session/prompt", { sessionId: id, ...acpPrompt(title) });
+    expect(infoTitles(client.updates)).toEqual([title]);
     expect(await client.close()).toBe(0);
 
     client = await AcpRpc.start(fixture, gateway);
     const listed = await client.ok("session/list", { cwd: fixture.workspace });
-    expect(listed.sessions.map((s: any) => [s.sessionId, s.title])).toEqual([[id, "ACP Generated Title"]]);
+    expect(listed.sessions.map((s: any) => [s.sessionId, s.title])).toEqual([[id, title]]);
     await client.ok("session/load", { sessionId: id, cwd: fixture.workspace, mcpServers: [] });
-    expect(infoTitles(client.updates)).toEqual(["ACP Generated Title"]);
+    expect(infoTitles(client.updates)).toEqual([title]);
     expect(await client.close()).toBe(0);
     client = undefined;
     expectWholeLog(fixture, id);
@@ -5848,13 +5851,17 @@ test("fx ask: main's deny refuses a subagent's approval request with its reason"
   // The child's first step waits until main has saved the turn that sent
   // its message, so its approval request starts main's next turn.
   const hold = holdChildAnswerInOrder(fixture.home);
+  let childAfter: string | null = null;
   const gateway = startDynamicFakeGateway(async (body) => {
     if (isChildRequest(body) && !body.includes("call_child_shell")) {
       const refused = await hold.answer();
       if (refused) return refused;
       return fakeGatewayToolCall("call_child_shell", "shell", { request: { action: "run", command: "touch approved.txt" } });
     }
-    if (isChildRequest(body)) return fakeGatewayFinalText(body.includes("not in this workspace") ? "CHILD_SAW_DENY" : "CHILD_NO_REASON");
+    if (isChildRequest(body)) {
+      childAfter = body;
+      return fakeGatewayFinalText(body.includes("not in this workspace") ? "CHILD_SAW_DENY" : "CHILD_NO_REASON");
+    }
     if (body.includes("I wait for your approval to run") && !body.includes("call_main_deny")) {
       return fakeGatewayToolCall("call_main_deny", "subagent", { action: "deny", agent: "asker", message: "not in this workspace" });
     }
@@ -5879,6 +5886,57 @@ test("fx ask: main's deny refuses a subagent's approval request with its reason"
     const lines = childLines(fixture.home, output.session_id);
     const childLog = logLines(fixture.home, lines[0].child) as any[];
     expect(JSON.stringify(childLog)).toContain("CHILD_SAW_DENY");
+    expect(childAfter).not.toBeNull();
+    expect(childAfter!).toContain("Permission denied by parent agent");
+    expect(childAfter!).toContain("parent_denied");
+    expect(childAfter!).not.toContain("Permission denied by user");
+  } finally {
+    gateway.stop();
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+}, TIMEOUT * 2);
+
+test("fx ask: subagent wait returns right away when the only working child waits on main's approval", async () => {
+  const fixture = createFixture("fx-v2-subagent-approval-wait-");
+  const profileDir = join(fixture.home, ".fx", "agents", "asker");
+  mkdirSync(profileDir, { recursive: true });
+  writeFileSync(join(profileDir, "profile.json"), JSON.stringify({ description: "Runs one command", tools: ["shell"], permission_mode: "ask" }));
+  const hold = holdChildAnswerInOrder(fixture.home);
+  let waitResult = "";
+  const gateway = startDynamicFakeGateway(async (body) => {
+    if (isChildRequest(body) && !body.includes("call_child_shell")) {
+      const refused = await hold.answer();
+      if (refused) return refused;
+      return fakeGatewayToolCall("call_child_shell", "shell", { request: { action: "run", command: "touch waited.txt" } });
+    }
+    if (isChildRequest(body)) return fakeGatewayFinalText("CHILD_RAN");
+    if (isReportTurn(body)) return fakeGatewayFinalText("PARENT_DONE");
+    if (body.includes("I wait for your approval to run")) {
+      if (!body.includes("call_main_wait")) {
+        return fakeGatewayToolCall("call_main_wait", "subagent", { request: { action: "wait" } });
+      }
+      if (!body.includes("call_main_approve")) {
+        waitResult = body.slice(body.lastIndexOf("call_main_wait"));
+        return fakeGatewayToolCall("call_main_approve", "subagent", { action: "approve", agent: "asker" });
+      }
+      return fakeGatewayFinalText("MAIN_APPROVED");
+    }
+    if (body.includes("delegate-asker")) {
+      await hold.childAsked();
+      return fakeGatewayFinalText("PARENT_SENT");
+    }
+    hold.message();
+    return fakeGatewayToolCall("delegate-asker", "subagent", { request: { action: "message", agent: "asker", profile: "asker", message: "Touch waited.txt." } });
+  }, { classifierDecision: "clear" });
+  try {
+    const result = await ask(fixture, gateway, ["Delegate the command."]);
+    hold.check(1);
+    expect(result.code).toBe(0);
+    expect(result.stderr).not.toContain("panic");
+    expect(waitResult).toContain("Every working subagent is waiting for your approval");
+    expect(existsSync(join(fixture.workspace, "waited.txt"))).toBe(true);
+    const output = JSON.parse(result.stdout);
+    expect(output.output).toContain("PARENT_DONE");
   } finally {
     gateway.stop();
     rmSync(fixture.root, { recursive: true, force: true });
@@ -6037,6 +6095,9 @@ test("fx ask: a subagent's approval request that main leaves unanswered is refus
     expect(existsSync(join(fixture.workspace, "approved.txt"))).toBe(false);
     expect(childAfter).not.toBeNull();
     expect(childAfter!).toContain("ended its turn without answering");
+    expect(childAfter!).toContain("Permission denied because the parent agent did not answer");
+    expect(childAfter!).toContain("parent_unanswered");
+    expect(childAfter!).not.toContain("Permission denied by user");
     const lines = childLines(fixture.home, output.session_id);
     const childLog = logLines(fixture.home, lines[0].child) as any[];
     expect(JSON.stringify(childLog)).toContain("CHILD_SAW_FALLBACK");

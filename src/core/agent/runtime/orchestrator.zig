@@ -195,6 +195,13 @@ const malformed_tool_call_retry_notice = std.fmt.comptimePrint(
     .{ types.malformed_function_call_reason, malformed_tool_call_asking },
 );
 
+/// What fx shows once in a chat for a model that takes no tools, with the model id.
+const toolless_notice_format = "{s} can't use tools, so it replies in text only. Choose a model that supports tools to read or edit files.";
+
+/// What fx shows when it cannot send images to a model that takes no tools
+/// and has no image input, with the model id.
+const toolless_image_line_format = "{s} can't read images or use tools, so fx didn't send this message. Choose a model that supports images.";
+
 /// What fx shows once the feedback is spent: the turn failed, and the next
 /// step is the user's.
 const malformed_tool_call_failed_notice = std.fmt.comptimePrint(
@@ -5868,30 +5875,34 @@ fn appendProviderExecutedToolResult(
     );
     const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, max_tool_result_bytes, call, execution, null);
     const safe_tool_output = prepared.model_output;
-    const visible_id = stream_ctx.provisional_statuses.visibleId(call);
+    var scoped_call = call;
+    if (scoped_call.step_order == null and stream_ctx.step_id != 0) {
+        scoped_call.step_order = .{ .step_id = stream_ctx.step_id, .ordinal = 0 };
+    }
+    const visible_id = stream_ctx.provisional_statuses.visibleId(scoped_call);
     const ProviderVisibleLifecycle = struct {
         call: ToolCall,
         status_started: bool,
     };
     var provider_visible_lifecycle: ?ProviderVisibleLifecycle = null;
-    if (stream_ctx.provisional_statuses.hasTerminal(call.id)) {
+    if (stream_ctx.provisional_statuses.hasTerminal(scoped_call.id)) {
         // Its row ended when its result streamed in (`finishStreamedProviderCall`).
     } else if (visible_id) |id| {
-        var visible_call = call;
+        var visible_call = scoped_call;
         visible_call.id = id;
         provider_visible_lifecycle = .{
             .call = visible_call,
             .status_started = true,
         };
-    } else if (runtime_tool_presentation.isProviderSearchAlias(call.name)) {
+    } else if (runtime_tool_presentation.isProviderSearchAlias(scoped_call.name)) {
         provider_visible_lifecycle = .{
-            .call = call,
+            .call = scoped_call,
             .status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
                 deps,
                 arena,
                 turn_id,
                 stream_ctx.provisional_statuses.presentation_group_id,
-                call,
+                scoped_call,
                 null,
                 advertised_dynamic_tool_names,
             ),
@@ -10983,7 +10994,7 @@ fn permissionDeniedModelOutput(
             if (outcome.auto_review_result) |result| result.rationale else null,
             outcome.auto_review_failure,
         ),
-        .user_denied, .auto_denied, .policy_denied, .permission_required => tool_result_errors.toolPermissionDeniedJson(
+        .user_denied, .parent_denied, .parent_unanswered, .auto_denied, .policy_denied, .permission_required => tool_result_errors.toolPermissionDeniedJson(
             alloc,
             tool_name,
             reason,
@@ -11007,7 +11018,7 @@ fn activeCredentialLease(
 fn reviewFeedbackMemory(reason: types.ToolPermissionDenialReason) ?types.ToolResultMemory {
     return switch (reason) {
         .review_caution, .review_evidence_incomplete, .review_unavailable => .{ .review_feedback = true },
-        .user_denied, .auto_denied, .policy_denied, .permission_required => null,
+        .user_denied, .parent_denied, .parent_unanswered, .auto_denied, .policy_denied, .permission_required => null,
     };
 }
 
@@ -12854,7 +12865,9 @@ fn processQueuedPromptLoop(
             // Each attempt decides it from the request it builds.
             .response_language_hold_until_completion = false,
             .provisional_statuses = .{
+                .step_id = step_ctx.step_id,
                 .presentation_group_id = presentation_group_id,
+                .skill_locations = if (skills.catalog) |catalog| &catalog.locations else null,
             },
         };
         step_scope.stream_ctx = &stream_ctx;
@@ -13125,12 +13138,16 @@ fn processQueuedPromptLoop(
             // OneSnapshot).
             const user_images = requestUserImages(recovery_source_messages, current_user_message_index);
             const request_catalog_failure = if (deps.model_catalog_failure) |failure| failure(deps.ctx) else null;
+            // The fallback asks the model to call the vision tool, which a
+            // model that takes no tools cannot do.
+            const vision_fallback = config.provider_capabilities.vision_fallback and deps.tool_registry.lookup("vision") != null and
+                !request_capabilities.refuses_tools;
             var image_event: image_route.Event = .{ .request_ready = .{
                 .user_images = job.images.len > 0 or user_images.this_turn,
                 .earlier_images = user_images.earlier,
                 .pending_images = pending_image_ids.len > 0,
                 .tool_images = requestHasToolImages(recovery_source_messages),
-                .fallback = config.provider_capabilities.vision_fallback and deps.tool_registry.lookup("vision") != null,
+                .fallback = vision_fallback,
                 .catalog_down = request_catalog_failure != null,
             } };
             var image_decision: ?image_route.Decision = null;
@@ -13178,6 +13195,12 @@ fn processQueuedPromptLoop(
                 },
                 .no_native_image => {
                     diagnostics.recordModelCatalogEvent(true, .image_gate, "model={s} image_support=non_native err=SubscriptionNativeImageUnavailable", .{gateway_model});
+                    // A model that takes no tools cannot call the vision tool
+                    // either, so the reason is the model, not the provider.
+                    if (request_capabilities.refuses_tools) {
+                        try deps.push_text(deps.ctx, .{ .turn_failure = try overlay_arena.print(toolless_image_line_format, .{gateway_model}) });
+                        try deps.push_text(deps.ctx, .{ .turn_failure = "\n" });
+                    }
                     return error.SubscriptionNativeImageUnavailable;
                 },
             };
@@ -13358,7 +13381,16 @@ fn processQueuedPromptLoop(
             var sent_effort_labels_buffer: [256]u8 = undefined;
             var sent_effort_labels: std.Io.Writer = .fixed(&sent_effort_labels_buffer);
             const sent_effort_updates = model_capabilities.sentEffortUpdates(provider_opts, request_messages, &sent_effort_labels);
-            const tool_choice: types.ToolChoice = if (recovery_strategy == .reconcile_tool)
+            // A model whose catalog entry leaves `tools` out of its parameters
+            // refuses any request that offers tools, so it gets none and
+            // replies in text. The host shows the notice once in a chat for
+            // each model.
+            const takes_tools = !request_capabilities.refuses_tools;
+            if (!takes_tools) {
+                debug_trace.eventf("agent", "tools_withheld", step_ctx, "model={s} reason=catalog_refuses_tools", .{gateway_model});
+                if (deps.push_session_notice) |push| try push(deps.ctx, "model", try overlay_arena.print(toolless_notice_format, .{gateway_model}));
+            }
+            const tool_choice: types.ToolChoice = if (!takes_tools or recovery_strategy == .reconcile_tool)
                 .none
             else if (configured_first_tool_choice_pending and vision_mode != .required)
                 job.agent_settings.first_call_tool_choice
@@ -13369,12 +13401,12 @@ fn processQueuedPromptLoop(
                 .instructions = gateway_instructions.items,
                 .messages = request_messages,
                 .current_turn_messages = within_turn_suffix.items,
-                .tools = .{
+                .tools = if (takes_tools) .{
                     .registry = deps.tool_registry,
                     .advertised_names = config.advertised_tool_names,
                     .advertised_functions = config.advertised_functions,
                     .selected_dynamic = advertised_dynamic_tools,
-                },
+                } else .{},
                 .tool_choice = tool_choice,
                 .vision_mode = vision_mode,
                 .provider_options = provider_opts,
@@ -17702,6 +17734,7 @@ fn processQueuedPromptLoop(
                 try types.dupeToolCall(call_allocator, tool_call)
             else
                 tool_call;
+            execution_call.step_order = tool_call.step_order;
             const review_attempt_available = action_permission_mode != .auto or
                 turn_review_cache.reviewAttemptAvailable();
             var review_context = buildReviewTurnContext(
@@ -18256,7 +18289,7 @@ fn processQueuedPromptLoop(
                     );
                 };
             }
-            const execution_lifecycle_id = types.ToolLifecycleId{ .turn_id = turn_id, .call_id = execution_call.id };
+            const execution_lifecycle_id = types.ToolLifecycleId{ .turn_id = turn_id, .step_id = step_ctx.step_id, .call_id = execution_call.id };
             const execution_is_command = runtime_tool_presentation.activityKindForCall(deps.tool_registry, tool_call) == .command;
             var execution_error: ?anyerror = null;
             var execution = deps.executeToolCall(.{

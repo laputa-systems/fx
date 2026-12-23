@@ -327,7 +327,25 @@ test "a turn that a cut reply failed reports the output limit" {
 
 pub const ToolLifecycleId = struct {
     turn_id: u64,
+    /// Model step within the turn (0 when unset or replayed from a saved
+    /// session). Keeps a same-turn repeated tool call separate from an earlier
+    /// step's completed row while preserving the canonical `call_id`.
+    /// In-memory only; saved sessions never write it (R3.5).
+    step_id: u64 = 0,
     call_id: []const u8,
+
+    pub fn eql(self: ToolLifecycleId, other: ToolLifecycleId) bool {
+        return self.turn_id == other.turn_id and
+            self.step_id == other.step_id and
+            std.mem.eql(u8, self.call_id, other.call_id);
+    }
+
+    pub fn hash(self: ToolLifecycleId) u64 {
+        var hasher = std.hash.Wyhash.init(self.turn_id);
+        hasher.update(std.mem.asBytes(&self.step_id));
+        hasher.update(self.call_id);
+        return hasher.final();
+    }
 };
 
 pub const ToolPresentationGroupId = struct {
@@ -416,6 +434,18 @@ pub const ToolLifecycleEvent = union(enum) {
         /// null for any other call, or one neither knows. Borrowed for this
         /// push only. Only the transcript's compact rows read it.
         mcp_tool: ?McpToolName = null,
+        /// What the call's arguments name so far, as its row names it: a
+        /// path, a skill or tool, an agent, a URL, or a pattern; null until
+        /// they name one. The transcript places the call's row by this and
+        /// `toolbox_entry`, never by the words of its label, so a frame that
+        /// paints before the label changes still has the call on its row
+        /// (`tests/tla/tool_rows/ToolRows.tla` LinesNeverShrink). Borrowed for
+        /// this push only.
+        target: ?[]const u8 = null,
+        /// What a toolbox open names, a skill, a tool, or an MCP server, once
+        /// its target is whole and the catalog can tell; null for any other
+        /// call.
+        toolbox_entry: ?ToolboxEntryKind = null,
         /// True when the provider runs this call itself as it streams (e.g.
         /// provider web search), never when fx executes the tool locally.
         /// Only the transcript's compact rows read it.
@@ -4273,6 +4303,8 @@ pub const ReasoningEffort = union(enum) {
 
 pub const ToolPermissionDenialReason = enum {
     user_denied,
+    parent_denied,
+    parent_unanswered,
     auto_denied,
     review_caution,
     review_evidence_incomplete,
@@ -4939,6 +4971,7 @@ pub fn dupeCommittedFilePresentation(
     errdefer if (after_content) |content| alloc.free(content);
     const lifecycle_id: ?ToolLifecycleId = if (presentation.lifecycle_id) |id| .{
         .turn_id = id.turn_id,
+        .step_id = id.step_id,
         .call_id = try alloc.dupe(u8, id.call_id),
     } else null;
     errdefer if (lifecycle_id) |id| alloc.free(@constCast(id.call_id));
@@ -5241,6 +5274,7 @@ test "dupeToolCall drops action scoped bindings" {
         .toolbox_lookup = .{ .permission = "skill", .target = "workflow" },
         .resolved_display_target = "more output from zig build test",
         .command_placement = .remote,
+        .step_order = .{ .step_id = 3, .ordinal = 1 },
         .mcp_tool = .{ .server = "fixture", .tool = "echo" },
     };
     const copy = try dupeToolCall(std.testing.allocator, source);
@@ -5248,6 +5282,7 @@ test "dupeToolCall drops action scoped bindings" {
     try std.testing.expect(copy.toolbox_lookup == null);
     try std.testing.expect(copy.resolved_display_target == null);
     try std.testing.expect(copy.command_placement == null);
+    try std.testing.expect(copy.step_order == null);
     try std.testing.expect(copy.mcp_tool == null);
     try std.testing.expectEqualStrings(source.arguments_json, copy.arguments_json);
 }
