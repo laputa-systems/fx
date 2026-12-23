@@ -229,18 +229,22 @@ describe("CI shard planner", () => {
       "tui-usage-footer.test.ts",
     ];
 
-    // Runs the real runner on empty test files, with a stand-in for
-    // ci-run-files.sh that records its units and fails for one worker.
+    // The real runner and its inputs, over empty test files.
+    const copyRunner = (root: string) => {
+      for (const file of ["ci-run-required.ts", "ci-shards.ts", "ci-shard-weights.json", "ci-required-files.json"]) {
+        copyFileSync(join(import.meta.dir, file), join(root, file));
+      }
+      for (const file of readdirSync(import.meta.dir)) {
+        if (file.endsWith(".test.ts")) writeFileSync(join(root, file), "");
+      }
+    };
+
+    // Uses a stand-in for ci-run-files.sh that records its units and fails for one worker.
     const runRequired = (options: { failWorker?: number; required?: string[] }) => {
       const root = mkdtempSync(join(tmpdir(), "fx-required-e2e-"));
       try {
-        for (const file of ["ci-run-required.ts", "ci-shards.ts", "ci-shard-weights.json", "ci-required-files.json"]) {
-          copyFileSync(join(import.meta.dir, file), join(root, file));
-        }
+        copyRunner(root);
         if (options.required) writeFileSync(join(root, "ci-required-files.json"), JSON.stringify(options.required));
-        for (const file of readdirSync(import.meta.dir)) {
-          if (file.endsWith(".test.ts")) writeFileSync(join(root, file), "");
-        }
         const runner = join(root, "ci-run-files.sh");
         writeFileSync(runner, [
           "#!/usr/bin/env bash",
@@ -297,6 +301,30 @@ describe("CI shard planner", () => {
       expect(result.stdout).toMatch(/^failed unit \S+\.test\.ts/m);
       expect(result.stderr).toContain("E2E worker 3 failed with status 1");
       expect(result.leftovers).toEqual([]);
+    });
+
+    test("a stopped run stops the tests its workers started", async () => {
+      const root = mkdtempSync(join(tmpdir(), "fx-required-e2e-"));
+      try {
+        copyRunner(root);
+        const started = join(root, "started");
+        writeFileSync(join(root, "ci-run-files.sh"), '#!/usr/bin/env bash\nsleep 60 & echo "$!" >> "$STARTED"\nwait\n', { mode: 0o755 });
+        const run = Bun.spawn([process.execPath, "ci-run-required.ts"], {
+          cwd: root,
+          env: { ...process.env, RUNNER_TEMP: root, STARTED: started },
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        const pids = () => existsSync(started) ? readFileSync(started, "utf8").trim().split("\n").map(Number) : [];
+        while (pids().length < 4) await Bun.sleep(20);
+        run.kill("SIGTERM");
+        expect(await run.exited).toBe(143);
+        await Bun.sleep(100);
+        for (const pid of pids()) expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+        expect(readdirSync(root).filter((name) => name.startsWith("fx-required-e2e."))).toEqual([]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     test("starts no worker when a required file does not exist", () => {

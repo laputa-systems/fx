@@ -26,8 +26,11 @@ function planWorkers(): string[][] {
 async function runWorkers(plan: string[][]): Promise<number> {
   const root = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "fx-required-e2e."));
   const running: Bun.Subprocess[] = [];
+  // Each worker leads a process group, so a signal also reaches the bun test it runs.
   const stop = (signal: NodeJS.Signals) => {
-    for (const child of running) child.kill(signal);
+    for (const child of running) {
+      if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, signal);
+    }
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
@@ -41,6 +44,7 @@ async function runWorkers(plan: string[][]): Promise<number> {
       try {
         const child = Bun.spawn(["./ci-run-files.sh", ...units], {
           cwd: import.meta.dir,
+          detached: true,
           env: { ...process.env, RUNNER_TEMP: dir, FX_E2E_FAILED_UNITS: failedUnits },
           stdin: "ignore",
           stdout: output,
