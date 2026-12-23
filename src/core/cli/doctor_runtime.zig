@@ -321,6 +321,8 @@ fn appendConfigDiagnosticChecks(
             continue;
         }
         if (diagnostic.cause == .refused_gateway_base_url) {
+            const detail = try alloc.dupe(u8, diagnostic.message orelse "FX_GATEWAY_BASE_URL is ignored");
+            try appendCheckOwnedStaticFix(checks, alloc, .env, .warn, detail, "set FX_GATEWAY_BASE_URL to a loopback http:// address with a port, or unset it");
             continue;
         }
         // fx refuses to start with such a value, so it fails the check.

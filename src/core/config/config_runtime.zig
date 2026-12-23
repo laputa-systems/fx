@@ -22,6 +22,7 @@ const settings_store = @import("settings_store.zig");
 const settings_keys = @import("settings_keys.zig");
 const project_config = @import("../mcp/project_config.zig");
 const model_provider = @import("model_provider.zig");
+const gateway_base_url = @import("../shared/gateway_base_url.zig");
 const model_preferences = @import("model_preferences.zig");
 const configured_provider = @import("configured_provider.zig");
 pub const context_limits = @import("context_limits.zig");
@@ -1431,6 +1432,10 @@ pub fn loadMergedSettingsDetailedFor(
         errdefer alloc.free(text);
         try diagnostics.append(alloc, .{ .layer = .user, .cause = .unsupported_proxy, .message = text });
     }
+    if (try refusedGatewayBaseUrlWarning(alloc)) |text| {
+        errdefer alloc.free(text);
+        try diagnostics.append(alloc, .{ .layer = .user, .cause = .refused_gateway_base_url, .message = text });
+    }
 
     return .{
         .settings = settings,
@@ -1444,6 +1449,15 @@ pub fn loadMergedSettingsDetailedFor(
         .prompt_history_store_allowed = prompt_history_store_allowed,
         .additional_directories = additional_directories,
         .additional_directory_sources = additional_directory_sources,
+    };
+}
+
+/// The startup warning for a refused `FX_GATEWAY_BASE_URL`, or null when the variable is unset or accepted.
+fn refusedGatewayBaseUrlWarning(alloc: Allocator) error{OutOfMemory}!?[]u8 {
+    const value = io_mod.getenv(gateway_base_url.env_name);
+    return switch (gateway_base_url.decide(value)) {
+        .refused => |refusal| try gateway_base_url.warningText(alloc, value.?, refusal),
+        .unset, .accepted => null,
     };
 }
 
