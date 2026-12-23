@@ -37,7 +37,7 @@ import { traceReportNames, waitForNewTraceReport } from "./trace-report";
 import { waitForCondition } from "./fixtures/shared-helpers";
 import { RAW_ANSWER, RAW_KEYS, RAW_STATE, arrayOf, escapedString, expectRawRetry, longNumber, longString, nested, objectOf, rawForm, rawLinesAt, rawRequests } from "./mcp-raw-rounds";
 import { bunSpawnFx } from "./fx-spawn";
-import { PtySession } from "./pty-session";
+import { ptyAvailable, PtySession } from "./pty-session";
 import { catalogMenuShown } from "./tui-render-assertions";
 
 const MODEL = "openai/gpt-5";
@@ -488,6 +488,8 @@ async function waitForTtyAskExit(
     `Timed out waiting for terminal fx ask to exit.\n${await session.captureFullScrollback()}`,
   );
 }
+
+const PTY_AVAILABLE = process.platform !== "win32" && ptyAvailable();
 
 describe("modern MCP stdio compatibility", () => {
   test.skipIf(!tmuxAvailable())(
@@ -2078,7 +2080,7 @@ describe("modern MCP stdio compatibility", () => {
     { name: "shows no MCP image when it names Ghostty but does not answer the image query", experiment: true, terminal: { term: "alacritty", program: "ghostty", answers: false }, drawn: false },
   ];
   for (const imageCase of inlineImageCases) {
-    test.skipIf(process.platform === "win32")(
+    test.skipIf(!PTY_AVAILABLE)(
       `a terminal ${imageCase.name}`,
       async () => {
         const png = solidPng(300, 200);
@@ -2153,7 +2155,7 @@ describe("modern MCP stdio compatibility", () => {
     { name: "fx gets SIGTERM", close: (pty: PtySession) => process.kill(pty.pid, "SIGTERM") },
   ];
   for (const closeCase of imageCloseCases) {
-    test.skipIf(process.platform === "win32")(
+    test.skipIf(!PTY_AVAILABLE)(
       `tool images leave no file behind when ${closeCase.name}`,
       async () => {
         const { pty, imageFolders } = await runImageTurn({ label: "inline-image-close", experiment: true, terminal: GHOSTTY, png: solidPng(300, 200) });
@@ -2170,7 +2172,7 @@ describe("modern MCP stdio compatibility", () => {
     );
   }
 
-  test.skipIf(process.platform === "win32")(
+  test.skipIf(!PTY_AVAILABLE)(
     "tool images that a killed fx left behind go when the next fx makes its own folder, and a running fx's stay",
     async () => {
       const shared = realpathSync(mkdtempSync(join("/tmp", "fx-images-shared-")));
