@@ -6353,7 +6353,7 @@ test "doctor shows each check under its area's heading, in the areas' order" {
     const snapshot = DoctorSnapshot{ .workspace_root = "/tmp/fx", .model = "alpha", .permission_mode = .ask, .agent_step_limit = 0, .checks = &checks };
     const text = try snapshot.renderText(std.testing.allocator);
     defer std.testing.allocator.free(text);
-    const body = text[std.mem.find(u8, text, "\nInstall\n").?..std.mem.find(u8, text, "\n5 ok").?];
+    const body = text[std.mem.find(u8, text, "\nInstall\n").?..std.mem.find(u8, text, "\n4 ok").?];
     try std.testing.expectEqualStrings(
         "\nInstall\n  \u{2713} install    install i\n" ++
             "\nConfig\n  ! profiles   profile p\n               fix: f\n" ++

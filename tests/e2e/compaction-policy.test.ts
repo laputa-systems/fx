@@ -449,7 +449,7 @@ for (const testCase of followUpCancelCases) test(`a cancel during the compaction
     env.FX_DISABLE_KEYCHAIN = "1";
     env.FX_E2E_DISABLE_DOTENV = "1";
     setWindow = (tokens) => {
-      fixture.settings.providers.local.model_metadata["local-model"].context_window = tokens;
+      fixture.settings.providers.omlx.model_metadata["local-model"].context_window = tokens;
       fixture.save();
     };
     setWindow(200_000);

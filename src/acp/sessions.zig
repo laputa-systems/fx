@@ -50,6 +50,7 @@ const host = @import("../core/hosts/host.zig");
 const image_attachments = @import("../core/images/image_attachments.zig");
 const credentials = @import("../core/auth/credentials.zig");
 const model_provider = @import("../core/config/model_provider.zig");
+const provider_catalog = @import("../core/auth/provider_catalog.zig");
 const mode_registry = @import("../core/modes/mode_registry.zig");
 const types = @import("../core/shared/types.zig");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
@@ -2137,6 +2138,8 @@ pub fn writeProviderConfigOption(
     try writeJsonStr(current.label(), w);
     try w.writeAll(",\"options\":[");
     var first = true;
+    const gateway: model_provider.ProviderId = .gateway;
+    try writeProviderChoice(w, &first, gateway.label(), provider_catalog.find(gateway).name);
     for (definitions) |definition| try writeProviderChoice(w, &first, definition.id, definition.id);
     try w.writeAll("]}");
 }
@@ -2385,7 +2388,7 @@ test "formatIso8601 has no value outside 1970 to 9999 and keeps 9999-12-31" {
     try std.testing.expectEqualStrings("9999-12-31T23:59:59Z", last);
 }
 
-test "provider option lists the configured connections" {
+test "provider option lists AI Gateway, then the configured connections" {
     const alloc = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
@@ -2399,7 +2402,7 @@ test "provider option lists the configured connections" {
     const parsed = try std.json.parseFromSlice(std.json.Value, alloc, out.written(), .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("remote", parsed.value.object.get("currentValue").?.string);
-    const expected = &[_][2][]const u8{.{ "remote", "remote" }};
+    const expected = &[_][2][]const u8{ .{ "gateway", "Vercel AI Gateway" }, .{ "remote", "remote" } };
     const options = parsed.value.object.get("options").?.array.items;
     try std.testing.expectEqual(expected.len, options.len);
     for (expected, options) |want, option| {

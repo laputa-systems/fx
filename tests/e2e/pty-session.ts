@@ -22,6 +22,20 @@ export function revokeAvailable(): boolean {
   return process.platform === "darwin";
 }
 
+/// Whether this Bun can open a pseudo-terminal. The fleet's Linux Bun is fully
+/// static, and Bun finds openpty(3) by loading libutil, so there it reports
+/// that it has none. Any other error counts as available, so the test runs
+/// and fails loudly instead of hiding.
+export function ptyAvailable(): boolean {
+  if (process.platform !== "linux") return true;
+  try {
+    new Bun.Terminal({ cols: 80, rows: 24, data() {} }).close();
+    return true;
+  } catch (error) {
+    return !(error instanceof Error && error.message === "PTY not supported on this platform");
+  }
+}
+
 let libSystem: { symbols: { revoke: (path: number) => number } } | null = null;
 
 /// revoke(2) on a terminal device such as /dev/ttys012: every open
