@@ -1453,6 +1453,7 @@ pub fn loadMergedSettingsDetailedFor(
 }
 
 /// The startup warning for a refused `FX_GATEWAY_BASE_URL`, or null when the variable is unset or accepted.
+/// The caller owns the text and frees it with `alloc`.
 fn refusedGatewayBaseUrlWarning(alloc: Allocator) error{OutOfMemory}!?[]u8 {
     const value = io_mod.getenv(gateway_base_url.env_name);
     return switch (gateway_base_url.decide(value)) {
