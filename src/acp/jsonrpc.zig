@@ -58,7 +58,7 @@ pub const ErrorCode = struct {
     /// A turn stopped at the crash-loop guard (`recovery.crash_loop_notice`).
     pub const crash_loop: i64 = -32001;
     /// A provider stream the reducer refused for conflicting identity.
-    pub const conflicting_identity: i64 = -32002;
+    pub const conflicting_identity: i64 = -32003;
     pub const internal_error: i64 = -32603;
     /// ACP's answer to a request that was cancelled before it did its work.
     pub const request_cancelled: i64 = -32800;

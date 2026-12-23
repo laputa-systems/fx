@@ -790,6 +790,7 @@ pub fn sourceLabel(source: Source) []const u8 {
         .configured => "configured provider",
         .host_managed => "host-managed credential",
         .stored_key => "stored key",
+        .ai_gateway_api_key => if (gateway_endpoint.isSet()) gateway_endpoint.source_label else "AI_GATEWAY_API_KEY",
         else => "credential",
     };
 }

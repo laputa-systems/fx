@@ -2633,7 +2633,7 @@ test.skipIf(!tmuxAvailable())(
     });
     let tui: TmuxSession | null = null;
     try {
-      f.settings.providers.local.timeouts = { first_response_ms: 500 };
+      f.settings.providers.omlx.timeouts = { first_response_ms: 500 };
       f.save();
       tui = await TmuxSession.create({ cwd: f.workspace, env: f.env, width: 200, height: 30 });
       await tui.waitForComposer(15_000);
@@ -2641,14 +2641,14 @@ test.skipIf(!tmuxAvailable())(
       await tui.sendKeys("Enter");
 
       const widePane = await tui.waitForPane(
-        (pane) => /⚠ local did not send a first response within 500 ms; raise timeouts\.first_response_ms · retrying in \d+s \(try \d+\)/.test(pane),
+        (pane) => /⚠ omlx did not send a first response within 500 ms; raise timeouts\.first_response_ms · retrying in \d+s \(try \d+\)/.test(pane),
         20_000,
       );
       expect(turnSettled(widePane)).toBe(false);
 
       await tui.resizeWindow(60, 30);
       const narrowPane = await tui.waitForPane(
-        (pane) => /⚠ local did not send a first response within 500 ms; raise\s*\n\s*timeouts\.first_response_ms · retrying in \d+s \(try \d+\)/.test(pane),
+        (pane) => /⚠ omlx did not send a first response within 500 ms; raise\s*\n\s*timeouts\.first_response_ms · retrying in \d+s \(try \d+\)/.test(pane),
         20_000,
       );
       expect(turnSettled(narrowPane)).toBe(false);
@@ -3482,7 +3482,7 @@ test("the custom provider fixture's close ends a held reply, closes its connecti
   });
   let closed = false;
   try {
-    const url = `${f.settings.providers.local.base_url}/chat/completions`;
+    const url = `${f.settings.providers.omlx.base_url}/chat/completions`;
     const call = fetch(url, { method: "POST", body: JSON.stringify({ model: "local-model" }) }).then(
       (response) => ({ status: response.status }),
       (error: Error) => ({ error: error.name }),

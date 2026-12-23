@@ -83,6 +83,7 @@ function env(fixture: Fixture, gateway: { baseUrl: string; chatUrl: string }) {
     FX_GATEWAY_CHAT_URL: gateway.chatUrl,
     FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
     FX_MODEL: FAKE_GATEWAY_MODEL,
+    FX_PROVIDER: "gateway",
     FX_AUTO_UPGRADE: "0",
   };
 }
@@ -5057,8 +5058,11 @@ test("ACP killed in the middle of a prompt loads with that turn interrupted", as
 test("ACP saves a model change with the session and loads it back", async () => {
   const fixture = createFixture("fx-v2-acp-prefs-");
   const gateway = replyToLatest([["Pick a model.", "ACP_MODEL"]]);
-  // A process-wide model would win over the saved one on load, as on v1.
-  const noModel = { FX_MODEL: undefined };
+  // A process-wide provider or model would win over the saved one on load, as
+  // on v1, so the settings file picks AI Gateway.
+  mkdirSync(join(fixture.home, ".fx"), { recursive: true });
+  writeFileSync(join(fixture.home, ".fx", "settings.json"), JSON.stringify({ provider: "gateway" }));
+  const noModel = { FX_MODEL: undefined, FX_PROVIDER: undefined };
   let client: AcpRpc | undefined;
   try {
     client = await AcpRpc.start(fixture, gateway, noModel);
@@ -5433,24 +5437,23 @@ function infoTitles(updates: any[]) {
   return updates.filter((u) => u.update?.sessionUpdate === "session_info_update").map((u) => u.update.title);
 }
 
-test("ACP keeps a generated title, and list and load show it after a restart", async () => {
+test("ACP keeps the title from the first prompt, and list and load show it after a restart", async () => {
   const fixture = createFixture("fx-v2-acp-title-");
-  const gateway = startDynamicFakeGateway(() => fakeGatewayFinalText("ACP_TITLED_ANSWER"), {
-    titleResponses: [fakeGatewayFinalText("ACP Generated Title")],
-  });
+  const title = "Name this conversation for me.";
+  const gateway = startDynamicFakeGateway(() => fakeGatewayFinalText("ACP_TITLED_ANSWER"));
   let client: AcpRpc | undefined;
   try {
     client = await AcpRpc.start(fixture, gateway);
     const id = (await client.ok("session/new", { cwd: fixture.workspace, mcpServers: [] })).sessionId;
-    await client.ok("session/prompt", { sessionId: id, ...acpPrompt("Name this conversation for me.") });
-    expect(infoTitles(client.updates)).toContain("ACP Generated Title");
+    await client.ok("session/prompt", { sessionId: id, ...acpPrompt(title) });
+    expect(infoTitles(client.updates)).toEqual([title]);
     expect(await client.close()).toBe(0);
 
     client = await AcpRpc.start(fixture, gateway);
     const listed = await client.ok("session/list", { cwd: fixture.workspace });
-    expect(listed.sessions.map((s: any) => [s.sessionId, s.title])).toEqual([[id, "ACP Generated Title"]]);
+    expect(listed.sessions.map((s: any) => [s.sessionId, s.title])).toEqual([[id, title]]);
     await client.ok("session/load", { sessionId: id, cwd: fixture.workspace, mcpServers: [] });
-    expect(infoTitles(client.updates)).toEqual(["ACP Generated Title"]);
+    expect(infoTitles(client.updates)).toEqual([title]);
     expect(await client.close()).toBe(0);
     client = undefined;
     expectWholeLog(fixture, id);
