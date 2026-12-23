@@ -135,8 +135,9 @@ class CheckUnusedImportsTests(unittest.TestCase):
 
     def test_a_git_listing_that_fails_gives_its_status_and_reason(self) -> None:
         # The gate of #4536: outside a repository, git ls-files exits 128 and
-        # the check ended with a CalledProcessError traceback.
-        with tempfile.TemporaryDirectory() as tmp, plain_git():
+        # the check ended with a CalledProcessError traceback. TMPDIR can sit
+        # inside a checkout, so use a folder no repository can own.
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, plain_git():
             with self.assertRaises(SystemExit) as raised:
                 check_unused_imports.tracked_zig_files(pathlib.Path(tmp))
         message = str(raised.exception.code)
