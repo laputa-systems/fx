@@ -65,8 +65,6 @@ jobs:
           python3 -m scripts.unit_test_shards check 3
       - name: Static test compile (lint)
         run: make lint
-      - name: Run make test
-        run: make test
       - name: Audit public surface
         run: ./scripts/check-public-surface.sh
       - name: Check retained boundaries
