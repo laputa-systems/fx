@@ -250,37 +250,7 @@ jobs:
         run: make build
       - name: Run deterministic E2E subset
         working-directory: tests/e2e
-        run: |
-          # Validate every plan before starting workers; no test is run for a partial plan.
-          root="$(mktemp -d "${RUNNER_TEMP:?}/fx-required-e2e.XXXXXX")"
-          worker_count=4
-          for (( worker=0; worker<worker_count; worker++ )); do
-            mkdir "$root/$worker"
-            bun ci-shards.ts --only ci-required-files.json --shard-count "$worker_count" \
-              --shard-index "$worker" > "$root/$worker/plan"
-          done
-          pids=()
-          for (( worker=0; worker<worker_count; worker++ )); do
-            mapfile -t units < "$root/$worker/plan"
-            RUNNER_TEMP="$root/$worker" FX_E2E_FAILED_UNITS="$root/$worker/failed" \
-              ./ci-run-files.sh "${units[@]}" > "$root/$worker/log" 2>&1 &
-            pids+=("$!")
-          done
-          status=0
-          for (( worker=0; worker<worker_count; worker++ )); do
-            printf 'E2E worker %s/%s\n' "$((worker + 1))" "$worker_count"
-            if wait "${pids[worker]}"; then
-              cat "$root/$worker/log"
-            else
-              cat "$root/$worker/log"
-              if [[ -f "$root/$worker/failed" ]]; then
-                cat "$root/$worker/failed"
-              fi
-              printf 'E2E worker %s failed\n' "$((worker + 1))" >&2
-              status=1
-            fi
-          done
-          exit "$status"
+        run: bun ci-run-required.ts
 
   all:
     name: all
