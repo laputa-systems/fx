@@ -4,7 +4,7 @@ Zig names a unit test after its file's path from src/, such as
 `core.agent.runtime.assistant_stream.test.streams text` for a test in
 src/core/agent/runtime/assistant_stream.zig. `zig build test-fx` takes
 `-Dtest-filter` values and compiles only the tests whose names contain one of
-them, so each shard compiles about a third of the tests.
+them, so each shard compiles only its share of the tests.
 
 Zig compiles a file's tests only when it reads the file, and in a filtered
 build the tests that reached a file may be filtered out. So
@@ -58,10 +58,10 @@ IMPORTS_FILE = "unit_test_files.zig"
 # more; a group it does not list runs in about no time. A few slow tests decide
 # a shard's run time, so a split by test count alone left one shard running for
 # ten minutes and another for one. `check` fails on a listed group that the
-# tree no longer has. `time` writes the file: it runs shard test binaries, each
-# built with `zig build install-test -Doptimize=ReleaseSafe` and a shard's
-# filters, outside the build runner, which then prints each test's name as it
-# starts.
+# tree no longer has. `time` writes the file: it runs shard test binaries, which
+# `zig build test-fx -Doptimize=ReleaseSafe` with a shard's filters leaves in the
+# Zig cache as `test`, outside the build runner, so each prints a test's name as
+# it starts.
 WEIGHTS = REPO_ROOT / "scripts" / "unit_test_weights.json"
 
 # The compile time each test adds to its shard, in seconds: on CI's 4 CPUs,
