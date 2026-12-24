@@ -210,6 +210,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
     timeout-minutes: 60
     strategy:
       fail-fast: false
