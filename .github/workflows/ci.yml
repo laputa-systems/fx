@@ -206,23 +206,29 @@ jobs:
           timeout "${TEST_TIMEOUT_SECONDS}s" zig build "$step" -Doptimize=ReleaseSafe "${filters[@]}" --summary all --test-timeout 300s
 
   build:
-    name: Build fx (ReleaseSafe, ${{ matrix.arch }})
+    name: ${{ matrix.name }}
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: amd64
+          - name: Build fx and run E2E (ReleaseSafe, amd64)
             runner: ubuntu-26.04
             target: x86_64-linux-musl
             cpu: x86_64_v3+adx+aes+pclmul
-          - arch: arm64
+            tools: zig cpython bun
+            e2e: true
+          - name: Build fx (ReleaseSafe, arm64)
             runner: ubuntu-26.04-arm
             target: aarch64-linux-musl
             cpu: baseline+aes+sha2
+            tools: zig cpython
+            e2e: false
     env:
       ZIG_FLAGS: -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=${{ matrix.cpu }}
       FX_SOUND: "0"
@@ -232,7 +238,7 @@ jobs:
           persist-credentials: false
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
-          tools: zig cpython
+          tools: ${{ matrix.tools }}
           lock: .github/tools.lock.json
       - name: Verify compiler
         run: test "$(zig version)" = "$(cat .zig-version)"
@@ -249,31 +255,12 @@ jobs:
             echo "Linux fx must be statically linked" >&2
             exit 1
           fi
-
-  e2e:
-    name: E2E (deterministic ACP, MCP, session, permissions)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      ZIG_FLAGS: -Doptimize=ReleaseSafe -Dcpu=baseline
-      AI_GATEWAY_API_KEY: ""
-      VERCEL_OIDC_TOKEN: ""
-      FX_SOUND: "0"
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: laputa-systems/buildlib/setup@v0.15.0
-        with:
-          tools: zig cpython bun
-          lock: .github/tools.lock.json
-      - name: Build fx
-        run: make build
-      - name: Run deterministic E2E subset
+      - name: Run deterministic E2E subset (ACP, MCP, session, permissions)
+        if: matrix.e2e
         working-directory: tests/e2e
+        env:
+          AI_GATEWAY_API_KEY: ""
+          VERCEL_OIDC_TOKEN: ""
         run: bun ci-run-required.ts
 
   all:
@@ -284,7 +271,6 @@ jobs:
       - checks
       - zig_mode
       - build
-      - e2e
     runs-on: ubuntu-26.04-arm
     permissions: {}
     timeout-minutes: 5
