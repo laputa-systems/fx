@@ -29,7 +29,6 @@ Known failures at revision `d09ab5f8d` (owned Zig 0.17.1 / CPython 3.15.1 / Bun 
 - E2E MCP on macOS; passes in hosted Linux CI: `fx mcp call > a shell's startup files never get the fx mcp call access an outer fx's command gave this fx` (`startup-seen.txt` ENOENT on host).
 - E2E MCP HTTP (not in the restored subset): `modern MCP Streamable HTTP > fixed-length sse responses complete without waiting for the connection to close` (ECONNRESET).
 - E2E CLI (not in the restored subset): `cli: help > fx ask help renders documented options through both aliases`; `cli: launch flags > --profile says it applies only to interactive sessions`; `cli: error handling > fx ask explains no-save resume conflicts before a model turn`.
-- E2E MCP on Linux: the eight `modern MCP stdio compatibility` image cases that need a pseudo-terminal are skipped, because the owned static Bun reports "PTY not supported on this platform". `ptyAvailable` in `tests/e2e/pty-session.ts` runs them again as soon as the pinned Bun can open one; remove it then. They pass on macOS.
 - `scripts.check_cli_shape`: `src/core/subagent/tool_host.zig:617: [env] FX_MAX_CONCURRENT_SUBAGENTS is not in scripts/cli_shape_registry.json`.
 - `scripts/check_deprecated.py`: `std.fmt.allocPrint` at `src/core/subagent/tool_host.zig:13282`, `:13286`, `:13323`.
 - `scripts/check-process-door-boundary.sh`: `src/core/subagent/tool_host.zig:13257` calls `std.process.run` outside `src/core/shared/process_group.zig`.
