@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "./e2e-part";
 import { processAlive, processGroupAlive } from "./process-alive";
 import { createConfiguredProviderFixture, completion as configuredCompletion, neverAnswers, toolCompletion as configuredToolCompletion } from "./fixtures/chat-completions";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess } from "node:child_process";
@@ -1890,7 +1890,12 @@ test("ACP lists AI Gateway, then the configured connections", async () => {
   }
 });
 
-test.each(["empty", "unrelated"])("configured provider ACP preserves explicit models with %s metadata", async metadata => {
+for (const metadata of ["empty", "unrelated"] as const) {
+  test(`configured provider ACP preserves explicit models with ${metadata} metadata`, () =>
+    runConfiguredProviderMetadataCase(metadata), 45000);
+}
+
+async function runConfiguredProviderMetadataCase(metadata: "empty" | "unrelated") {
   const fixture = createConfiguredProviderFixture();
   (fixture.settings.providers.omlx as any).model_metadata = {};
   (fixture.settings.providers["opencode-go"] as any).model_metadata = metadata === "empty" ? {} : { "other-model": { context_window: 32768, max_output_tokens: 2048 } };
@@ -1922,9 +1927,14 @@ test.each(["empty", "unrelated"])("configured provider ACP preserves explicit mo
     expect(roundTrip.error).toBeUndefined();
     expect(fixture.requests).toHaveLength(1);
   } finally { await client.close(); fixture.close(); }
-}, 45000);
+}
 
-test.each(["opencode-go", "openrouter"])("configured provider ACP loading %s stages credentials before canceling the active prompt", async targetProvider => {
+for (const target of ["opencode-go", "openrouter"] as const) {
+  test(`configured provider ACP loading ${target} stages credentials before canceling the active prompt`, () =>
+    runConfiguredProviderLoadCase(target), 45000);
+}
+
+async function runConfiguredProviderLoadCase(targetProvider: "opencode-go" | "openrouter") {
   const fixture = createConfiguredProviderFixture(body => {
     if (body.messages.some((message: any) => message.role === "user" && message.content === "hold this")) {
       return new Response(new ReadableStream({ start(controller) {
@@ -1978,7 +1988,7 @@ test.each(["opencode-go", "openrouter"])("configured provider ACP loading %s sta
     client.endStdin();
     expect(await client.waitForExit()).toBe(0);
   } finally { await client?.close(); fixture.close(); }
-}, 45000);
+}
 
 test("configured provider ACP prompts and switching preserve connection credentials", async () => {
   const fixture = createConfiguredProviderFixture();

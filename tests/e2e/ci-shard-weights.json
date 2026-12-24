@@ -1,7 +1,7 @@
 [
   { "file": "auto-mode-reliability.test.ts", "weight": 28 },
   { "file": "review-model-override.test.ts", "weight": 2 },
-  { "file": "acp.test.ts", "weight": 387 },
+  { "file": "acp.test.ts", "weight": 251, "parts": 3 },
   { "file": "ask-presentation.test.ts", "weight": 125 },
   { "file": "auth-refresh.test.ts", "weight": 20 },
   { "file": "ci-shards.test.ts", "weight": 6 },
@@ -25,7 +25,7 @@
   { "file": "mcp-auth.test.ts", "weight": 459 },
   { "file": "mcp-http.test.ts", "weight": 13 },
   { "file": "mcp-legacy-remote.test.ts", "weight": 90 },
-  { "file": "mcp-stdio.test.ts", "weight": 568 },
+  { "file": "mcp-stdio.test.ts", "weight": 567, "parts": 2 },
   { "file": "toolbox.test.ts", "weight": 1 },
   { "file": "mcp-verbs.test.ts", "weight": 162 },
   { "file": "mcp-subagent-bridge.test.ts", "weight": 15 },
@@ -38,7 +38,7 @@
   { "file": "permission-errors.test.ts", "weight": 6 },
   { "file": "prompt-history.test.ts", "weight": 11 },
   { "file": "session-recovery.test.ts", "weight": 21 },
-  { "file": "sessions.test.ts", "weight": 326 },
+  { "file": "sessions.test.ts", "weight": 354, "parts": 3 },
   { "file": "session-title.test.ts", "weight": 21 },
   { "file": "tmux-helpers.test.ts", "weight": 73 },
   { "file": "preloaded-libraries.test.ts", "weight": 1 },
@@ -113,5 +113,8 @@
   { "file": "pty-hangup.test.ts", "weight": 2 },
   { "file": "process-alive.test.ts", "weight": 2 },
   { "file": "real-path-corpus.test.ts", "weight": 1 },
-  { "file": "tui-intercom.test.ts", "weight": 30 }
+  { "file": "tui-intercom.test.ts", "weight": 30 },
+  { "file": "gateway-api-key.test.ts", "weight": 1 },
+  { "file": "tui-external-editor.test.ts", "weight": 5 },
+  { "file": "tui-usage-footer.test.ts", "weight": 3 }
 ]
