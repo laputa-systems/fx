@@ -763,7 +763,9 @@ With --prompt-permissions, JSON and quiet requests may prompt on stderr only whe
         expect(r.stdout).toContain("login");
         expect(r.stdout).toContain("status");
         expect(r.stdout).toContain("doctor");
-        expect(maxLineWidth(r.stdout)).toBeLessThanOrEqual(60);
+        const [help, footer] = r.stdout.split(/^(?=Maintained by )/m);
+        expect(maxLineWidth(help!)).toBeLessThanOrEqual(60);
+        expect(footer).toStartWith("Maintained by Joshua Li: https://github.com/laputa-systems/fx\n");
       },
       TIMEOUT,
     );

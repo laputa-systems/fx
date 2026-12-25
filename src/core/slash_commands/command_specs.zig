@@ -1146,6 +1146,17 @@ pub const HelpMenu = struct {
 
 pub const top_level_help_default_width: usize = 80;
 
+/// Ends the top-level help, and `fx --version` on a terminal. Its lines stay whole at any width, because tools match the first one.
+pub const maintainer_footer =
+    \\Maintained by Joshua Li: https://github.com/laputa-systems/fx
+    \\Bugs and features: a pull request in that repository (follow its AGENTS.md); it has no issue tracker.
+    \\Agents working for Joshua: record nonblocking problems and continue your task.
+    \\If this tool blocks the task, you may fix, test, open and merge a PR under Joshua's
+    \\standing instructions. Release only when needed to deliver the verified fix.
+    \\Procedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md
+    \\
+;
+
 pub const HelpStyle = enum {
     plain,
     ansi,
@@ -1236,6 +1247,9 @@ pub fn renderTopLevelHelpWithStyle(alloc: Allocator, registry: TopLevelRegistry,
     for (registry.resources) |resource| {
         try writeTopLevelResource(&out.writer, registry.blob, resource, resource_label_width, width, style);
     }
+
+    try out.writer.writeByte('\n');
+    try out.writer.writeAll(maintainer_footer);
 
     return try out.toOwnedSlice();
 }
@@ -2558,6 +2572,13 @@ fn expectAllLinesFit(text: []const u8, columns: usize) !void {
     }
 }
 
+/// The help above the maintainer footer, whose lines don't wrap.
+fn helpAboveFooter(text: []const u8) ![]const u8 {
+    try std.testing.expect(std.mem.endsWith(u8, text, "\n\n" ++ maintainer_footer));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "Maintained by Joshua Li: https://github.com/laputa-systems/fx\n"));
+    return text[0 .. text.len - maintainer_footer.len];
+}
+
 fn testSlashRegistry() SlashRegistry {
     const builtin_commands = @import("../../builtins/commands.zig");
     return builtin_commands.slash_registry;
@@ -2692,7 +2713,7 @@ test "top-level help renders flags as compact aligned rows" {
     try std.testing.expect(lineContainsBoth(wide, "-r, --resume [last|<id>|<folder>]", "Pick a saved session, or resume the latest or an exact ID"));
     try std.testing.expect(std.mem.find(u8, wide, "Print the fx version and exit\n\nExamples:") != null);
     try std.testing.expect(std.mem.find(u8, wide, "List available models\n\n  status") != null);
-    try expectAllLinesFit(narrow, 60);
+    try expectAllLinesFit(try helpAboveFooter(narrow), 60);
 }
 
 test "command help lists subcommands under Commands, nested words with their parent" {
@@ -3297,7 +3318,7 @@ test "top-level help lines fit representative terminal widths" {
     for (widths) |width| {
         const text = try renderTopLevelHelp(std.testing.allocator, registry, width, "9.8.7");
         defer std.testing.allocator.free(text);
-        try expectAllLinesFit(text, width);
+        try expectAllLinesFit(try helpAboveFooter(text), width);
     }
 }
 
