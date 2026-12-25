@@ -118,11 +118,16 @@ pub fn build(b: *std.Build) void {
         .filters = test_filters,
     });
     const run_exe_tests = runTests(b, exe_tests);
-    run_exe_tests.step.dependOn(b.getInstallStep());
-    // Tests launch the installed fx binary, and the session boundary test
-    // walks the source tree.
+    // Tests launch the installed fx binary, or the one CI's build job made, and
+    // the session boundary test walks the source tree.
+    const product_exe = b.option([]const u8, "product-exe", "Absolute path of the fx binary unit tests launch, instead of building and installing one");
     const test_paths = b.addOptions();
-    test_paths.addOptionPathUntracked("product_exe", b.graph.path(.install_bin, "fx"));
+    if (product_exe) |path| {
+        test_paths.addOption([]const u8, "product_exe", path);
+    } else {
+        run_exe_tests.step.dependOn(b.getInstallStep());
+        test_paths.addOptionPathUntracked("product_exe", b.graph.path(.install_bin, "fx"));
+    }
     test_paths.addOptionPathUntracked("source_root", b.path("src"));
     const test_paths_module = test_paths.createModule();
     exe.root_module.addImport("test_paths", test_paths_module);

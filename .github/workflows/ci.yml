@@ -43,7 +43,7 @@ jobs:
       - name: test workflow scripts
         run: python3 .github/scripts/workflow_scripts_test.py
   checks:
-    name: Unit inventory, lint, and script checks
+    name: Unit inventory and script checks
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
@@ -63,8 +63,6 @@ jobs:
           python3 -m scripts.unit_test_shards imports > "$RUNNER_TEMP/fx-unit-imports.zig"
           cmp src/unit_test_files.zig "$RUNNER_TEMP/fx-unit-imports.zig"
           python3 -m scripts.unit_test_shards check "$UNIT_SHARD_COUNT"
-      - name: Static test compile (lint)
-        run: make lint
       - name: Audit public surface
         run: ./scripts/check-public-surface.sh
       - name: Check retained boundaries
@@ -110,9 +108,29 @@ jobs:
       - name: Test retained script checks
         run: python3 -m unittest scripts.tests.test_check_unused_imports
 
+  lint:
+    name: Static test compile (lint)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: zig
+          lock: .github/tools.lock.json
+      - name: Static test compile (lint)
+        run: make lint
+
+  # Each shard compiles only its tests; the tests launch the fx that the build job made.
   zig_mode:
     name: Build & Test (ReleaseSafe, ${{ matrix.arch }} unit ${{ matrix.label }})
-    needs: changes
+    needs: [changes, build]
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -187,6 +205,11 @@ jobs:
         with:
           tools: zig cpython
           lock: .github/tools.lock.json
+      - uses: actions/download-artifact@v8.0.2
+        if: matrix.shard != 'other'
+        with:
+          name: fx-${{ matrix.arch }}
+          path: zig-out/bin
       - name: Test
         run: |
           started_at=$SECONDS
@@ -201,9 +224,10 @@ jobs:
           python3 -m scripts.unit_test_shards filters "$UNIT_SHARD" "$UNIT_SHARD_COUNT" > "$filters_file"
           mapfile -t filters < "$filters_file"
           test "${#filters[@]}" -gt 0
+          chmod +x zig-out/bin/fx
           step="test-fx"
           printf 'Unit test shard %s/%s: zig build %s with %s filters\n' "$((UNIT_SHARD + 1))" "$UNIT_SHARD_COUNT" "$step" "${#filters[@]}"
-          timeout "${TEST_TIMEOUT_SECONDS}s" zig build "$step" -Doptimize=ReleaseSafe "${filters[@]}" --summary all --test-timeout 300s
+          timeout "${TEST_TIMEOUT_SECONDS}s" zig build "$step" -Doptimize=ReleaseSafe -Dproduct-exe="$PWD/zig-out/bin/fx" "${filters[@]}" --summary all --test-timeout 300s
 
   build:
     name: ${{ matrix.name }}
@@ -217,28 +241,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Build fx and run E2E (ReleaseSafe, amd64)
+          - name: Build fx (ReleaseSafe, amd64)
+            arch: amd64
             runner: ubuntu-26.04
             target: x86_64-linux-musl
             cpu: x86_64_v3+adx+aes+pclmul
-            tools: zig cpython bun
-            e2e: true
           - name: Build fx (ReleaseSafe, arm64)
+            arch: arm64
             runner: ubuntu-26.04-arm
             target: aarch64-linux-musl
             cpu: baseline+aes+sha2
-            tools: zig cpython
-            e2e: false
     env:
       ZIG_FLAGS: -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=${{ matrix.cpu }}
-      FX_SOUND: "0"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
-          tools: ${{ matrix.tools }}
+          tools: zig cpython
           lock: .github/tools.lock.json
       - name: Verify compiler
         run: test "$(zig version)" = "$(cat .zig-version)"
@@ -255,8 +276,37 @@ jobs:
             echo "Linux fx must be statically linked" >&2
             exit 1
           fi
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fx-${{ matrix.arch }}
+          path: zig-out/bin/fx
+          if-no-files-found: error
+          retention-days: 1
+
+  e2e:
+    name: E2E (deterministic ACP, MCP, session, permissions)
+    needs: [changes, build]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    env:
+      FX_SOUND: "0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: zig cpython bun
+          lock: .github/tools.lock.json
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: fx-amd64
+          path: zig-out/bin
+      - run: chmod +x zig-out/bin/fx
       - name: Run deterministic E2E subset (ACP, MCP, session, permissions)
-        if: matrix.e2e
         working-directory: tests/e2e
         env:
           AI_GATEWAY_API_KEY: ""
@@ -269,15 +319,16 @@ jobs:
     needs:
       - changes
       - checks
+      - lint
       - zig_mode
       - build
+      - e2e
     runs-on: ubuntu-26.04-arm
     permissions: {}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: check results
         env:
