@@ -1652,6 +1652,7 @@ fn runNonInteractiveWithDeps(
         const line = try alloc.print("{s}\n", .{cfg.version});
         defer alloc.free(line);
         try writeStdout(deps, line);
+        if (deps.stdout_is_tty orelse stdoutIsTerminal()) try writeStdout(deps, command_specs.maintainer_footer);
         return .handled_success;
     }
 
@@ -4950,6 +4951,10 @@ const LogoutWaitLine = struct {
     }
 };
 
+fn stdoutIsTerminal() bool {
+    return std.Io.File.stdout().isTty(io_mod.getIo()) catch false;
+}
+
 /// Whether doctor's stderr is a terminal, for its wait notice.
 fn stderrIsTerminal() bool {
     return std.Io.File.stderr().isTty(io_mod.getIo()) catch false;
@@ -6860,6 +6865,17 @@ test "runIfRequested version flags write configured version" {
     }
 }
 
+test "runIfRequested version flags name the maintainer on a terminal" {
+    var capture = CaptureOutput.init(std.testing.allocator);
+    defer capture.deinit();
+    var deps = capture.deps();
+    deps.stdout_is_tty = true;
+
+    const result = try runIfRequestedWithDeps(std.testing.allocator, &.{@constCast("--version")}, testConfig(), deps);
+    try std.testing.expectEqual(RunResult.handled_success, result);
+    try std.testing.expectEqualStrings("0.0.0\n" ++ command_specs.maintainer_footer, capture.stdout.written());
+}
+
 test "runIfRequested version flags reject extra args" {
     const cases = [_][]const [:0]const u8{
         &.{ @constCast("--version"), @constCast("extra") },
@@ -7815,6 +7831,7 @@ const CaptureOutput = struct {
             .write_stderr = captureStderr,
             .status_hooks = statusHooksNotChecked,
             .summarize_hooks = summarizeHooksNone,
+            .stdout_is_tty = false,
         };
     }
 };
