@@ -344,6 +344,27 @@ def tsan_summary_script(workflow: str) -> str:
 
 
 class UnitTestShardTests(unittest.TestCase):
+    def test_six_shards_put_workspace_with_session(self) -> None:
+        files = shards.test_files()
+        plan = shards.plan(files, 6, shards.read_weights())
+        session = next(shard for shard in plan if "core/session" in shard)
+        self.assertIn("core/workspace", session)
+        self.assertEqual([], shards.problems(files, 6, shards.test_names(), shards.read_weights()))
+
+    def test_workspace_filter_overlap_moves_together(self) -> None:
+        files = {"core/workspace/file": 10, "core/workspace/nested/file": 9, "core/session/file": 80}
+        files.update({f"core/area{i}/file": 70 - i for i in range(6)})
+        plan = shards.plan(files, 6)
+        session = next(shard for shard in plan if "core/session" in shard)
+        self.assertIn("core/workspace", session)
+        self.assertIn("core/workspace/nested", session)
+        self.assertEqual([], shards.problems(files, 6))
+
+    def test_workspace_does_not_leave_an_empty_shard(self) -> None:
+        files = {"core/workspace/file": 100, "core/session/file": 80}
+        files.update({f"core/area{i}/file": 70 - i for i in range(4)})
+        self.assertEqual([], shards.problems(files, 6))
+
     def test_the_real_tree_puts_every_test_file_in_one_shard(self) -> None:
         files = shards.test_files()
         self.assertGreater(len(files), 100)

@@ -318,6 +318,14 @@ def plan(files: dict[str, int], count: int, run_seconds: Mapping[str, float] | N
         target = totals.index(min(totals))
         shards[target].extend(members)
         totals[target] += cost(members)
+    if count == 6 and "core/workspace" in parent and "core/session" in parent:
+        workspace = clusters[root("core/workspace")]
+        source = next(shard for shard in shards if "core/workspace" in shard)
+        target = next(shard for shard in shards if "core/session" in shard)
+        if source is not target and len(source) > len(workspace):
+            for group in workspace:
+                source.remove(group)
+                target.append(group)
     return [sorted(shard) for shard in shards]
 
 
